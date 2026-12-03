@@ -57,3 +57,30 @@ test('failed gravity stop does not command home', async () => {
   assert.deepEqual(await finishFromRecordButton('endpoint', { success: false }),
     ['end recording', 'stop gravity']);
 });
+
+test('replay is blocked while teaching finishes or the controller homes', () => {
+  const calls = [];
+  const context = vm.createContext({
+    TARGET_KEY: 'hardware', hardwareTeachBusy: true, hardwareTeachActive: false,
+    latestArmMachine: 'IDLE', els: { teachReplay: {}, teachHardwareRecord: {
+      classList: { toggle() {} } } }, t: x => x,
+    cancelTeachingCapture() {}, setMessage: text => calls.push(text),
+    writeLog() {}, controlAllowed: () => true,
+  });
+  vm.runInContext(section(rosSource, '  function updateHardwareTeachUi(', ' function forwardSimCommand('), context);
+  vm.runInContext(section(rosSource, '  function forwardTeachingReplay(', '  function setHardwareTargetGhost('), context);
+  vm.runInContext('updateHardwareTeachUi()', context);
+  assert.equal(context.els.teachReplay.disabled, true);
+  let result;
+  context.command = { complete: (success, message) => { result = { success, message }; } };
+  vm.runInContext('forwardTeachingReplay(command)', context);
+  assert.equal(result.success, false);
+  assert.match(result.message, /等待空闲/);
+  context.hardwareTeachBusy = false;
+  context.latestArmMachine = 'SAFE_HOMING';
+  vm.runInContext('updateHardwareTeachUi()', context);
+  assert.equal(context.els.teachReplay.disabled, true);
+  context.latestArmMachine = 'IDLE';
+  vm.runInContext('updateHardwareTeachUi()', context);
+  assert.equal(context.els.teachReplay.disabled, false);
+});

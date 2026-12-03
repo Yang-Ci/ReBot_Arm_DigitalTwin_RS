@@ -4,6 +4,7 @@ set -euo pipefail
 
 REBOTARM_HARDWARE_LOCK="${XDG_RUNTIME_DIR:-/tmp}/rebotarm_rs_hardware.lock"
 REBOTARM_REPLACE_TIMEOUT="${REBOTARM_REPLACE_TIMEOUT:-35}"
+REBOTARM_CAN_INTERFACE="${REBOTARM_CAN_INTERFACE:-can0}"
 
 declare -A REBOTARM_OLD_DDS_FILES=()
 
@@ -117,6 +118,21 @@ if [[ "${REBOTARM_RS_HARDWARE_CONFIRM:-}" != "I_UNDERSTAND_RS_WILL_MOVE" ]]; the
   exit 2
 fi
 
+if ! CAN_LINK_DETAILS="$(ip -details link show dev "${REBOTARM_CAN_INTERFACE}" 2>/dev/null)"; then
+  printf 'SocketCAN interface %s does not exist.\n' "${REBOTARM_CAN_INTERFACE}" >&2
+  exit 1
+fi
+case "${CAN_LINK_DETAILS}" in
+  *'can state BUS-OFF'*)
+    printf 'SocketCAN interface %s is BUS-OFF. Check the adapter, wiring, and bitrate.\n' "${REBOTARM_CAN_INTERFACE}" >&2
+    exit 1
+    ;;
+  *'can state STOPPED'*)
+    printf 'SocketCAN interface %s is down. Configure and bring up the interface first.\n' "${REBOTARM_CAN_INTERFACE}" >&2
+    exit 1
+    ;;
+esac
+
 exec 9>"${REBOTARM_HARDWARE_LOCK}"
 if ! flock -n 9; then
   mapfile -t REBOTARM_LOCK_HOLDERS < <(
@@ -166,15 +182,10 @@ clean_stale_dds_files
 
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/rs_env.sh"
 
-if ! ip link show can0 >/dev/null 2>&1; then
-  echo "SocketCAN interface can0 does not exist." >&2
-  exit 1
-fi
-
-ip -details link show can0
+ip -details link show dev "${REBOTARM_CAN_INTERFACE}"
 exec ros2 launch rebotarm_bringup bringup.launch.py \
   model:=rs \
-  channel:=can0 \
+  channel:="${REBOTARM_CAN_INTERFACE}" \
   arm_namespace:=rebot_arm_rs \
   ee_frame_id:=gripper_end \
   joint_state_rate:="${REBOTARM_JOINT_STATE_RATE:-60.0}" \

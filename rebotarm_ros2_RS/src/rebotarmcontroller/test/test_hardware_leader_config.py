@@ -24,6 +24,15 @@ def test_leader_uses_official_gravity_gains_without_changing_hold_gains():
     assert control['mit_kd'] == [5, 10, 10, 5, 4, 4]
 
 
+def test_rs_excludes_removed_gripper_from_gravity_model():
+    data = load_rs_config()
+    assert data['gravity_compensation']['exclude_inertial_links'] == [
+        'gripper_end', 'gripper_left', 'gripper_right'
+    ]
+    assert [joint['motor_id'] for joint in data['joints']] == [1, 2, 3, 4, 5, 6]
+    assert 'gripper' not in data['groups']
+
+
 def test_configs_without_leader_gains_keep_their_existing_gains():
     data = load_rs_config()
     del data['control']['leader_mit_kp']

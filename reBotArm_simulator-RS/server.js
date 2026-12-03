@@ -3,6 +3,7 @@ const https = require('https');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { createCameraBridge } = require('./k19-camera-bridge');
 
 const { URL } = require('url');
 
@@ -53,6 +54,7 @@ const DEFAULT_CERT_FILE = path.join(ROOT, '.certs', 'rebotarm-local-server.crt')
 // MCP/LLM 配置（前端只负责代理到虚拟机的 text-agent HTTP 服务）
 const DEFAULT_TEXT_AGENT_URL = process.env.REBOTARM_TEXT_AGENT_URL || 'http://localhost:8082';
 const DEFAULT_MCP_URL = process.env.REBOTARM_MCP_URL || 'http://localhost:8081/mcp';
+const k19Camera = createCameraBridge();
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -124,6 +126,27 @@ function getLanAddresses() {
 
 function requestHandler(req, res) {
   const urlPath = req.url.split('?')[0];
+
+  if (urlPath === '/api/k19/status' && req.method === 'GET') {
+    k19Camera.request('status').then(result => sendJson(res, result.status, result.body));
+    return;
+  }
+  if (urlPath === '/api/k19/capture' && req.method === 'POST') {
+    const origin = req.headers.origin;
+    const allowedOrigin = `${USE_HTTPS ? 'https' : 'http'}://${req.headers.host}`;
+    if (origin !== allowedOrigin || req.headers['content-type'] !== 'application/json') {
+      sendJson(res, 403, { error: '请求来源无效' });
+      return;
+    }
+    let body = '';
+    req.on('data', chunk => { body += chunk; if (body.length > 1024) req.destroy(); });
+    req.on('end', () => {
+      let data;
+      try { data = JSON.parse(body); } catch (_) { sendJson(res, 400, { error: '请求格式无效' }); return; }
+      k19Camera.request('capture', data.id).then(result => sendJson(res, result.status, result.body));
+    });
+    return;
+  }
 
   // MCP 配置端点
   if (urlPath === '/api/mcp/config') {

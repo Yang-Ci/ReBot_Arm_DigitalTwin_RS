@@ -1370,7 +1370,7 @@
     return true;
   }
 
-  function appendHardwareTeachingSample(joints, stamp, gripperPosition) {
+  function appendHardwareTeachingSample(joints, stamp) {
     if (!teachingRecording || teachingSource !== 'hardware') return false;
     const sample = {};
     IKSolver.jointNames.forEach((name) => {
@@ -1378,8 +1378,6 @@
       if (Number.isFinite(value)) sample[name] = value;
     });
     if (Object.keys(sample).length !== IKSolver.jointNames.length) return false;
-    const gripper = gripperPosition == null ? NaN : Number(gripperPosition);
-    if (Number.isFinite(gripper)) sample.gripper = clamp(gripper, 0, 0.0715);
 
     const fallbackElapsedMs = Math.max(0, performance.now() - hardwareTeachFallbackStart);
     const stampNs = rosStampToNs(stamp);
@@ -1499,7 +1497,9 @@
     const ros = threeToRos(tcp);
     teachingWaypoints.push({
       t: Math.max(0, now - teachingStart),
-      joints: { ...currentAngles },
+      joints: hardwareFeedbackDriven
+        ? Object.fromEntries(IKSolver.jointNames.map(name => [name, currentAngles[name]]))
+        : { ...currentAngles },
       source: 'web',
       tcp: { x: tcp.x, y: tcp.y, z: tcp.z },
       tcp_ros: { x: ros.x, y: ros.y, z: ros.z }
@@ -1538,6 +1538,7 @@
     // start over the browser animation.
     teachingPlayback = playback;
     let claimedByController = false;
+    let completedDuringDispatch = false;
     emitCommand({
       type: 'teaching-replay',
       mode: teachingMode,
@@ -1549,6 +1550,7 @@
         updateTeachingStatus('示教轨迹已交给 ROS 执行');
       },
       complete(success, message) {
+        completedDuringDispatch = true;
         if (teachingPlayback === playback && (playback.feedbackDriven || !success)) {
           teachingPlayback = null;
         }
@@ -1558,6 +1560,7 @@
       },
       stamp: performance.now()
     });
+    if (completedDuringDispatch) return;
     updateTeachingStatus(
       claimedByController ? '正在同步回放网页动画和真机轨迹' : '正在回放示教轨迹'
     );
@@ -1574,7 +1577,9 @@
       .filter((point) => point && point.joints)
       .map((point) => ({
         t: Number(point.t) || 0,
-        joints: { ...point.joints },
+        joints: hardwareFeedbackDriven
+          ? Object.fromEntries(IKSolver.jointNames.map(name => [name, point.joints[name]]))
+          : { ...point.joints },
         tcp: point.tcp ? { ...point.tcp } : null,
         tcp_ros: point.tcp_ros ? { ...point.tcp_ros } : null,
         raw: Boolean(point.raw),
@@ -1869,13 +1874,14 @@
       return;
     }
     const raw = teachingWaypoints.every((point) => point.raw || point.source === 'hardware');
-    const jointNames = raw ? IKSolver.jointNames : jointDefs.map((joint) => joint.name);
     const firstStampNs = raw && teachingWaypoints[0].stamp
       ? rosStampToNs(teachingWaypoints[0].stamp)
       : null;
     const gripperRecorded = teachingWaypoints.some((point) =>
       Number.isFinite(Number(point.joints && point.joints.gripper))
     );
+    const jointNames = raw || !gripperRecorded
+      ? IKSolver.jointNames : jointDefs.map((joint) => joint.name);
 
     const payload = {
       format: 'rebotarm_rs_teach_v1',

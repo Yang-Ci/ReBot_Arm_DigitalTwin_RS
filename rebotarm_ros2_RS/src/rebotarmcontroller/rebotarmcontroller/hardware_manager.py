@@ -8,6 +8,7 @@ import numpy as np
 
 from .conversions import fk_to_pose
 from .hardware_config import resolve_hardware_config
+from .gravity_model import load_gravity_model
 from .motion_profiles import (
     advance_jerk_limited_reference_over_elapsed,
     advance_velocity_limited_reference,
@@ -136,7 +137,11 @@ class HardwareManager:
         self.gripper_close_position = float(gripper_limits.get("close", 0.0))
         self._gripper_target_position: float | None = None
 
-        self._gc_model = load_robot_model()
+        self._gc_model = load_gravity_model(
+            load_robot_model,
+            hardware_data.get("gravity_compensation", {}).get("exclude_inertial_links", []),
+            hardware_data.get("gravity_compensation", {}).get("payload"),
+        )
         self._gc_data = self._gc_model.createData()
         self.teleop_limits = []
         for name in self.joint_names:

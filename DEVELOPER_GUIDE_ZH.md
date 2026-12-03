@@ -135,7 +135,9 @@ REBOTARM_START_AGENT=false ./rebotarm start rs_sim
 
 ### 6.1 配置 SocketCAN
 
-确认 USB-CAN 设备已识别后：
+用 `ip -details link show type can` 确认 USB-CAN 对应的接口名。PEAK PCAN-USB 的驱动显示为
+`peak_usb` 或 `pcan_usb`。Jetson 的板载 `mttcan` 可能先占用 `can0`，此时 USB-CAN 通常是 `can1`。
+将下面命令的 `can0` 换成实际接口名：
 
 ```bash
 sudo ip link set can0 down 2>/dev/null || true
@@ -155,6 +157,9 @@ cd /home/robot/ReBot_Arm_DigitalTwin_RS
 REBOTARM_RS_HARDWARE_CONFIRM=I_UNDERSTAND_RS_WILL_MOVE \
   ./rebotarm start rs
 ```
+
+启动脚本默认使用 `can0`。若 USB-CAN 是 `can1`，在同一条启动命令前加上
+`REBOTARM_CAN_INTERFACE=can1`。
 
 另开终端运行网页，然后选择 `/rebot_arm_rs`：
 

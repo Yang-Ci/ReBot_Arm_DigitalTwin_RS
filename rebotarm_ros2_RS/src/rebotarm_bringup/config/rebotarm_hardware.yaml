@@ -21,8 +21,7 @@ models:
       groups:
         arm:
           joints: [joint1, joint2, joint3, joint4, joint5, joint6]
-        gripper:
-          joints: [gripper]
+        # J7 is absent; do not reintroduce its group during config merging.
       gripper:
         position_limits:
           open: 5.0
@@ -49,6 +48,15 @@ models:
         stream_jerk_limit: 30.0
         stream_natural_frequency: 8.0
       gravity_compensation:
+        # J7 motor and the complete gripper are physically removed. Keep the
+        # frames for kinematics but omit their inertias from gravity feedforward.
+        exclude_inertial_links: [gripper_end, gripper_left, gripper_right]
+        # Approximation: 300 g concentrated at the link6 frame origin.
+        # Measure and update com_m (metres in link6 coordinates) for the mount.
+        payload:
+          frame: link6
+          mass_kg: 0.3
+          com_m: [0.0, 0.0, 0.0]
         kp: 1.5
         kd: 1.0
 

@@ -31,8 +31,9 @@ rate: 500
 groups:
   arm:
     joints: [joint1, joint2, joint3, joint4, joint5, joint6]
-  gripper:
-    joints: [gripper]
+  # J7 is not installed; restore this group together with its joint below.
+  # gripper:
+  #   joints: [gripper]
 
 joints:
   - name: joint1
@@ -119,16 +120,16 @@ joints:
       pos_kp: 10.0
       vlim: 10.0
 
-  - name: gripper
-    motor_id: 0x07
-    feedback_id: 0xFD
-    model: "rs-00"
-    vendor: "robstride"
-    MIT:
-      kp: 50.0
-      kd: 4.0
-    POS_VEL:
-      vel_kp: 4.0
-      vel_ki: 0.1
-      pos_kp: 10.0
-      vlim: 5.0
+  # - name: gripper
+  #   motor_id: 0x07
+  #   feedback_id: 0xFD
+  #   model: "rs-00"
+  #   vendor: "robstride"
+  #   MIT:
+  #     kp: 50.0
+  #     kd: 4.0
+  #   POS_VEL:
+  #     vel_kp: 4.0
+  #     vel_ki: 0.1
+  #     pos_kp: 10.0
+  #     vlim: 5.0

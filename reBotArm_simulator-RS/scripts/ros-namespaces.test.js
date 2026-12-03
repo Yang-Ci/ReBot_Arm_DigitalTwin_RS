@@ -32,9 +32,11 @@ function consoleFixture(target, withPlacementHooks = false) {
   let visualAngles = {};
   let nextFrame = 1;
   const frames = new Map();
+  const timeouts = new Map(), intervals = new Map();
   const window = {
     location: { protocol: 'http:' }, addEventListener() {},
-    setTimeout() {}, setInterval() {},
+    setTimeout(callback, ms) { timeouts.set(ms, callback); },
+    setInterval(callback, ms) { intervals.set(ms, callback); },
     requestAnimationFrame(callback) { const id = nextFrame++; frames.set(id, callback); return id; },
     cancelAnimationFrame(id) { frames.delete(id); },
     reBotSim: {
@@ -85,10 +87,43 @@ function consoleFixture(target, withPlacementHooks = false) {
   return { client: window.reBotRos, Client: window.ReBotRosClient, displayed, presetFeedbackModes, gripperAnimations,
     element, placement: window.__placementTest,
     click(id) { return listeners.get(`${id}:click`)(); },
+    timeout(ms) { return timeouts.get(ms)(); },
+    interval(ms) { return intervals.get(ms)(); },
     setVisual(angles) { visualAngles = { ...angles }; },
     frame(ms) { clock += ms; const queued = [...frames.values()]; frames.clear(); queued.forEach(callback => callback(clock)); },
     advance(ms) { clock += ms; } };
 }
+
+test('gravity start reaches a late driver after recovering its initial arm status', async () => {
+  const ui = consoleFixture('hardware');
+  const { client } = ui;
+  const calls = [];
+  const publish = (suffix, msg) => client._handleMessage({
+    data: JSON.stringify({ op: 'publish', topic: `/rebot_arm_rs/${suffix}`, msg })
+  });
+  client.connected = true;
+  client.getRosTopics = async () => ({ topics: [] });
+  client.getRosServices = async () => ({ services: ['/rosapi/services'] });
+  client.gravityCompensationStatus = async () => {
+    calls.push('status');
+    publish('arm_status', { mode: 'mit', enabled: true, state_machine: 'IDLE' });
+    return { success: false, message: 'gravity compensation inactive' };
+  };
+  client.startGravityCompensation = async () => {
+    calls.push('start');
+    return { success: true };
+  };
+  client.dispatchEvent(new BrowserCustomEvent('status', { detail: { state: 'open' } }));
+  await ui.timeout(250);
+  publish('joint_states', { name: ['joint1'], position: [0.1] });
+  await ui.interval(500);
+  await ui.click('ros-gravity-start');
+  assert.deepEqual(calls, ['status']);
+
+  ui.element('ros-control-enable').checked = true;
+  await ui.click('ros-gravity-start');
+  assert.deepEqual(calls, ['status', 'start']);
+});
 
 function safeHomeFixture({ closeFirst, stopGravitySuccess = true } = {}) {
   const { client, click, element, placement, advance } = consoleFixture('hardware', true);

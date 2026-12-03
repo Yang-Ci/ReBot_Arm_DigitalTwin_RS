@@ -74,8 +74,6 @@
     simAnimation: `/${NS}/sim/animation_event`
   };
   const REQUIRED_SERVICES = {
-    gravityStart: `/${NS}/gravity_compensation/start`,
-    gravityStop: `/${NS}/gravity_compensation/stop`,
     gravityStatus: `/${NS}/gravity_compensation/status`,
     gripperAssistStatus: `/${NS}/gripper/assist/status`,
     recordStart: `/${NS}/mujoco/record/start`,
@@ -135,9 +133,14 @@
    checkIk: document.getElementById('ros-check-ik'),
    stopPath: document.getElementById('stop-path'),
    teachHardwareRecord: document.getElementById('teach-hardware-record'),
+   teachReplay: document.getElementById('teach-replay'),
    teachHardwareModeRow: document.getElementById('teach-hardware-mode-row'),
    teachHomeGripperRow: document.getElementById('teach-home-gripper-row'),
-   teachHomeGripperMode: document.getElementById('teach-home-gripper-mode')
+   teachHomeGripperMode: document.getElementById('teach-home-gripper-mode'),
+   teachK19Row: document.getElementById('teach-k19-row'),
+   teachK19Auto: document.getElementById('teach-k19-auto'),
+   teachK19Check: document.getElementById('teach-k19-check'),
+   teachK19Status: document.getElementById('teach-k19-status')
   };
 
  if (!window.ReBotRosClient || !els.connect) return;
@@ -163,6 +166,7 @@
   if (els.teachHardwareRecord) els.teachHardwareRecord.hidden = TARGET_KEY !== 'hardware';
   if (els.teachHardwareModeRow) els.teachHardwareModeRow.hidden = TARGET_KEY !== 'hardware';
   if (els.teachHomeGripperRow) els.teachHomeGripperRow.hidden = TARGET_KEY !== 'hardware';
+  if (els.teachK19Row) els.teachK19Row.hidden = TARGET_KEY !== 'hardware';
   if (els.mirrorLabel) {
     els.mirrorLabel.textContent = TARGET_KEY === 'simulation'
       ? '镜像 RS MuJoCo 实际状态到网页'
@@ -206,6 +210,8 @@
  let latestRosFingerState = null;
  let rosBackend = 'unknown';
  let latestArmEnabled = false;
+ let latestArmMachine = '';
+ let latestArmStatusAt = 0;
  let armStatusSeen = false;
  let rosTargetReady = false;
  let rosConnectionState = 'closed';
@@ -247,8 +253,10 @@
   let gripperAssistPollInFlight = false;
   let gripperAssistActive = false;
   let activeTeachingGripperReplay = null;
+  let activeTeachingCapture = null;
   let activePresetTransition = null;
   window.addEventListener('rebot-leader-starting', () => {
+    cancelTeachingCapture();
     cancelPendingWebMotionCommands();
     cancelLowLevelPlayback();
     if (activeTeachingGripperReplay) activeTeachingGripperReplay.cancelled = true;
@@ -381,20 +389,21 @@
  els.gravityStart.addEventListener('click', () => {
    cancelLowLevelPlayback();
    cancelPendingWebMotionCommands();
-   guardedOptionalService(
-     REQUIRED_SERVICES.gravityStart,
+   return guardedCall(
      () => client.startGravityCompensation(),
-     t('msg.reqGravityStart')
+     t('msg.reqGravityStart'),
+     false,
+     { keepConnectionStatus: true }
    );
  });
  els.gravityStop.addEventListener('click', () => {
     cancelLowLevelPlayback();
     if (hardwareTeachActive) void stopHardwareTeaching(false);
-    guardedOptionalService(
-      REQUIRED_SERVICES.gravityStop,
+    return guardedCall(
       () => client.stopGravityCompensation(),
       t('msg.reqGravityStop'),
-      true
+      true,
+      { keepConnectionStatus: true }
     );
   });
   els.gravityQuery.addEventListener('click', queryGravityCompensation);
@@ -424,6 +433,7 @@
   if (els.visionPlaceDemo) els.visionPlaceDemo.addEventListener('click', requestVisionPlace);
   if (els.stopPath) {
     els.stopPath.addEventListener('click', () => {
+      cancelTeachingCapture();
       if (activeTeachingGripperReplay) activeTeachingGripperReplay.cancelled = true;
       if (activePresetTransition) activePresetTransition.cancelled = true;
       cancelLowLevelPlayback();
@@ -442,9 +452,24 @@
   els.control.addEventListener('change', () => {
     if (els.control.checked) {
       writeLog('控制锁已打开', 'info');
-    } else if (hardwareTeachActive) {
-      void stopHardwareTeaching(true);
+    } else {
+      cancelTeachingCapture();
+      if (hardwareTeachActive) void stopHardwareTeaching(true);
     }
+  });
+  els.teachK19Auto?.addEventListener('change', () => {
+    if (!els.teachK19Auto.checked) cancelTeachingCapture();
+  });
+  els.teachK19Check?.addEventListener('click', async () => {
+    els.teachK19Check.disabled = true;
+    setK19Status('K19：正在检查连接…');
+    try {
+      const response = await fetch('/api/k19/status', { cache: 'no-store' });
+      const data = await response.json();
+      if (!response.ok || !data.ok) throw new Error(data.error || '相机未响应');
+      setK19Status(data.result.sd_ready ? `K19：已连接，照片 ${data.result.photos} 张` : 'K19：存储卡未就绪');
+    } catch (error) { setK19Status(`K19：${error.message}`); }
+    finally { els.teachK19Check.disabled = false; }
   });
   els.mirror.addEventListener('change', () => {
     resetFeedbackRenderer();
@@ -492,12 +517,15 @@
         latestRosFingerState = { position, stamp: performance.now() };
       }
     }
+    if (activeTeachingCapture && activeTeachingCapture.gate && TARGET_KEY === 'hardware') {
+      const now = performance.now();
+      activeTeachingCapture.stable = activeTeachingCapture.gate.add(next, now);
+    }
 
     if (hardwareTeachActive && typeof window.reBotSim.appendHardwareTeachingSample === 'function') {
       window.reBotSim.appendHardwareTeachingSample(
         next,
-        msg.header && msg.header.stamp,
-        latestGripperPosition
+        msg.header && msg.header.stamp
       );
     }
 
@@ -1124,6 +1152,9 @@
   function handleArmStatus(msg) {
     armStatusSeen = true;
     latestArmEnabled = Boolean(msg.enabled);
+    latestArmMachine = msg.state_machine || '';
+    latestArmStatusAt = performance.now();
+    updateHardwareTeachUi();
     const enabled = msg.enabled ? t('st.enabled') : t('st.disabled');
     const mode = msg.mode || 'unknown';
     updateRosBackend(mode);
@@ -1271,6 +1302,10 @@
   }
 
   function updateHardwareTeachUi(busyText) {
+    if (els.teachReplay && TARGET_KEY === 'hardware') {
+      els.teachReplay.disabled = hardwareTeachBusy || hardwareTeachActive ||
+        ['SAFE_HOMING', 'GRAVITY_COMP', 'TRAJ_RUNNING'].includes(latestArmMachine);
+    }
     if (!els.teachHardwareRecord) return;
     els.teachHardwareRecord.disabled = hardwareTeachBusy;
     els.teachHardwareRecord.classList.toggle('active', hardwareTeachActive);
@@ -1280,8 +1315,10 @@
   }
 
  function forwardSimCommand(command) {
+   if (activeTeachingCapture && command && command.type !== 'teaching-replay') cancelTeachingCapture();
    if (hardwareTeachActive) {
      writeLog('真机推动示教中，已忽略网页控制指令', 'warn');
+     if (command?.type === 'teaching-replay') command.complete?.(false, '请先结束真机示教并等待回零');
      return;
    }
    if (command && command.type === 'execute-current-pose') {
@@ -1472,6 +1509,15 @@
   }
 
   function forwardTeachingReplay(command) {
+    cancelTeachingCapture();
+    if (TARGET_KEY === 'hardware' && (hardwareTeachBusy ||
+        ['SAFE_HOMING', 'GRAVITY_COMP', 'TRAJ_RUNNING'].includes(latestArmMachine))) {
+      const message = '机械臂正在结束示教或执行其他动作，请等待空闲后再回放';
+      setMessage(message);
+      writeLog(message, 'warn');
+      command?.complete?.(false, message);
+      return;
+    }
     const waypoints = Array.isArray(command && command.waypoints)
       ? command.waypoints.filter((point) => point && point.joints)
       : [];
@@ -1532,6 +1578,8 @@
     let message = '真机示教回放失败，请查看 ROS 日志';
     const gripperReplay = { cancelled: false };
     activeTeachingGripperReplay = gripperReplay;
+    const capture = { cancelled: false, gate: null, stable: false };
+    activeTeachingCapture = capture;
     let gripperTask = Promise.resolve(true);
     try {
       const trajectoryTask = sendTrajectory(
@@ -1539,22 +1587,29 @@
         label,
         endpointOnly ? undefined : { profile: 'teaching-replay' }
       );
-      gripperTask = replayTeachingGripper(waypoints, endpointOnly, gripperReplay);
+      if (TARGET_KEY !== 'hardware') gripperTask = replayTeachingGripper(waypoints, endpointOnly, gripperReplay);
       const result = await trajectoryTask;
-      success = result === true || Boolean(
-        result && result.success !== false && result.accepted !== false
-      );
+      success = TARGET_KEY === 'hardware'
+        ? window.RebotTeachingCapture.trajectorySucceeded(result)
+        : result === true || Boolean(result && result.success !== false && result.accepted !== false);
       if (success) {
         success = await gripperTask;
       } else {
         gripperReplay.cancelled = true;
         await gripperTask;
       }
-      if (success) message = endpointOnly ? '已用 3 秒运动到示教最终位置' : '真机示教回放完成';
+      if (success) {
+        message = endpointOnly ? '已用 3 秒运动到示教最终位置' : '真机示教回放完成';
+        if (TARGET_KEY === 'hardware' && els.teachK19Auto?.checked) {
+          const goal = Object.fromEntries(JOINT_NAMES.map(name => [name, Number(waypoints[waypoints.length - 1].joints[name])]));
+          await captureAfterTeaching(capture, goal);
+        }
+      }
     } catch (error) {
       writeLog(`真机示教回放失败：${error && error.message ? error.message : error}`, 'error');
     } finally {
       gripperReplay.cancelled = true;
+      if (activeTeachingCapture === capture) activeTeachingCapture = null;
       if (activeTeachingGripperReplay === gripperReplay) activeTeachingGripperReplay = null;
       hardwareBatchFeedbackActive = false;
       if (hardwareBatchFinishTimer) window.clearTimeout(hardwareBatchFinishTimer);
@@ -1565,6 +1620,45 @@
       }
     }
     if (typeof command.complete === 'function') command.complete(success, message);
+  }
+
+  function cancelTeachingCapture() {
+    if (activeTeachingCapture) activeTeachingCapture.cancelled = true;
+  }
+
+  function setK19Status(message) {
+    if (els.teachK19Status) els.teachK19Status.textContent = message;
+    writeLog(message, 'info');
+  }
+
+  async function captureAfterTeaching(capture, goal) {
+    if (!Object.values(goal).every(Number.isFinite)) { setK19Status('K19：最终关节目标无效，未拍照'); return; }
+    capture.gate = window.RebotTeachingCapture.stableGate(goal);
+    const started = performance.now();
+    setK19Status('K19：等待六轴连续稳定 2 秒…');
+    while (performance.now() - started < 15000) {
+      if (capture.cancelled || !client.connected || !els.control.checked || !els.teachK19Auto.checked || window.reBotLeaderActive) {
+        setK19Status('K19：拍照已取消'); return;
+      }
+      // ArmStatus is published on state changes, not on a periodic timer.
+      // JointState freshness is checked separately by the stability gate.
+      if (capture.stable && capture.gate.isFresh(performance.now()) && latestArmEnabled &&
+          latestArmMachine === 'IDLE') {
+        setK19Status('K19：正在拍照…');
+        try {
+          const bytes = new Uint8Array(16);
+          window.crypto.getRandomValues(bytes);
+          const id = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+          const response = await fetch('/api/k19/capture', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id }) });
+          const data = await response.json();
+          if (!response.ok || !data.ok) throw new Error(data.error || '相机未响应');
+          setK19Status(`K19：已确认新增照片，当前 ${data.result.photos_after} 张`);
+        } catch (error) { setK19Status(`K19：${error.message}；未自动重试，请检查相机`); }
+        return;
+      }
+      await sleep(50);
+    }
+    setK19Status('K19：15 秒内未收到连续稳定的六轴反馈，未拍照');
   }
 
   async function replayTeachingGripper(waypoints, endpointOnly, playback) {
@@ -1706,6 +1800,7 @@
   }
 
   function cancelPendingWebMotionCommands() {
+    cancelTeachingCapture();
     cancelDampedSliderCommands();
     pendingGripperSliderWidth = null;
     if (gripperSliderPublishFrame) {
@@ -1990,27 +2085,35 @@
   }
 
   async function queryGravityCompensation(options) {
-    const result = await guardedOptionalService(
-      REQUIRED_SERVICES.gravityStatus,
+    const result = await guardedCall(
       () => client.gravityCompensationStatus(),
       t('msg.reqGravityQuery'),
       true,
-      options
+      { keepConnectionStatus: true, silent: Boolean(options && options.silent) }
     );
     if (result) updateGravityStatus(Boolean(result.success), result.message || '', 'service');
   }
 
   async function pollGravityCompensationStatus() {
+    const waitingForArmStatus = TARGET_KEY === 'hardware' && !armStatusSeen &&
+      Date.now() - client.getLastMessageAt(REQUIRED_TOPICS.jointStates) < 1000;
     if (
       !client.connected ||
-      !gravityCompensationActive ||
+      (!gravityCompensationActive && !waitingForArmStatus) ||
       visionSequenceBusy ||
       gravityStatusPollInFlight
     ) return;
 
     gravityStatusPollInFlight = true;
     try {
-      await queryGravityCompensation({ silent: true });
+      if (waitingForArmStatus) {
+        // A rosbridge subscriber created before the driver can miss its initial ArmStatus.
+        await client.gravityCompensationStatus();
+      } else {
+        await queryGravityCompensation({ silent: true });
+      }
+    } catch (_error) {
+      // The driver can still be discovering services when joint feedback first arrives.
     } finally {
       gravityStatusPollInFlight = false;
     }
@@ -2335,20 +2438,6 @@
       return false;
     }
     return true;
-  }
-
-  async function guardedOptionalService(serviceName, call, optimisticMessage, allowWithoutControl, options) {
-    if (listedServices.size && !listedServices.has(serviceName)) {
-      const message = t('msg.serviceNotFound', { name: serviceName });
-      updateGravityStatus(false, t('st.serviceUnavailable'));
-      setMessage(message);
-      if (!(options && (options.auto || options.silent))) writeLog(message, 'warn');
-      return null;
-    }
-    return guardedCall(call, optimisticMessage, allowWithoutControl, {
-      keepConnectionStatus: true,
-      silent: Boolean(options && options.silent)
-    });
   }
 
  async function guardedCall(call, optimisticMessage, allowWithoutControl, options) {
