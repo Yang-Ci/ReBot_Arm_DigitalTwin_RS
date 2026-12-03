@@ -42,27 +42,9 @@ D405、D435i、Gemini 2 的安装位置来自 `xiehuangbao888/rebot_visual_grasp
 来源、安装参数和 URDF 重新生成方法见
 [腕部相机资源说明](public/models/wrist-cameras/README.md)。
 
-## GitHub Pages
+## 独立浏览器仿真
 
-GitHub Pages 地址：
-
-```text
-https://yang-ci.github.io/ReBot_Arm_DigitalTwin_RS/rs-console/
-```
-
-Pages 构建使用 `npm run build:pages -- ../web_mujoco/dist/rs-console`，会
-复用当前仓库中的 ROS URDF、RS 手臂 STL 和夹爪 STL，输出纯静态页面；现有
-`web_mujoco` 根页面保持不变。也可在本地只生成 RS 静态站点：
-
-```bash
-cd reBotArm_simulator-RS
-npm run build:pages
-```
-
-注意：GitHub Pages 是 HTTPS，浏览器会阻止页面连接明文 `ws://<机器人IP>:9090`。
-从 Pages 使用真机推动示教时，rosbridge 需要通过 `wss://` 提供；本地
-`npm start` 页面则可以直接使用 `ws://`。AI 助手的 Node 代理同样只在本地服务
-中可用，Pages 上模型、ROS 面板和示教导入导出功能不受影响。
+可在 [reBot_RS_Sim](https://github.com/Yang-Ci/reBot_RS_Sim) 使用独立的浏览器 MuJoCo 演示。
 
 ## 启动安全仿真
 

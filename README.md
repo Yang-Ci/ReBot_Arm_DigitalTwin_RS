@@ -3,6 +3,8 @@
 B601-RS（RobStride + SocketCAN）完整控制与仿真工程，包含 ROS 2 真机驱动、Three.js 网页、
 RS 专用 MuJoCo 动力学场景、视觉检测、轨迹/IK 和 MCP 抓取 Agent。
 
+独立的浏览器 MuJoCo 演示在 [reBot_RS_Sim](https://github.com/Yang-Ci/reBot_RS_Sim) 维护。
+
 本工程不把 DM 模型简单换皮为 RS。RS 使用独立机械模型、MIT 控制、125 Hz 在线平滑、
 真机反馈动画和安全状态机。具体差异见：
 
