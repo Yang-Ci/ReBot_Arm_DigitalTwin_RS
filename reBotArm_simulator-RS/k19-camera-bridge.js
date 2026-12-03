@@ -1,10 +1,11 @@
 'use strict';
 
 const { execFile } = require('child_process');
+const path = require('path');
 
 // One owner at a time: K19 replies on the exclusive local UDP 20001 port.
 function createCameraBridge(options = {}) {
-  const script = options.script || process.env.K19_CONTROL_SCRIPT || '/home/robot/k19-camera-control/control.py';
+  const script = options.script || process.env.K19_CONTROL_SCRIPT || path.join(__dirname, 'k19', 'control.py');
   const host = options.host || process.env.K19_CAMERA_HOST || '192.168.33.1';
   const run = options.run || ((action) => new Promise((resolve, reject) => {
     execFile('python3', [script, action, '--host', host], { timeout: 10000, maxBuffer: 16384 }, (err, stdout, stderr) => {

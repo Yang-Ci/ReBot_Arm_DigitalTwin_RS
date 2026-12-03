@@ -149,6 +149,16 @@ JSON，JavaScript number 与整数纳秒时间戳原样保留。回放同样使�
 
 相机照片保存在相机存储卡；网页以相机照片计数增加确认一次拍摄，不传回照片或确认打印。快门发送后结果未知时不会自动重试，请先检查相机相册。稳定判断基于 ROS 关节反馈，不能独立验证相机振动或检测驱动持续发布的过期电机缓存。保持网页和 ROS 连接，拍摄期间避免其他设备操作相机照片计数。
 
-网页服务默认调用 `/home/robot/k19-camera-control/control.py`，可用 `K19_CONTROL_SCRIPT` 和 `K19_CAMERA_HOST` 环境变量分别指定脚本和相机 IPv4 地址。Wi-Fi 热点可能让电脑暂时失去其他网络连接；CAN 机械臂和本机网页不依赖互联网。
+网页服务默认使用当前检出中的 `k19/control.py` 和 `k19/k19_camera.py`，运行依赖为 `python3` 标准库。
+之前部署的 Jetson 若在网页服务的 `.env` 里设置了 `K19_CONTROL_SCRIPT`，移除该项并重启网页服务即可使用仓库内版本。
+`K19_CONTROL_SCRIPT` 仍可指定自定义脚本，`K19_CAMERA_HOST` 可指定相机 IPv4 地址。
+
+从仓库根目录也可以直接查询相机状态：
+
+```bash
+python3 reBotArm_simulator-RS/k19/control.py status
+```
+
+Wi-Fi 热点可能让电脑暂时失去其他网络连接；CAN 机械臂和本机网页不依赖互联网。
 
 当前 J7 已拆除，真机示教只使用六轴。重力模型将相机和支架近似为 `link6` 原点处的 300 g 点质量；需按实测重心校正并验证补偿效果。

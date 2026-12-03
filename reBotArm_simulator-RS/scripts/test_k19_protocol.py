@@ -1,17 +1,14 @@
-"""Exercise the user's real K19 client against an in-process UDP camera."""
-import importlib.util
+"""Exercise the bundled K19 client against an in-process UDP camera."""
 import socket
 import struct
+import sys
 import threading
 import unittest
 from contextlib import closing
 from pathlib import Path
 
-spec = importlib.util.spec_from_file_location("k19_camera", Path("/home/robot/k19-camera-control/k19_camera.py"))
-k19 = importlib.util.module_from_spec(spec)
-import sys
-sys.modules[spec.name] = k19
-spec.loader.exec_module(k19)
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "k19"))
+import k19_camera as k19
 
 
 class CameraProtocolTest(unittest.TestCase):
