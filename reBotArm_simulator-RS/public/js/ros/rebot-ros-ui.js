@@ -45,11 +45,10 @@
     blue: { x: 0.49, y: 0.00, z: 0.119 },
     yellow: { x: 0.49, y: 0.16, z: 0.126 }
   };
-  // Waypoint clearances mirror web_mujoco/src/grasp-demo.js.
-  const WEB_MUJOCO_APPROACH_CLEARANCE_M = 0.10;
-  const WEB_MUJOCO_LIFT_CLEARANCE_M = 0.13;
-  const WEB_MUJOCO_PLACE_PRESS_DEPTH_M = 0.0005;
-  const WEB_MUJOCO_RETREAT_CLEARANCE_M = 0.11;
+  const VISION_APPROACH_CLEARANCE_M = 0.10;
+  const VISION_LIFT_CLEARANCE_M = 0.13;
+  const VISION_PLACE_PRESS_DEPTH_M = 0.0005;
+  const VISION_RETREAT_CLEARANCE_M = 0.11;
   const STORAGE_TOOL_PITCH_RAD = 50 * Math.PI / 180;
   const STORAGE_REPICK_PITCH_RAD = 65 * Math.PI / 180;
   const STORAGE_PLACE_PITCH_RAD = 72 * Math.PI / 180;
@@ -3032,12 +3031,12 @@
       const simulation = TARGET_KEY === 'simulation';
       const placePitch = plan.storagePick ? STORAGE_REPICK_PITCH_RAD : STORAGE_PLACE_PITCH_RAD;
       await safelyPlaceVisionTarget(storageTarget, duration, '视觉入仓', {
-        transferPose: simulation ? buildStorageRoutePose(storageTarget, WEB_MUJOCO_LIFT_CLEARANCE_M)
-          : poseFromVisionTarget(Number(storageTarget.storageObjectZ) + WEB_MUJOCO_LIFT_CLEARANCE_M, storageTarget),
+        transferPose: simulation ? buildStorageRoutePose(storageTarget, VISION_LIFT_CLEARANCE_M)
+          : poseFromVisionTarget(Number(storageTarget.storageObjectZ) + VISION_LIFT_CLEARANCE_M, storageTarget),
         placePose: simulation ? poseFromStorageTarget(Number(storageTarget.z), storageTarget, placePitch)
           : poseFromVisionTarget(Number(storageTarget.z), storageTarget),
-        retreatPose: simulation ? buildStorageRoutePose(storageTarget, WEB_MUJOCO_RETREAT_CLEARANCE_M, STORAGE_CLEAR_PITCH_RAD)
-          : poseFromVisionTarget(Number(storageTarget.storageObjectZ) + WEB_MUJOCO_RETREAT_CLEARANCE_M, storageTarget),
+        retreatPose: simulation ? buildStorageRoutePose(storageTarget, VISION_RETREAT_CLEARANCE_M, STORAGE_CLEAR_PITCH_RAD)
+          : poseFromVisionTarget(Number(storageTarget.storageObjectZ) + VISION_RETREAT_CLEARANCE_M, storageTarget),
         storageZone: STORAGE_ZONES[String(target.color || '').toLowerCase()],
         placePitch,
         placementTolerance: plan.storagePick ? 0.012 : STORAGE_ALIGN_TOLERANCE_M
@@ -3304,7 +3303,7 @@
     const firstLiftZ = Math.max(
       graspZ + VISION_FIRST_LIFT_CLEARANCE_M,
       getVisionFirstLiftMinZ(target),
-      visionObjectZ(target) + WEB_MUJOCO_LIFT_CLEARANCE_M
+      visionObjectZ(target) + VISION_LIFT_CLEARANCE_M
     );
     const firstLiftPose = storagePick ? poseFromStorageTarget(firstLiftZ, target) : poseFromVisionTarget(firstLiftZ, target);
     const transitPose = firstLiftPose;
@@ -3329,7 +3328,7 @@
     const clone = cloneVisionTarget(target) || { color };
     clone.x = zone.x - Number(carryOffset.x || 0);
     clone.y = zone.y - Number(carryOffset.y || 0);
-    clone.z = zone.z - Number(carryOffset.z || 0) - WEB_MUJOCO_PLACE_PRESS_DEPTH_M;
+    clone.z = zone.z - Number(carryOffset.z || 0) - VISION_PLACE_PRESS_DEPTH_M;
     clone.storageObjectZ = zone.z;
     return clone;
   }
@@ -3562,7 +3561,7 @@
     const requested = Number(els.visionApproachZ && els.visionApproachZ.value);
     const value = Number.isFinite(requested) ? requested : detected;
     return clamp(
-      Math.max(value, visionObjectZ(target) + WEB_MUJOCO_APPROACH_CLEARANCE_M),
+      Math.max(value, visionObjectZ(target) + VISION_APPROACH_CLEARANCE_M),
       0.08,
       0.42
     );
