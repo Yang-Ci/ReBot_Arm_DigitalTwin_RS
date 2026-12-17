@@ -1,17 +1,17 @@
-const CACHE_NAME = 'rebot-arm-rs-pwa-v135-ros-img';
+const CACHE_NAME = 'rebot-arm-rs-pwa-v136-cam-picker';
 const APP_SHELL = [
   '/',
   '/index.html',
   '/manifest.webmanifest',
   '/favicon.png',
-  '/css/rebot-sim.css?v=20261217-ros-img',
+  '/css/rebot-sim.css?v=20261217-cam-picker',
   '/js/pwa.js?v=20260812-rs-ctrl32',
-  '/js/i18n.js?v=20261217-ros-img',
+  '/js/i18n.js?v=20261217-cam-picker',
   '/js/rebot-sim.js?v=20261103-rs-repick16',
   '/js/wrist-camera.js?v=20261009-rs-camera03',
   '/js/ros/rebot-ros-client.js?v=20261217-camera',
   '/js/control-mode.js?v=20260812-rs-ctrl32',
-  '/js/ros/rebot-ros-ui.js?v=20261217-ros-img',
+  '/js/ros/rebot-ros-ui.js?v=20261217-cam-picker',
   '/js/ros/leader-model.js?v=20261007-leader02',
   '/js/ros/rebot-leader-ui.js?v=20261007-leader02',
   '/css/leader-teleop.css?v=20261007-leader02',

@@ -1,60 +1,98 @@
-from types import SimpleNamespace
+import errno
+import json
 from unittest.mock import Mock
+from concurrent.futures import Future
 
 import numpy as np
 from builtin_interfaces.msg import Time
 
-from rebotarmcontroller import usb_camera
+from rebotarmcontroller import usb_camera as usb
 
 
-def test_auto_ignores_fixed_and_metadata_devices(tmp_path):
-    for i, name, index, removable in [
-        (0, "Webcam", 0, "fixed"),
-        (1, "Integrated RGB Camera", 0, "unknown"),
-        (2, "USB camera", 0, "removable"),
-        (3, "USB camera", 1, "removable"),
+def test_format_probe_rejects_depth_and_metadata(monkeypatch, tmp_path):
+    path = tmp_path / "video0"
+    path.touch()
+    ioctl = Mock(side_effect=[bytes(44) + b"Z16 ", OSError(errno.EINVAL, "end")])
+    monkeypatch.setattr(usb.fcntl, "ioctl", ioctl)
+    assert not usb.supports_color(path, 1)
+    ioctl.side_effect = [OSError(errno.EINVAL, "metadata")]
+    assert not usb.supports_color(path, 2)
+    ioctl.side_effect = [bytes(44) + b"GREY", bytes(44) + b"MJPG"]
+    assert usb.supports_color(path, 3)
+    assert usb.supports_color(path, 3)  # cached until the next replug
+    assert ioctl.call_count == 5
+
+
+def test_discovery_includes_internal_and_same_models_skips_depth_and_unreadable(monkeypatch, tmp_path):
+    for i, label, removable in [
+        (0, "Internal RGB", "fixed"),
+        (1, "Internal IR Camera", "fixed"),
+        (2, "USB Depth", "removable"),
+        (3, "USB RGB", "removable"),
+        (4, "USB RGB", "removable"),
+        (5, "Busy", "removable"),
     ]:
         entry = tmp_path / f"video{i}"
-        usb = tmp_path / f"usb{i}"
-        (usb / "interface").mkdir(parents=True)
-        (usb / "idVendor").write_text("1234")
-        (usb / "removable").write_text(removable)
+        device = tmp_path / f"usb{i}"
+        interface = device / "interface"
+        interface.mkdir(parents=True)
+        (device / "idVendor").write_text("1234")
+        (device / "removable").write_text(removable)
+        (device / "product").write_text("Webcam")
+        (interface / "interface").write_text(label)
         entry.mkdir()
-        (entry / "device").symlink_to(usb / "interface")
-        (entry / "name").write_text(name)
-        (entry / "index").write_text(str(index))
-    assert list(usb_camera.camera_devices("auto", tmp_path)) == ["/dev/video2"]
-    assert list(usb_camera.camera_devices("off", tmp_path)) == []
-    explicit = str(tmp_path / "video0")
-    assert list(usb_camera.camera_devices(explicit, tmp_path)) == [explicit]
+        (entry / "device").symlink_to(interface)
+        (entry / "index").write_text("0")
+    probe = Mock(side_effect=[True, True, True, PermissionError()])
+    monkeypatch.setattr(usb, "supports_color", probe)
+    devices = usb.discover_devices(tmp_path)
+    assert [d.path for d in devices] == ["/dev/video0", "/dev/video3", "/dev/video4"]
+    assert [d.internal for d in devices] == [True, False, False]
+    assert len({d.key for d in devices}) == 3
+    assert usb.select_defaults(devices, "auto", "auto") == {"camera": devices[1], "camera2": devices[2]}
+    assert usb.select_defaults(devices[:1], "auto", "auto") == {}
 
 
-def test_camera_on_demand_unplug_reconnect_and_release(monkeypatch):
+def test_explicit_assignments_precede_auto_and_do_not_duplicate_devices():
+    ext = usb.Device("/dev/video8", "External", "a", False)
+    internal = usb.Device("/dev/video0", "Integrated", "b", True)
+    devices = [internal, ext]
+    assert usb.select_defaults(devices, "auto", internal.path) == {"camera": ext, "camera2": internal}
+    assert usb.select_defaults(devices, ext.path, ext.path) == {"camera": ext}
+    assert usb.select_defaults(devices, "auto", ext.path) == {"camera2": ext}
+    assert usb.select_defaults(devices, "auto", "off") == {"camera": ext}
+
+
+def test_camera_on_demand_unplug_reconnect_and_shared_topics(monkeypatch):
     camera = Mock()
     frame = np.full((48, 64, 3), 100, dtype=np.uint8)
     camera.read.side_effect = [(True, frame), (False, None), (True, frame)]
     open_camera = Mock(return_value=camera)
-    monkeypatch.setattr(usb_camera.cv2, "VideoCapture", open_camera)
-    monkeypatch.setattr(usb_camera, "camera_devices", lambda device: ["/dev/video7"])
-    node = SimpleNamespace(images=Mock(), raw_images=Mock(), capture=None, device="auto", next_scan=0,
-                           reserved=None, frame_id="camera_optical_frame",
-                           get_clock=Mock(), get_logger=Mock())
+    monkeypatch.setattr(usb.cv2, "VideoCapture", open_camera)
+    node = Mock()
     node.get_clock().now().to_msg.return_value = Time()
-    node.release = lambda: usb_camera.UsbCamera.release(node)
-    node.publish_frame = lambda: usb_camera.UsbCamera.publish_frame(node)
+    node.create_publisher.side_effect = [Mock(), Mock()]
+    stream = usb.UsbCamera(node, usb.Device("/dev/video7", "USB", "a", False))
+    alias = Mock()
+    alias.jpeg.get_subscription_count.return_value = 0
+    alias.raw.get_subscription_count.return_value = 0
+    raw_images, images = stream.topics.raw, stream.topics.jpeg
 
     def tick():
-        usb_camera.UsbCamera.tick(node)
+        stream.tick([stream.topics, alias], "camera_optical_frame")
 
-    node.raw_images.get_subscription_count.return_value = 0
-    node.images.get_subscription_count.return_value = 0
+    raw_images.get_subscription_count.return_value = 0
+    images.get_subscription_count.return_value = 0
     tick()
     open_camera.assert_not_called()
-    node.images.get_subscription_count.return_value = 1
-    node.raw_images.get_subscription_count.return_value = 1
+    images.get_subscription_count.return_value = 1
+    raw_images.get_subscription_count.return_value = 1
+    alias.jpeg.get_subscription_count.return_value = 1
     tick()
-    msg = node.images.publish.call_args.args[0]
-    raw = node.raw_images.publish.call_args.args[0]
+    msg = images.publish.call_args.args[0]
+    raw = raw_images.publish.call_args.args[0]
+    alias.jpeg.publish.assert_called_once_with(msg)
+    camera.read.assert_called_once()
     assert raw.header == msg.header
     assert (raw.width, raw.height, raw.encoding, raw.step) == (64, 48, "bgr8", 192)
     assert bytes(raw.data) == frame.tobytes()
@@ -62,44 +100,35 @@ def test_camera_on_demand_unplug_reconnect_and_release(monkeypatch):
     assert bytes(msg.data).startswith(b"\xff\xd8")
     tick()
     camera.release.assert_called_once()
-    assert node.capture is None
-    node.next_scan = 0
-    node.images.get_subscription_count.return_value = 0
+    assert stream.capture is None
+    stream.next_scan = 0
+    images.get_subscription_count.return_value = 0
+    alias.jpeg.get_subscription_count.return_value = 0
     tick()
-    assert node.images.publish.call_count == 1
-    assert node.raw_images.publish.call_count == 2
-    node.raw_images.get_subscription_count.return_value = 0
+    assert images.publish.call_count == 1
+    assert raw_images.publish.call_count == 2
+    raw_images.get_subscription_count.return_value = 0
     tick()
     assert camera.release.call_count == 2
-    assert node.capture is None
+    assert stream.capture is None
 
 
-def test_dual_camera_config_reserves_secondary_and_cleans_up_both(monkeypatch):
-    monkeypatch.setenv("REBOTARM_CAMERA_DEVICE", "auto")
-    monkeypatch.setenv("REBOTARM_CAMERA_DEVICE_2", "/dev/video7")
-    nodes = [Mock(), Mock()]
-    factory = Mock(side_effect=nodes)
-    executor = Mock()
-    monkeypatch.setattr(usb_camera, "UsbCamera", factory)
-    monkeypatch.setattr(usb_camera, "MultiThreadedExecutor", executor)
-    monkeypatch.setattr(usb_camera, "rclpy", Mock())
-    usb_camera.main()
-    assert factory.call_args_list[0].kwargs == {"reserved": "/dev/video7"}
-    assert factory.call_args_list[1].args == ("/dev/video7",)
-    assert factory.call_args_list[1].kwargs == {"suffix": "2"}
-    executor.assert_called_once_with(num_threads=2)
-    assert executor.return_value.add_node.call_count == 2
-    for node in nodes:
-        node.release.assert_called_once()
-        node.destroy_node.assert_called_once()
-
-
-def test_same_camera_is_not_opened_twice(monkeypatch):
-    monkeypatch.setenv("REBOTARM_CAMERA_DEVICE", "/dev/video8")
-    monkeypatch.setenv("REBOTARM_CAMERA_DEVICE_2", "/dev/video8")
-    factory = Mock()
-    monkeypatch.setattr(usb_camera, "UsbCamera", factory)
-    monkeypatch.setattr(usb_camera, "MultiThreadedExecutor", Mock())
-    monkeypatch.setattr(usb_camera, "rclpy", Mock())
-    usb_camera.main()
-    factory.assert_called_once_with("/dev/video8", reserved=None)
+def test_hub_hotplug_waits_for_pending_capture_before_destroying_topics(monkeypatch):
+    old = usb.Device("/dev/video8", "One", "a", False)
+    new = usb.Device("/dev/video8", "Two", "b", False)
+    monkeypatch.setattr(usb, "discover_devices", Mock(side_effect=[[old], [], [new]]))
+    hub = Mock(prefix="/arm", primary="auto", secondary="auto", cameras={}, aliases={}, labels={})
+    hub.busy = lambda camera: usb.CameraHub.busy(hub, camera)
+    usb.CameraHub.scan(hub)
+    first = hub.cameras["a"]
+    first.pending = Future()
+    usb.CameraHub.scan(hub)
+    assert json.loads(hub.catalog.publish.call_args.args[0].data) == []
+    hub.destroy_publisher.assert_not_called()
+    first.pending.set_result(None)
+    usb.CameraHub.scan(hub)
+    assert hub.destroy_publisher.call_count == 2
+    assert list(hub.cameras) == ["b"]
+    entries = json.loads(hub.catalog.publish.call_args.args[0].data)
+    assert entries == [dict(name="Two", device="/dev/video8", internal=False, slot="camera",
+                            topic="/arm/cameras/usb_b/image_raw/compressed")]

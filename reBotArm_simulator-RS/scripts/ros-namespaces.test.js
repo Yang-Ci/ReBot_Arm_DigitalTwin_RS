@@ -666,3 +666,43 @@ test('an inaccurate storage IK solution is not executed', async () => {
   assert.equal(result.success, false);
   assert.equal(trajectories, 0);
 });
+
+test('USB picker follows hotplug without opening built-in cameras or changing the other stream', () => {
+  const { client, sockets, element, showPreview, change } = consoleFixture('hardware');
+  client.connect('ws://ros-host:9090');
+  const [control] = sockets;
+  control.open();
+  const external = { name: 'RGB', device: '/dev/video8', slot: 'camera',
+    topic: '/rebot_arm_rs/cameras/usb_ext/image_raw/compressed' };
+  const internal = { name: 'RGB', device: '/dev/video0', slot: '',
+    topic: '/rebot_arm_rs/cameras/usb_int/image_raw/compressed' };
+  const report = devices => control.receive({ op: 'publish', topic: '/rebot_arm_rs/cameras',
+    msg: { data: JSON.stringify(devices) } });
+  report([]);
+  showPreview(true);
+  assert.equal(sockets.length, 1);
+  report([external, internal]);
+  showPreview(true, 'ros-camera2-canvas');
+  assert.equal(element('camera-secondary').hidden, false);
+  const selector = element('ros-camera2-source');
+  assert.deepEqual(selector.children.map(o => o.textContent),
+    ['camera.choose', 'RGB · /dev/video8', 'RGB · /dev/video0']);
+  assert.equal(sockets.length, 2);
+  sockets[1].open();
+  selector.value = internal.topic;
+  selector.selectedOptions = [selector.children[2]];
+  change('ros-camera2-source', true);
+  sockets[2].open();
+  assert.equal(sockets[2].sent[0].topic, internal.topic);
+  report([external, internal]);
+  assert.equal(sockets.length, 3);
+  report([external]);
+  assert.equal(element('ros-camera2-status').textContent, 'camera.removed');
+  assert.equal(sockets[2].readyState, 3);
+  report([external, internal]);
+  sockets[3].open();
+  assert.equal(sockets[3].sent[0].topic, internal.topic);
+  assert.equal(sockets[1].readyState, 1);
+  assert(control.sent.every(m => m.op !== 'publish'));
+  client.disconnect();
+});

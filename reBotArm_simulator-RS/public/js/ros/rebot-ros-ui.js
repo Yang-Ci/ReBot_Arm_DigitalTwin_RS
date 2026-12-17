@@ -315,12 +315,27 @@
 
   const rawType = 'sensor_msgs/msg/Image';
   const compressedType = 'sensor_msgs/msg/CompressedImage';
+  const devicePrefix = `/${NS}/cameras/usb_`;
+  let cameraDevices = null;
+  let rosImages = new Map();
   const primaryPreview = createCameraPreview('ros-camera', REQUIRED_TOPICS.cameraImage);
   const previews = [primaryPreview];
   const refreshCameras = document.getElementById('camera-refresh');
   if (isHardware) {
     const secondary = createCameraPreview('ros-camera2', `/${NS}/camera2/image_raw/compressed`, secondaryFeed);
     previews.push(secondary);
+    client.subscribe(`/${NS}/cameras`, 'std_msgs/msg/String', ({ data }) => {
+      let devices;
+      try { devices = JSON.parse(data); } catch (_) { return; }
+      if (!Array.isArray(devices) || !devices.every(d =>
+        typeof d?.name === 'string' && typeof d.device === 'string' &&
+        typeof d.topic === 'string' && d.topic.startsWith(devicePrefix) &&
+        d.topic.endsWith('/image_raw/compressed'))) return;
+      if (JSON.stringify(devices) === JSON.stringify(cameraDevices)) return;
+      cameraDevices = devices;
+      refreshSources();
+    });
+    window.rebotI18n?.onLangChange(refreshSources);
     client.subscribe(`/${NS}/camera/device`, 'std_msgs/msg/String', primaryPreview.announce);
     client.subscribe(`/${NS}/camera2/device`, 'std_msgs/msg/String', secondary.announce);
     if (refreshCameras) {
@@ -332,13 +347,19 @@
 
   function discoverCameraTopics({ topics = [], types = [] }) {
     if (!isHardware) return;
-    const sources = new Map();
+    rosImages = new Map();
     topics.forEach((topic, i) => {
       if (topic.startsWith('/rebot_arm_rs_sim/')) return;
-      if ([rawType, compressedType].includes(types[i])) sources.set(topic, types[i]);
+      if (topic.startsWith(devicePrefix)) return; // Supplied by the live device list.
+      if ([rawType, compressedType].includes(types[i])) rosImages.set(topic, types[i]);
     });
-    const cameras = new Set([...sources.keys()].map(topic => topic.replace(/\/compressed$/, '')));
-    previews.forEach(preview => preview.setSources(sources, cameras.size > 1));
+    refreshSources();
+  }
+
+  function refreshSources() {
+    const cameras = new Set([...rosImages.keys()].map(topic => topic.replace(/\/compressed$/, '')));
+    const multiple = cameras.size > 1 || cameraDevices?.length > 1;
+    previews.forEach(preview => preview.setSources(rosImages, multiple));
   }
 
   function syncCameraPreview() {
@@ -346,6 +367,8 @@
   }
 
   function stopCameraPreview() {
+    cameraDevices = null;
+    rosImages.clear();
     previews.forEach(preview => preview.reset());
   }
 
@@ -362,6 +385,10 @@
     let topic = defaultTopic;
     let type = isHardware ? compressedType : rawType;
     let deviceName = '';
+    const slot = optionalFeed ? 'camera2' : 'camera';
+    const selectedDevice = () => cameraDevices?.find(d => d.topic === topic);
+    const missingDevice = () => topic.startsWith(devicePrefix) && !selectedDevice();
+    const needsChoice = () => cameraDevices && topic === defaultTopic && !cameraDevices.some(d => d.slot === slot);
     const fallback = optionalFeed ? 'camera.second' : 'camera.first';
     if (topicLabel) topicLabel.textContent = topicLabel.title = topic;
     let stream = null;
@@ -392,9 +419,10 @@
     function updateName() {
       if (!name) return;
       const ownDevice = topic === defaultTopic || topic + '/compressed' === defaultTopic;
-      if (ownDevice && deviceName) {
+      const label = selectedDevice()?.name || (ownDevice && deviceName);
+      if (label) {
         delete name.dataset.i18n;
-        name.textContent = name.title = deviceName;
+        name.textContent = name.title = label;
       } else {
         name.dataset.i18n = fallback;
         name.textContent = t(fallback);
@@ -412,17 +440,32 @@
 
     function setSources(sources, multiple) {
       if (multiple || sources.has(defaultTopic)) showFeed();
-      if (!selector || !sources.size) return;
-      const choices = new Map([[defaultTopic, compressedType], ...sources, [topic, type]]);
+      if (!selector || (!cameraDevices && !sources.size)) return;
+      const choices = new Map([[defaultTopic, compressedType]]);
+      const labels = new Map();
+      if (cameraDevices) {
+        const assigned = cameraDevices.find(d => d.slot === slot);
+        labels.set(defaultTopic, assigned ? `${t('camera.default')} · ${assigned.name}` : t('camera.choose'));
+        for (const device of cameraDevices) {
+          choices.set(device.topic, compressedType);
+          labels.set(device.topic, `${device.name} · ${device.device}`);
+        }
+        if (missingDevice()) labels.set(topic, t('camera.removed'));
+      }
+      for (const [path, format] of sources) choices.set(path, format);
+      choices.set(topic, type);
       selector.replaceChildren(...Array.from(choices, ([path, format]) => {
         const option = document.createElement('option');
-        option.value = option.textContent = path;
+        option.value = path;
+        option.textContent = labels.get(path) || path;
         option.dataset.type = format;
         return option;
       }));
       selector.value = selector.title = topic;
       selector.hidden = false;
       topicLabel.hidden = true;
+      updateName();
+      sync();
     }
 
     selector?.addEventListener('change', () => {
@@ -473,6 +516,8 @@
     function update() {
       if (!client.connected) return setStatus(t('st.cameraOffline'), 'error');
       if (enabled && !enabled.checked) return setStatus(t('camera.paused'), 'warn');
+      if (missingDevice()) return setStatus(t('camera.removed'), 'warn');
+      if (needsChoice()) return setStatus(t(cameraDevices.length ? 'camera.choose' : 'st.cameraWaitUsb'), 'warn');
       const last = lastFrame();
       if (isHardware && (!last || Date.now() - last > 3000)) {
         clearFrame();
@@ -507,7 +552,8 @@
     }
 
     function sync() {
-      if (!client.connected || !canvas || !visible || document.hidden || optionalFeed?.hidden || (enabled && !enabled.checked)) {
+      if (!client.connected || !canvas || !visible || document.hidden || optionalFeed?.hidden ||
+          missingDevice() || needsChoice() || (enabled && !enabled.checked)) {
         stop();
         update();
         return;

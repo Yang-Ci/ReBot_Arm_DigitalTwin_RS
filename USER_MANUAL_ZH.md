@@ -337,35 +337,37 @@ REBOTARM_RS_HARDWARE_CONFIRM=I_UNDERSTAND_RS_WILL_MOVE \
 `ws://<Ubuntu-IP>:9090` 并连接。滚动到「真机摄像头」即可预览，无需打开控制锁或使能。
 仅启动相机时，机械臂没有关节反馈，网页可能只显示桥接在线。切换腕部相机模型不会切换视频源。
 
-默认自动查找外接 USB 摄像头，跳过标记为固定或内置的设备。未找到设备时约每两秒重试。
-多摄像头或识别失败时，运行 `ls -l /dev/v4l/by-id/`，在启动相机或真机的终端设置设备。
+**选择摄像头和双路预览**
+
+在「真机摄像头」点击「放大预览」。Ubuntu 每两秒检查一次 USB 设备，网页的「来源」
+会列出检测到的彩色摄像头，同型号设备可用名称后的 `/dev/videoN` 区分。无需预先指定品牌或编号。
+默认按设备编号分配最多两台外接相机。已识别为内置的摄像头会列在菜单中，默认不采集。
+例如接入 D435i 和电脑自带摄像头时，第一路默认显示 D435i，第二路在「来源」选
+「Integrated RGB Camera」。选择只影响当前网页，刷新页面后恢复默认分配。
+
+换相机后等待列表更新即可。手动选中的设备拔出时显示「摄像头已断开」，
+可重新选择，或接回原 USB 口等待恢复。切换 USB 口可能需要重选。
+宽屏上两路并排显示，窄屏上下排列。取消勾选设备名称可暂停该路预览。
+预览不可见时网页取消订阅，没有订阅者时节点释放设备。按 Esc 或「返回控制台」退出大图。
+
+自动识别适用于 Linux 能读取的 USB V4L2 彩色摄像头。若未列出，请检查 USB 连接、
+读取权限、设备占用，使用 `v4l2-ctl --list-devices` 和
+`v4l2-ctl -d /dev/video8 --list-formats-ext`（替换为实际编号）确认支持的格式。
+需要专用驱动的设备也可通过驱动发布标准 ROS 图像话题，在网页点击「刷新话题」后选择。
+
+**可选：指定默认设备**
+
+如果希望每次启动都固定两个默认话题，可在启动相机或真机前指定设备。例如：
 
 ```bash
-export REBOTARM_CAMERA_DEVICE=/dev/video4  # 换成实际视频设备，也可以用 by-id 路径
+export REBOTARM_CAMERA_DEVICE=/dev/video8
+export REBOTARM_CAMERA_DEVICE_2=/dev/video0
 ```
 
-设为 `off` 可关闭真机启动时的相机节点。使用 `unset REBOTARM_CAMERA_DEVICE` 恢复自动模式。
-画面通过 `/rebot_arm_rs/camera/image_raw/compressed` 以 JPEG 传输。预览不可见时网页取消订阅，
-没有订阅者时节点释放设备。其他能访问 rosbridge 的客户端也可订阅该话题，仅在可信网络使用。
-若持续显示「等待摄像头」，请检查 USB 连接、设备读取权限，以及其他程序是否占用了摄像头。
-
-**同时预览两台摄像头**
-
-第二路默认关闭。在启动相机节点或真机之前设置两条不同的视频设备路径。例如本机 D435i
-的彩色通道是 `/dev/video8`，电脑内置摄像头是 `/dev/video0`。只测试画面时运行：
-
-```bash
-REBOTARM_CAMERA_DEVICE=/dev/video8 REBOTARM_CAMERA_DEVICE_2=/dev/video0 ./rebotarm start camera
-```
-
-另开终端运行 `./rebotarm start web`。按上面的方法连接「RS 真机」，在「真机摄像头」点击
-「放大预览」。宽屏上两路并排显示，窄屏上自动上下排列。取消勾选设备名称旁的复选框
-可暂停该路预览。按 Esc 或点击「返回控制台」退出大图。
-
-设备编号可能随插拔改变。可用 `v4l2-ctl --list-devices` 和
-`v4l2-ctl -d /dev/video8 --list-formats-ext` 确认彩色通道，也可使用
-`/dev/v4l/by-path/` 下对应的固定 USB 端口路径。第二路话题为
-`/rebot_arm_rs/camera2/image_raw/compressed`。两路分别建立连接，互不等待。
+也可使用 `/dev/v4l/by-path/` 下的 USB 端口路径。用
+`unset REBOTARM_CAMERA_DEVICE REBOTARM_CAMERA_DEVICE_2` 恢复自动分配。
+`REBOTARM_CAMERA_DEVICE=off` 关闭真机启动时的相机节点。
+`REBOTARM_CAMERA_DEVICE_2=off` 关闭第二路默认分配，仍可按设备选择。
 
 **通过通用 ROS 2 接口查看相机**
 
@@ -381,6 +383,12 @@ Mac 连接同一局域网，打开 `http://<Ubuntu-IP>:3002/?view=cameras`。
 |---|---|---|
 | 相机 1 | `/rebot_arm_rs/camera/image_raw` | `/rebot_arm_rs/camera/image_raw/compressed` |
 | 相机 2 | `/rebot_arm_rs/camera2/image_raw` | `/rebot_arm_rs/camera2/image_raw/compressed` |
+
+上表为默认话题，仅在相应设备已分配后提供。网页手动选择设备时订阅该设备的独立话题，
+不会修改默认话题的分配。订阅 `/rebot_arm_rs/cameras`（`std_msgs/msg/String`）即可获得设备列表。
+`data` 为 JSON 数组，包含名称 `name`、路径 `device`、内置标记 `internal`、默认位置 `slot`
+和 JPEG 话题 `topic`。去掉话题末尾的 `/compressed` 即为该设备的原始图像话题。
+能访问 rosbridge 的客户端可直接订阅列表中的摄像头，包括内置相机，请仅在可信网络使用。
 
 网页默认选择节省带宽的 JPEG。原始图像使用 `bgr8`，适合本机图像处理。每台相机只采集一次，
 同一帧的两种格式共用时间戳，仅在有订阅者时生成所需格式。两个 `device` 话题

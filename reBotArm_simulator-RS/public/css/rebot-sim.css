@@ -1231,9 +1231,10 @@ input[type="range"]::-webkit-slider-thumb {
   width: 80%;
   background: var(--surface-2);
   color: var(--text);
-  font: 12px monospace;
+  font: inherit;
+  font-size: 13px;
   border: 1px solid var(--line);
-  padding: 6px;
+  padding: 8px 6px;
   border-radius: 6px;
 }
 
