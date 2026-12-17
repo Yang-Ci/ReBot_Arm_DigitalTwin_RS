@@ -1,3 +1,4 @@
 motorbridge==0.5.1
 pin==4.1.0
 meshcat>=0.3.2,<1
+opencv-python-headless>=4.10,<5

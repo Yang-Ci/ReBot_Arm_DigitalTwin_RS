@@ -314,7 +314,7 @@ if ((CHECK_ONLY)); then
   log 'Checking generated environment and build'
   if [[ -x "${VENV_DIR}/bin/python" ]]; then
     record_skipped "virtual environment ${VENV_DIR}"
-    PYTHON_IMPORTS=(numpy scipy mujoco pinocchio motorbridge fastmcp)
+    PYTHON_IMPORTS=(numpy scipy mujoco pinocchio motorbridge fastmcp cv2)
     for module in "${PYTHON_IMPORTS[@]}"; do
       if "${VENV_DIR}/bin/python" -c "import ${module}" >/dev/null 2>&1; then
         record_skipped "Python import ${module}"

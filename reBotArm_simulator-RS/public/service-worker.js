@@ -1,17 +1,17 @@
-const CACHE_NAME = 'rebot-arm-rs-pwa-v131-finger-travel';
+const CACHE_NAME = 'rebot-arm-rs-pwa-v135-ros-img';
 const APP_SHELL = [
   '/',
   '/index.html',
   '/manifest.webmanifest',
   '/favicon.png',
-  '/css/rebot-sim.css?v=20261103-deepseek01',
+  '/css/rebot-sim.css?v=20261217-ros-img',
   '/js/pwa.js?v=20260812-rs-ctrl32',
-  '/js/i18n.js?v=20261123-rs-finger-travel',
+  '/js/i18n.js?v=20261217-ros-img',
   '/js/rebot-sim.js?v=20261103-rs-repick16',
   '/js/wrist-camera.js?v=20261009-rs-camera03',
-  '/js/ros/rebot-ros-client.js?v=20261103-rs-repick16',
+  '/js/ros/rebot-ros-client.js?v=20261217-camera',
   '/js/control-mode.js?v=20260812-rs-ctrl32',
-  '/js/ros/rebot-ros-ui.js?v=20261123-rs-finger-travel',
+  '/js/ros/rebot-ros-ui.js?v=20261217-ros-img',
   '/js/ros/leader-model.js?v=20261007-leader02',
   '/js/ros/rebot-leader-ui.js?v=20261007-leader02',
   '/css/leader-teleop.css?v=20261007-leader02',

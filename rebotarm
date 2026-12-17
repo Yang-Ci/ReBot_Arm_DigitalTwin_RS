@@ -12,6 +12,7 @@ usage() {
   cat <<'EOF'
 Usage:
   ./rebotarm start web          # Start rosbridge + web server
+  ./rebotarm start camera       # USB camera preview only, without CAN or arm control
   ./rebotarm start rs           # Start RS hardware controller (requires confirmation)
   ./rebotarm start rs_sim       # Start RS MuJoCo simulation
   ./rebotarm doctor             # Check dependencies and generated files
@@ -120,6 +121,7 @@ case "${1:-}" in
   start)
     case "${2:-}" in
       web) start_web ;;
+      camera) load_ros; exec ros2 run rebotarmcontroller UsbCamera ;;
       rs) start_rs ;;
       rs_sim) shift 2; start_rs_sim "$@" ;;
       *) echo "Unknown start target: ${2:-}" >&2; usage; exit 1 ;;

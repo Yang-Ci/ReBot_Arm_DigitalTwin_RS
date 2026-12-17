@@ -13,7 +13,8 @@
       return 'simulation';
     }
   }
-  const TARGET_KEY = loadTargetKey();
+  const openCameras = window.location.search === '?view=cameras';
+  const TARGET_KEY = openCameras ? 'hardware' : loadTargetKey();
   const TARGET = ROS_TARGETS[TARGET_KEY];
   const NS = TARGET.namespace;
   const URL_STORAGE_KEY = 'rebotarm.ros.url';
@@ -67,7 +68,9 @@
     mujocoJointStates: `/${NS}/mujoco/joint_states`,
     armStatus: `/${NS}/arm_status`,
     gripper: `/${NS}/gripper/state`,
-    cameraImage: `/${NS}/mujoco/overhead_rgb/image_raw`,
+    cameraImage: TARGET_KEY === 'hardware'
+      ? `/${NS}/camera/image_raw/compressed`
+      : `/${NS}/mujoco/overhead_rgb/image_raw`,
     objectStates: `/${NS}/mujoco/object_states`,
     visionDetections: `/${NS}/vision/color_blocks/detections`,
     simAnimation: `/${NS}/sim/animation_event`
@@ -111,9 +114,6 @@
    closeGripper: document.getElementById('ros-close-gripper'),
    clearLog: document.getElementById('ros-clear-log'),
    log: document.getElementById('ros-log'),
-   cameraCanvas: document.getElementById('ros-camera-canvas'),
-    cameraStatus: document.getElementById('ros-camera-status'),
-    cameraTopic: document.getElementById('ros-camera-topic'),
     visionStatus: document.getElementById('ros-vision-status'),
     visionTarget: document.getElementById('ros-vision-target'),
     visionColor: document.getElementById('ros-vision-color'),
@@ -153,6 +153,7 @@
         return;
       }
       try { localStorage.setItem(TARGET_STORAGE_KEY, next); } catch (_) {}
+      if (openCameras) window.history.replaceState(null, '', window.location.pathname);
       window.location.reload();
     });
   }
@@ -174,9 +175,10 @@
       : '等待识别 RS Fake Driver';
   }
 
-  if (els.url && !els.url.value) {
-    const saved = loadSavedUrl();
-    if (saved) els.url.value = saved;
+  if (els.url && (openCameras || !els.url.value)) {
+    const scheme = window.location.protocol === 'https:' ? 'wss' : 'ws';
+    const sameHost = `${scheme}://${window.location.hostname || 'localhost'}:9090`;
+    els.url.value = openCameras ? sameHost : (loadSavedUrl() || sameHost);
   }
   const client = new window.ReBotRosClient({ namespace: NS, url: els.url ? els.url.value : '' });
  window.reBotRos = client;
@@ -288,14 +290,266 @@
   }
   client.subscribe(REQUIRED_TOPICS.gripper, 'rebotarm_msgs/msg/JointMotorState', handleGripperState, { throttleRate: 80 });
   client.subscribe(REQUIRED_TOPICS.armStatus, 'rebotarm_msgs/msg/ArmStatus', handleArmStatus, { throttleRate: 200 });
-  client.subscribe(REQUIRED_TOPICS.cameraImage, 'sensor_msgs/msg/Image', handleCameraImage, { throttleRate: 120 });
   client.subscribe(REQUIRED_TOPICS.visionDetections, 'std_msgs/msg/String', handleVisionDetections, { throttleRate: 180 });
   client.subscribe(REQUIRED_TOPICS.simAnimation, 'std_msgs/msg/String', handleSimAnimationEvent, { throttleRate: 0 });
   client.subscribe(REQUIRED_TOPICS.objectStates, 'std_msgs/msg/String', handleMujocoObjectStates, { throttleRate: 33 });
-  if (els.cameraTopic) els.cameraTopic.textContent = REQUIRED_TOPICS.cameraImage;
+  const cameraTitle = document.getElementById('ros-camera-title');
+  const cameraDialog = document.getElementById('camera-dialog');
+  const cameraGrid = document.getElementById('camera-grid');
+  const secondaryFeed = document.getElementById('camera-secondary');
+  const isHardware = TARGET_KEY === 'hardware';
+  if (isHardware && cameraTitle) {
+    cameraTitle.dataset.i18n = 'camera.hardware';
+    cameraTitle.textContent = t('camera.hardware');
+  }
+
+  // Move the live canvases into the dialog, keeping one subscription per feed.
+  function expandCameras() {
+    cameraDialog.append(cameraGrid);
+    cameraDialog.showModal();
+  }
+  document.getElementById('camera-expand')?.addEventListener('click', expandCameras);
+  cameraDialog?.addEventListener('close', () => {
+    document.getElementById('camera-dock').append(cameraGrid);
+  });
+
+  const rawType = 'sensor_msgs/msg/Image';
+  const compressedType = 'sensor_msgs/msg/CompressedImage';
+  const primaryPreview = createCameraPreview('ros-camera', REQUIRED_TOPICS.cameraImage);
+  const previews = [primaryPreview];
+  const refreshCameras = document.getElementById('camera-refresh');
+  if (isHardware) {
+    const secondary = createCameraPreview('ros-camera2', `/${NS}/camera2/image_raw/compressed`, secondaryFeed);
+    previews.push(secondary);
+    client.subscribe(`/${NS}/camera/device`, 'std_msgs/msg/String', primaryPreview.announce);
+    client.subscribe(`/${NS}/camera2/device`, 'std_msgs/msg/String', secondary.announce);
+    if (refreshCameras) {
+      refreshCameras.hidden = false;
+      refreshCameras.addEventListener('click', runDiagnostics);
+    }
+  }
+  window.addEventListener('visibilitychange', syncCameraPreview);
+
+  function discoverCameraTopics({ topics = [], types = [] }) {
+    if (!isHardware) return;
+    const sources = new Map();
+    topics.forEach((topic, i) => {
+      if (topic.startsWith('/rebot_arm_rs_sim/')) return;
+      if ([rawType, compressedType].includes(types[i])) sources.set(topic, types[i]);
+    });
+    const cameras = new Set([...sources.keys()].map(topic => topic.replace(/\/compressed$/, '')));
+    previews.forEach(preview => preview.setSources(sources, cameras.size > 1));
+  }
+
+  function syncCameraPreview() {
+    previews.forEach(preview => preview.sync());
+  }
+
+  function stopCameraPreview() {
+    previews.forEach(preview => preview.reset());
+  }
+
+  // rosbridge uses one send queue per socket. Each feed owns its connection,
+  // latency estimate and pending decode, independent of the control channel.
+  function createCameraPreview(id, defaultTopic, optionalFeed) {
+    const field = key => document.getElementById(`${id}-${key}`);
+    const canvas = field('canvas');
+    const status = field('status');
+    const name = field('name');
+    const enabled = field('enabled');
+    const topicLabel = field('topic');
+    const selector = field('source');
+    let topic = defaultTopic;
+    let type = isHardware ? compressedType : rawType;
+    let deviceName = '';
+    const fallback = optionalFeed ? 'camera.second' : 'camera.first';
+    if (topicLabel) topicLabel.textContent = topicLabel.title = topic;
+    let stream = null;
+    let decoding = null;
+    let visible = !window.IntersectionObserver;
+    let throttleMs = 120;
+    let hasFrame = false;
+    if (optionalFeed) optionalFeed.hidden = true;
+    if (enabled) {
+      enabled.checked = true;
+      enabled.addEventListener('change', sync);
+    }
+    if (canvas && window.IntersectionObserver) {
+      const observer = new window.IntersectionObserver(entries => {
+        visible = entries[entries.length - 1].isIntersecting;
+        sync();
+      });
+      observer.observe(canvas);
+    }
+
+    function showFeed() {
+      if (optionalFeed?.hidden) {
+        optionalFeed.hidden = false;
+        sync();
+      }
+    }
+
+    function updateName() {
+      if (!name) return;
+      const ownDevice = topic === defaultTopic || topic + '/compressed' === defaultTopic;
+      if (ownDevice && deviceName) {
+        delete name.dataset.i18n;
+        name.textContent = name.title = deviceName;
+      } else {
+        name.dataset.i18n = fallback;
+        name.textContent = t(fallback);
+        name.title = topic;
+      }
+    }
+
+    function announce(msg) {
+      if (deviceName !== msg.data) {
+        deviceName = msg.data;
+        updateName();
+      }
+      showFeed();
+    }
+
+    function setSources(sources, multiple) {
+      if (multiple || sources.has(defaultTopic)) showFeed();
+      if (!selector || !sources.size) return;
+      const choices = new Map([[defaultTopic, compressedType], ...sources, [topic, type]]);
+      selector.replaceChildren(...Array.from(choices, ([path, format]) => {
+        const option = document.createElement('option');
+        option.value = option.textContent = path;
+        option.dataset.type = format;
+        return option;
+      }));
+      selector.value = selector.title = topic;
+      selector.hidden = false;
+      topicLabel.hidden = true;
+    }
+
+    selector?.addEventListener('change', () => {
+      stop();
+      topic = selector.title = selector.value;
+      type = selector.selectedOptions[0].dataset.type;
+      throttleMs = 120;
+      updateName();
+      sync();
+    });
+
+    function setStatus(text, state) {
+      if (!status) return;
+      if (status.textContent !== text) status.textContent = text;
+      for (const value of ['online', 'warn', 'error']) status.classList.toggle(value, state === value);
+    }
+
+    function clearFrame() {
+      decoding = null;
+      if (hasFrame) canvas.getContext('2d').clearRect(0, 0, canvas.width, canvas.height);
+      hasFrame = false;
+    }
+
+    function stop() {
+      stream?.disconnect();
+      stream = null;
+      clearFrame();
+    }
+
+    function reset() {
+      stop();
+      throttleMs = 120;
+      if (optionalFeed) optionalFeed.hidden = true;
+      deviceName = '';
+      topic = defaultTopic;
+      type = isHardware ? compressedType : rawType;
+      updateName();
+      if (selector && topicLabel) {
+        selector.hidden = true;
+        topicLabel.hidden = false;
+      }
+    }
+
+    function lastFrame() {
+      return stream?.getLastMessageAt(topic) || 0;
+    }
+
+    function update() {
+      if (!client.connected) return setStatus(t('st.cameraOffline'), 'error');
+      if (enabled && !enabled.checked) return setStatus(t('camera.paused'), 'warn');
+      const last = lastFrame();
+      if (isHardware && (!last || Date.now() - last > 3000)) {
+        clearFrame();
+        return setStatus(t(last ? 'st.cameraInterrupted' : 'st.cameraWaitUsb'), 'warn');
+      }
+      if (!last) return setStatus(t(listedTopics.has(topic) ? 'st.cameraWaitFrame' : 'st.cameraWaitTopic'), 'warn');
+      const age = (Date.now() - last) / 1000;
+      if (age > 3) setStatus(`${age.toFixed(1)}s`, 'warn');
+    }
+
+    async function drawCompressed(msg) {
+      if (decoding || !msg?.data) return;
+      const image = new window.Image();
+      decoding = image;
+      try {
+        const mime = /png/i.test(msg.format) ? 'image/png' : 'image/jpeg';
+        image.src = 'data:' + mime + ';base64,' + msg.data;
+        await image.decode();
+        if (decoding !== image) return;
+        if (canvas.width !== image.naturalWidth) canvas.width = image.naturalWidth;
+        if (canvas.height !== image.naturalHeight) canvas.height = image.naturalHeight;
+        canvas.getContext('2d').drawImage(image, 0, 0);
+        hasFrame = true;
+        setStatus(`${canvas.width}x${canvas.height}`, 'online');
+      } catch (_) {
+        if (decoding !== image) return;
+        clearFrame();
+        setStatus(t('st.cameraDataError'), 'error');
+      } finally {
+        if (decoding === image) decoding = null;
+      }
+    }
+
+    function sync() {
+      if (!client.connected || !canvas || !visible || document.hidden || optionalFeed?.hidden || (enabled && !enabled.checked)) {
+        stop();
+        update();
+        return;
+      }
+      if (stream) return;
+      stream = new window.ReBotRosClient({ namespace: NS, url: client.url });
+      stream.addEventListener('status', ({ detail }) => {
+        if (detail.state === 'closed') clearFrame();
+      });
+      let minOffset = Infinity;
+      let lastArrival = 0;
+      stream.subscribe(topic, type, msg => {
+        // Compare elapsed times, since ROS and browser clocks may differ.
+        const stamp = msg?.header?.stamp;
+        const now = performance.now();
+        const offset = now - (stamp?.sec * 1000 + stamp?.nanosec / 1e6);
+        if (Number.isFinite(offset)) {
+          minOffset = Math.min(minOffset, offset);
+          if (offset - minOffset > 1000 && throttleMs < 2000) {
+            throttleMs = Math.min(2000, Math.max(throttleMs * 2, Math.ceil((now - lastArrival) * 1.25)));
+            stop();
+            sync();
+            return;
+          }
+        }
+        lastArrival = now;
+        if (type === compressedType) drawCompressed(msg);
+        else if (handleCameraImage(msg, canvas, setStatus)) hasFrame = true;
+      }, { throttleRate: throttleMs });
+      stream.connect();
+      update();
+    }
+
+    return { announce, sync, reset, update, lastFrame, setSources };
+  }
 
   client.addEventListener('status', (event) => {
     const detail = event.detail || {};
+    if (detail.state === 'closed') {
+      stopCameraPreview();
+    }
+    if (detail.state === 'open') syncCameraPreview();
    setStatus(detail.state, detail.message);
     updateSimulationPresetFeedbackMode();
     els.connect.disabled = detail.state === 'connecting' || detail.state === 'open';
@@ -327,6 +581,7 @@
  });
  els.disconnect.addEventListener('click', disconnectRos);
  window.addEventListener('pagehide', () => {
+   stopCameraPreview();
    client.autoReconnect = false;
    if (client.socket) client.socket.close();
  });
@@ -472,6 +727,12 @@
   window.setInterval(updateDiagnostics, 1000);
   window.setInterval(pollGravityCompensationStatus, 500);
   window.setInterval(pollGripperAssistStatus, 750);
+  if (openCameras) {
+    window.reBotControlMode?.set('ros');
+    els.control.checked = false;
+    client.connect();
+    expandCameras();
+  }
 
   function updateSimulationPresetFeedbackMode() {
     const sim = window.reBotSim;
@@ -2051,7 +2312,10 @@
       return;
     }
     try {
+      const socket = client.socket;
       const topics = await client.getRosTopics();
+      if (!client.connected || socket !== client.socket) return;
+      discoverCameraTopics(topics);
       const services = await client.getRosServices();
       const topicList = topics.topics || [];
       const serviceList = services.services || [];
@@ -2401,11 +2665,11 @@
 
   function updateDiagnostics() {
     updateRosTargetReady();
-    updateCameraStatusFromTopic();
+    previews.forEach(preview => preview.update());
   }
 
   function markTopicDiag(el, topic) {
-    const last = client.getLastMessageAt(topic);
+    const last = topic === REQUIRED_TOPICS.cameraImage ? primaryPreview.lastFrame() : client.getLastMessageAt(topic);
     if (!client.connected) {
       markDiag(el, false, '--');
       return;
@@ -2441,8 +2705,8 @@
     return match ? `joint${match[1]}` : null;
   }
 
-  function handleCameraImage(msg) {
-    if (!els.cameraCanvas || !msg) return;
+  function handleCameraImage(msg, canvas, setCameraStatus) {
+    if (!canvas || !msg) return;
     const width = Number(msg.width) || 0;
     const height = Number(msg.height) || 0;
     if (width <= 0 || height <= 0) {
@@ -2457,16 +2721,16 @@
     }
 
     const encoding = String(msg.encoding || 'rgb8').toLowerCase();
-    const channels = encoding === 'rgba8' || encoding === 'bgra8' ? 4 : 3;
-    const supported = encoding === 'rgb8' || encoding === 'bgr8' || encoding === 'rgba8' || encoding === 'bgra8';
+    const channels = encoding === 'mono8' ? 1 : (encoding === 'rgba8' || encoding === 'bgra8' ? 4 : 3);
+    const supported = channels === 1 || encoding === 'rgb8' || encoding === 'bgr8' || encoding === 'rgba8' || encoding === 'bgra8';
     if (!supported) {
       setCameraStatus(encoding || t('st.encodingUnsupported'), 'warn');
       return;
     }
 
-    if (els.cameraCanvas.width !== width) els.cameraCanvas.width = width;
-    if (els.cameraCanvas.height !== height) els.cameraCanvas.height = height;
-    const ctx = els.cameraCanvas.getContext('2d');
+    if (canvas.width !== width) canvas.width = width;
+    if (canvas.height !== height) canvas.height = height;
+    const ctx = canvas.getContext('2d');
     const frame = ctx.createImageData(width, height);
     const dst = frame.data;
     const step = Number(msg.step) || width * channels;
@@ -2478,15 +2742,15 @@
         const src = row + x * channels;
         const out = (y * width + x) * 4;
         dst[out] = bgr ? bytes[src + 2] : bytes[src];
-        dst[out + 1] = bytes[src + 1];
-        dst[out + 2] = bgr ? bytes[src] : bytes[src + 2];
+        dst[out + 1] = channels === 1 ? bytes[src] : bytes[src + 1];
+        dst[out + 2] = bgr || channels === 1 ? bytes[src] : bytes[src + 2];
         dst[out + 3] = channels === 4 ? bytes[src + 3] : 255;
       }
     }
 
     ctx.putImageData(frame, 0, 0);
     setCameraStatus(`${width}x${height}`, 'online');
-    updateDiagnostics();
+    return true;
   }
 
   function rosImageBytes(data) {
@@ -2505,31 +2769,6 @@
     }
     if (data.buffer instanceof ArrayBuffer) return new Uint8Array(data.buffer);
     return null;
-  }
-
-  function updateCameraStatusFromTopic() {
-    if (!els.cameraStatus) return;
-    if (!client.connected) {
-      setCameraStatus('离线', 'error');
-      return;
-    }
-    const last = client.getLastMessageAt(REQUIRED_TOPICS.cameraImage);
-    if (!last) {
-      setCameraStatus(listedTopics.has(REQUIRED_TOPICS.cameraImage) ? t('st.cameraWaitFrame') : t('st.cameraWaitTopic'), 'warn');
-      return;
-    }
-    const age = (Date.now() - last) / 1000;
-    if (age > 3.0) {
-      setCameraStatus(`${age.toFixed(1)}s`, 'warn');
-    }
-  }
-
-  function setCameraStatus(text, state) {
-    if (!els.cameraStatus) return;
-    els.cameraStatus.textContent = text;
-    els.cameraStatus.classList.toggle('online', state === 'online');
-    els.cameraStatus.classList.toggle('warn', state === 'warn');
-    els.cameraStatus.classList.toggle('error', state === 'error');
   }
 
   function handleVisionDetections(msg) {

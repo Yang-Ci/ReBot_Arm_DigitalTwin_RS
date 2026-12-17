@@ -98,6 +98,18 @@ def generate_launch_description():
             DeclareLaunchArgument("frame_id", default_value="base_link"),
             DeclareLaunchArgument("ee_frame_id", default_value="gripper_end"),
             DeclareLaunchArgument("disable_after_safe_home", default_value="true"),
+            DeclareLaunchArgument(
+                "use_camera",
+                default_value="false" if os.getenv("REBOTARM_CAMERA_DEVICE") == "off" else "true",
+            ),
+            Node(
+                package="rebotarmcontroller",
+                executable="UsbCamera",
+                output="screen",
+                condition=IfCondition(LaunchConfiguration("use_camera")),
+                additional_env=controller_env,
+                parameters=[{"arm_namespace": arm_namespace}],
+            ),
             Node(
                 package="rebotarmcontroller",
                 executable="reBotArmController",

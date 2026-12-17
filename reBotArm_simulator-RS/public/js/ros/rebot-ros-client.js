@@ -52,7 +52,9 @@
         this._rejectPendingActions('ROS 连接已断开');
         this._emitStatus('closed', 'ROS 已断开');
         if (!this._manualClose && this.autoReconnect) {
-          window.setTimeout(() => this.connect(), this.reconnectDelay);
+          window.setTimeout(() => {
+            if (seq === this._connectSeq && !this._manualClose && this.autoReconnect) this.connect();
+          }, this.reconnectDelay);
         }
      });
    }

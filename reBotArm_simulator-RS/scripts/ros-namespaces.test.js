@@ -11,7 +11,7 @@ class BrowserCustomEvent extends Event {
   }
 }
 
-function consoleFixture(target, withPlacementHooks = false) {
+function consoleFixture(target, withPlacementHooks = false, search = '') {
   const elements = new Map();
   const listeners = new Map();
   function element(id) {
@@ -22,6 +22,9 @@ function consoleFixture(target, withPlacementHooks = false) {
       addEventListener(event, listener) { listeners.set(`${id}:${event}`, listener); },
       querySelectorAll() { return []; },
       querySelector() { return element(`${id}-child`); },
+      append(child) { this.children.push(child); },
+      replaceChildren(...children) { this.children = children; },
+      showModal() { this.open = true; },
       prepend() {}, getAttribute() { return null; }
     });
     return elements.get(id);
@@ -32,8 +35,29 @@ function consoleFixture(target, withPlacementHooks = false) {
   let visualAngles = {};
   let nextFrame = 1;
   const frames = new Map();
+  const sockets = [];
+  const previewObservers = new Map();
+  class TestSocket extends EventTarget {
+    static OPEN = 1;
+    static CONNECTING = 0;
+    constructor(url) {
+      super();
+      this.url = url;
+      this.readyState = 0;
+      this.sent = [];
+      sockets.push(this);
+    }
+    open() { this.readyState = 1; this.dispatchEvent(new Event('open')); }
+    send(data) { this.sent.push(JSON.parse(data)); }
+    receive(data) { this.dispatchEvent(Object.assign(new Event('message'), { data: JSON.stringify(data) })); }
+    close() { this.readyState = 3; this.dispatchEvent(new Event('close')); }
+  }
   const window = {
-    location: { protocol: 'http:' }, addEventListener() {},
+    location: { protocol: 'http:', hostname: 'ros-host', search }, addEventListener() {},
+    IntersectionObserver: class {
+      constructor(callback) { this.callback = callback; }
+      observe(canvas) { previewObservers.set(canvas, this.callback); }
+    },
     setTimeout() {}, setInterval() {},
     requestAnimationFrame(callback) { const id = nextFrame++; frames.set(id, callback); return id; },
     cancelAnimationFrame(id) { frames.delete(id); },
@@ -46,12 +70,12 @@ function consoleFixture(target, withPlacementHooks = false) {
   };
   const context = vm.createContext({
     window, EventTarget, Event, CustomEvent: BrowserCustomEvent, console,
-    document: { getElementById: element, createElement: element,
+    document: { getElementById: element, createElement: tag => element(tag + elements.size),
       querySelector() { return null; }, querySelectorAll() { return []; } },
     localStorage: { getItem(key) { return key === 'rebotarm.rs.ros.target' ? target : null; } },
     performance: { now() { return clock; } },
     setTimeout, clearTimeout, requestAnimationFrame() { return 1; }, cancelAnimationFrame() {},
-    WebSocket: { OPEN: 1, CONNECTING: 0 }
+    WebSocket: TestSocket
   });
   for (const name of ['rebot-ros-client.js', 'rebot-ros-ui.js']) {
     const filename = path.join(__dirname, '../public/js/ros', name);
@@ -83,12 +107,197 @@ function consoleFixture(target, withPlacementHooks = false) {
     vm.runInContext(source, context, { filename });
   }
   return { client: window.reBotRos, Client: window.ReBotRosClient, displayed, presetFeedbackModes, gripperAnimations,
+    sockets, window, showPreview(isIntersecting, id = 'ros-camera-canvas') {
+      previewObservers.get(element(id))([{ isIntersecting }]);
+    },
+    change(id, checked) {
+      element(id).checked = checked;
+      listeners.get(`${id}:change`)();
+    },
     element, placement: window.__placementTest,
     click(id) { return listeners.get(`${id}:click`)(); },
     setVisual(angles) { visualAngles = { ...angles }; },
     frame(ms) { clock += ms; const queued = [...frames.values()]; frames.clear(); queued.forEach(callback => callback(clock)); },
     advance(ms) { clock += ms; } };
 }
+
+test('simulation enable and feedback stay on the control socket while preview is stalled', async () => {
+  const { client, sockets, showPreview, window } = consoleFixture('simulation');
+  const url = 'ws://sim-host:9090';
+  const image = '/rebot_arm_rs_sim/mujoco/overhead_rgb/image_raw';
+  client.connect(url);
+  const [control] = sockets;
+  control.open();
+  assert.equal(sockets.length, 1);
+  assert(!control.sent.some(m => m.topic === image));
+  assert(control.sent.some(m => m.topic === '/rebot_arm_rs_sim/vision/color_blocks/detections'));
+  showPreview(true);
+  const preview = sockets[1];
+  assert.equal(preview.url, url);
+  preview.open();
+  assert.deepEqual(preview.sent.map(m => m.topic), [image]);
+  const pending = client.enable();
+  const request = control.sent.at(-1);
+  assert.equal(request.service, '/rebot_arm_rs_sim/enable');
+  control.receive({ op: 'service_response', id: request.id, result: true, values: { success: true } });
+  assert.equal((await pending).success, true);
+
+  let reconnect;
+  window.setTimeout = callback => { reconnect = callback; };
+  preview.close();
+  showPreview(false);
+  reconnect();
+  assert.equal(sockets.length, 2);
+  assert.equal(client.connected, true);
+  showPreview(true);
+  sockets[2].open();
+  client.disconnect();
+  assert.equal(sockets[2].readyState, 3);
+});
+
+test('camera deep link uses the ordinary ROS bridge with control locked and no arm commands', () => {
+  const { client, sockets, element } = consoleFixture('simulation', false, '?view=cameras');
+  assert.equal(client.namespace, 'rebot_arm_rs');
+  assert.equal(sockets[0].url, 'ws://ros-host:9090');
+  assert.equal(element('camera-dialog').open, true);
+  assert.equal(element('ros-control-enable').checked, false);
+  sockets[0].open();
+  assert(sockets[0].sent.every(m => m.op === 'subscribe'));
+  client.disconnect();
+});
+
+test('ROS topic discovery and raw BGR display work without camera device metadata', async () => {
+  const { client, sockets, element, showPreview, click, change } = consoleFixture('hardware');
+  const topic = '/wrist/image_raw';
+  client.getRosTopics = async () => ({
+    topics: ['/overhead/image_raw/compressed', topic, '/wrist/camera_info', '/rebot_arm_rs_sim/image_raw'],
+    types: ['sensor_msgs/msg/CompressedImage', 'sensor_msgs/msg/Image', 'sensor_msgs/msg/CameraInfo', 'sensor_msgs/msg/Image']
+  });
+  client.getRosServices = async () => ({ services: [] });
+  client.connect('ws://ros-host:9090');
+  sockets[0].open();
+  await click('camera-refresh');
+  assert.equal(element('camera-secondary').hidden, false);
+  const selector = element('ros-camera2-source');
+  assert.deepEqual(selector.children.map(o => o.value), [
+    '/rebot_arm_rs/camera2/image_raw/compressed', '/overhead/image_raw/compressed', topic
+  ]);
+  selector.value = topic;
+  selector.selectedOptions = [selector.children.at(-1)];
+  change('ros-camera2-source', true);
+  showPreview(true, 'ros-camera2-canvas');
+  sockets[1].open();
+  assert.equal(sockets[1].sent[0].type, 'sensor_msgs/msg/Image');
+  assert.equal(sockets[1].sent[0].topic, topic);
+  let pixels;
+  element('ros-camera2-canvas').getContext = () => ({
+    createImageData: () => ({ data: new Uint8Array(4) }),
+    putImageData: frame => { pixels = [...frame.data]; }, clearRect() {}
+  });
+  sockets[1].receive({ op: 'publish', topic, msg: { width: 1, height: 1, encoding: 'bgr8', data: [10, 20, 30] } });
+  assert.deepEqual(pixels, [30, 20, 10, 255]);
+  client.disconnect();
+});
+
+test('hardware preview uses a dedicated JPEG stream and ignores late decodes after disconnect', async () => {
+  const { client, sockets, showPreview, window, element } = consoleFixture('hardware');
+  const topic = '/rebot_arm_rs/camera/image_raw/compressed';
+  const draws = [];
+  const canvas = element('ros-camera-canvas');
+  canvas.getContext = () => ({ drawImage: () => draws.push('frame'), clearRect: () => draws.push('clear') });
+  let finish;
+  window.Image = class {
+    naturalWidth = 640;
+    naturalHeight = 360;
+    decode() { return new Promise(resolve => { finish = resolve; }); }
+  };
+  client.connect('ws://robot:9090');
+  sockets[0].open();
+  showPreview(true);
+  const preview = sockets[1];
+  preview.open();
+  assert.equal(preview.sent[0].topic, topic);
+  assert.equal(preview.sent[0].type, 'sensor_msgs/msg/CompressedImage');
+  assert(!sockets[0].sent.some(m => m.topic?.includes('image_raw')));
+  const frame = () => preview.receive({ op: 'publish', topic, msg: { data: 'jpeg' } });
+  frame();
+  finish();
+  await new Promise(setImmediate);
+  assert.equal(element('ros-camera-status').textContent, '640x360');
+  frame();
+  client.disconnect();
+  finish();
+  await new Promise(setImmediate);
+  assert.deepEqual(draws, ['frame', 'clear']);
+  assert.equal(element('ros-camera-status').textContent, 'st.cameraOffline');
+});
+
+test('hardware cameras are discovered, decoded and paused independently', async () => {
+  const { client, sockets, showPreview, window, element, change } = consoleFixture('hardware');
+  const draws = [[], []];
+  for (const [index, id] of ['ros-camera-canvas', 'ros-camera2-canvas'].entries()) {
+    element(id).getContext = () => ({
+      drawImage: img => draws[index].push(img.src.split(',')[1]),
+      clearRect: () => draws[index].push('clear')
+    });
+    showPreview(true, id);
+  }
+  window.Image = class {
+    naturalWidth = 640;
+    naturalHeight = 480;
+    async decode() {}
+  };
+  client.connect('ws://robot:9090');
+  const [control] = sockets;
+  control.open();
+  sockets[1].open();
+  assert.equal(sockets.length, 2);
+  assert.equal(element('camera-secondary').hidden, true);
+  control.receive({ op: 'publish', topic: '/rebot_arm_rs/camera2/device', msg: { data: 'Integrated RGB Camera' } });
+  assert.equal(element('camera-secondary').hidden, false);
+  assert.equal(element('ros-camera2-name').textContent, 'Integrated RGB Camera');
+  const second = sockets[2];
+  second.open();
+  assert.equal(second.sent[0].topic, '/rebot_arm_rs/camera2/image_raw/compressed');
+  const deliver = (socket, data) => socket.receive({ op: 'publish', topic: socket.sent[0].topic, msg: { data } });
+  deliver(sockets[1], 'first');
+  deliver(second, 'second');
+  await new Promise(setImmediate);
+  change('ros-camera2-enabled', false);
+  assert.equal(second.readyState, 3);
+  deliver(sockets[1], 'next');
+  await new Promise(setImmediate);
+  assert.deepEqual(draws, [['first', 'next'], ['second', 'clear']]);
+  assert.equal(client.connected, true);
+  change('ros-camera2-enabled', true);
+  sockets[3].open();
+  client.disconnect();
+  assert.equal(sockets[3].readyState, 3);
+  assert.equal(element('camera-secondary').hidden, true);
+});
+
+test('slow camera delivery drops the preview backlog and throttles only the new camera socket', () => {
+  const { client, sockets, showPreview, advance } = consoleFixture('simulation');
+  client.connect('ws://sim-host:9090');
+  sockets[0].open();
+  showPreview(true);
+  const preview = sockets[1];
+  preview.open();
+  const frame = sec => preview.receive({ op: 'publish', topic: preview.sent[0].topic,
+    msg: { header: { stamp: { sec, nanosec: 0 } } } });
+  frame(100);
+  advance(1000);
+  frame(101);
+  assert.equal(sockets.length, 2);
+  advance(2200);
+  frame(102);
+  assert.equal(preview.readyState, 3);
+  sockets[2].open();
+  assert(sockets[2].sent[0].throttle_rate > preview.sent[0].throttle_rate);
+  assert.equal(client.socket, sockets[0]);
+  showPreview(false);
+  assert.equal(sockets[2].readyState, 3);
+});
 
 function safeHomeFixture({ closeFirst, stopGravitySuccess = true } = {}) {
   const { client, click, element, placement, advance } = consoleFixture('hardware', true);

@@ -321,6 +321,89 @@ REBOTARM_RS_HARDWARE_CONFIRM=I_UNDERSTAND_RS_WILL_MOVE \
 真机控制器只用 `Ctrl+C` 停止，不要使用 `Ctrl+Z`。启动脚本会处理异常残留控制器，避免
 两个进程同时访问 CAN。
 
+#### 真机摄像头预览
+
+将支持 UVC/V4L2 的 USB 摄像头接到 Ubuntu 主机。若 ROS 在虚拟机里运行，先把 USB
+设备连接到虚拟机。正常使用 `./rebotarm start rs` 时会同时启动相机节点，无需再启动一个。
+
+只测试画面时，在 Ubuntu 的两个终端分别运行以下命令。此方式不启动机械臂控制器。
+
+```bash
+./rebotarm start camera
+./rebotarm start web
+```
+
+在 Mac 上打开 `http://<Ubuntu-IP>:3002`，选择「RS 真机」，填写
+`ws://<Ubuntu-IP>:9090` 并连接。滚动到「真机摄像头」即可预览，无需打开控制锁或使能。
+仅启动相机时，机械臂没有关节反馈，网页可能只显示桥接在线。切换腕部相机模型不会切换视频源。
+
+默认自动查找外接 USB 摄像头，跳过标记为固定或内置的设备。未找到设备时约每两秒重试。
+多摄像头或识别失败时，运行 `ls -l /dev/v4l/by-id/`，在启动相机或真机的终端设置设备。
+
+```bash
+export REBOTARM_CAMERA_DEVICE=/dev/video4  # 换成实际视频设备，也可以用 by-id 路径
+```
+
+设为 `off` 可关闭真机启动时的相机节点。使用 `unset REBOTARM_CAMERA_DEVICE` 恢复自动模式。
+画面通过 `/rebot_arm_rs/camera/image_raw/compressed` 以 JPEG 传输。预览不可见时网页取消订阅，
+没有订阅者时节点释放设备。其他能访问 rosbridge 的客户端也可订阅该话题，仅在可信网络使用。
+若持续显示「等待摄像头」，请检查 USB 连接、设备读取权限，以及其他程序是否占用了摄像头。
+
+**同时预览两台摄像头**
+
+第二路默认关闭。在启动相机节点或真机之前设置两条不同的视频设备路径。例如本机 D435i
+的彩色通道是 `/dev/video8`，电脑内置摄像头是 `/dev/video0`。只测试画面时运行：
+
+```bash
+REBOTARM_CAMERA_DEVICE=/dev/video8 REBOTARM_CAMERA_DEVICE_2=/dev/video0 ./rebotarm start camera
+```
+
+另开终端运行 `./rebotarm start web`。按上面的方法连接「RS 真机」，在「真机摄像头」点击
+「放大预览」。宽屏上两路并排显示，窄屏上自动上下排列。取消勾选设备名称旁的复选框
+可暂停该路预览。按 Esc 或点击「返回控制台」退出大图。
+
+设备编号可能随插拔改变。可用 `v4l2-ctl --list-devices` 和
+`v4l2-ctl -d /dev/video8 --list-formats-ext` 确认彩色通道，也可使用
+`/dev/v4l/by-path/` 下对应的固定 USB 端口路径。第二路话题为
+`/rebot_arm_rs/camera2/image_raw/compressed`。两路分别建立连接，互不等待。
+
+**通过通用 ROS 2 接口查看相机**
+
+启动相机节点和 `./rebotarm start web`，确保两者使用相同的 `ROS_DOMAIN_ID`。
+Mac 连接同一局域网，打开 `http://<Ubuntu-IP>:3002/?view=cameras`。
+控制台会自动选择真机目标，连接 `ws://<Ubuntu-IP>:9090` 并展开相机预览。
+这不会使能机械臂。也可以在普通控制台手动连接 ROS 后点击「放大预览」。
+图像与控制共用同一个 rosbridge 端口，每路图像使用单独的 WebSocket 连接。
+多路客户端可以同时订阅。能访问该 rosbridge 的客户端也可以调用其开放的服务，
+请仅在可信网络中使用。
+
+| 图像来源 | 原始图像 `sensor_msgs/msg/Image` | JPEG 图像 `sensor_msgs/msg/CompressedImage` |
+|---|---|---|
+| 相机 1 | `/rebot_arm_rs/camera/image_raw` | `/rebot_arm_rs/camera/image_raw/compressed` |
+| 相机 2 | `/rebot_arm_rs/camera2/image_raw` | `/rebot_arm_rs/camera2/image_raw/compressed` |
+
+网页默认选择节省带宽的 JPEG。原始图像使用 `bgr8`，适合本机图像处理。每台相机只采集一次，
+同一帧的两种格式共用时间戳，仅在有订阅者时生成所需格式。两个 `device` 话题
+（`std_msgs/msg/String`）提供设备名称，直接订阅图像无需读取它们。
+要查看其他驱动发布的标准图像，在预览中点击「刷新话题」，用下拉框切换来源。
+页面支持 JPEG、PNG 和常用 8 位彩色、灰度图像，不显示深度图。
+
+其他客户端可直接连接上述 WebSocket，发送标准 rosbridge 订阅消息。例如订阅相机 1：
+
+```json
+{"op":"subscribe","topic":"/rebot_arm_rs/camera/image_raw/compressed","type":"sensor_msgs/msg/CompressedImage","throttle_rate":125}
+```
+
+在 Ubuntu 主机上检查原生 ROS 2 接口：
+
+```bash
+source scripts/rs_env.sh
+ros2 topic list -t | grep '/rebot_arm_rs/camera'
+ros2 topic hz /rebot_arm_rs/camera/image_raw/compressed
+```
+
+项目默认将 DDS 发现范围限制在本机。跨电脑使用 rosbridge 无需 SSH，也无需在 Mac 上安装 ROS 2。
+
 ### 9.4 真机姿态 MuJoCo 跟随
 
 真机控制器运行后，可在新终端执行：
@@ -367,6 +450,11 @@ ros2 service list | grep /rebot_arm_rs_sim/
 确认 MuJoCo 是 `physics` 模式。按钮显示已排队时等待当前串行动作结束。
 
 ### rosbridge 调用超时
+
+如果网页显示在线，但 `/rebot_arm_rs_sim/enable` 超时，检查仿真主机的 rosbridge
+日志中是否有 `Write queue full, dropping outgoing message`。这表示发送队列已满，
+服务回包可能被丢弃。刷新网页并重新连接。新版网页在同一端口上单独连接相机，
+预览移出屏幕时暂停传图，网络拥堵时自动降低预览帧率。关节反馈和颜色识别仍会更新。
 
 ```bash
 ros2 node list | sort
