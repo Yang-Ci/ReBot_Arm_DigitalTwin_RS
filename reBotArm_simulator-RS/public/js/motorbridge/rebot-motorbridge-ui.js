@@ -9,7 +9,7 @@
     { min: -1.57, max: 1.57 },
     { min: -3.14, max: 3.14 }
   ];
-  const GRIPPER_MAX_WIDTH = 0.0715;
+  const GRIPPER_MAX_WIDTH = 0.10;
   const GRIPPER_CLOSE_POSITION = 0.0;
   const GRIPPER_OPEN_POSITION = 5.0;
   const MOTOR_IDS = [1, 2, 3, 4, 5, 6, 7];

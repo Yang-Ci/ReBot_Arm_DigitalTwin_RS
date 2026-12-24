@@ -340,7 +340,7 @@ test('RS ROS finger feedback maps the full 50 mm model travel to the web command
   for (const [target, namespace] of [['hardware', 'rebot_arm_rs'], ['simulation', 'rebot_arm_rs_sim']]) {
     const { client, placement } = consoleFixture(target, true);
     const deliver = client._subscriptions.get(`/${namespace}/joint_states`).callback;
-    for (const [travel, commandWidth] of [[0, 0], [0.025, 0.03575], [0.05, 0.0715]]) {
+    for (const [travel, commandWidth] of [[0, 0], [0.025, 0.05], [0.05, 0.10]]) {
       deliver({ name: ['gripper_joint1', 'gripper_joint2'], position: [travel, travel] });
       assert.equal(placement.gripperJointFeedback().widthCommand, commandWidth);
     }
@@ -504,22 +504,22 @@ test('simulation gripper follows each actual opening and closing sample while a 
   const deliver = client._subscriptions.get('/rebot_arm_rs_sim/mujoco/joint_states').callback;
   const sample = (position) => deliver({ name: ['gripper_joint1'], position: [position] });
   sample(0);
-  placement.publishGripper(0.0715);
+  placement.publishGripper(0.10);
   gripperAnimations.length = 0;
   sample(0.01);
   sample(0.02);
   assert.equal(gripperAnimations.length, 2);
-  assert(Math.abs(gripperAnimations[0].width - 0.0143) < 1e-9);
-  assert(Math.abs(gripperAnimations[1].width - 0.0286) < 1e-9);
+  assert(Math.abs(gripperAnimations[0].width - 0.02) < 1e-9);
+  assert(Math.abs(gripperAnimations[1].width - 0.04) < 1e-9);
   assert(gripperAnimations.every(item => item.options.source === 'ros' && item.options.forceFeedback));
 
   placement.publishGripper(0);
   sample(0.015);
-  assert(Math.abs(gripperAnimations.at(-1).width - 0.02145) < 1e-9);
+  assert(Math.abs(gripperAnimations.at(-1).width - 0.03) < 1e-9);
 
   advance(601);
   client._subscriptions.get('/rebot_arm_rs_sim/gripper/state').callback({ position: 1.0 });
-  assert(Math.abs(gripperAnimations.at(-1).width - 0.0143) < 1e-9);
+  assert(Math.abs(gripperAnimations.at(-1).width - 0.02) < 1e-9);
 });
 
 test('vision motion steps do not publish target markers', async () => {
@@ -604,7 +604,7 @@ test('storage release opens in small steps and first lifts straight from the mea
     storageZone: { x: 0.49, y: 0.16, z: 0.126 }, transferPose: transfer, retreatPose: transfer
   });
   assert.equal(released, true);
-  assert.deepEqual(openings.map(v => Math.round(v * 1000)), [34, 38, 42, 72]);
+  assert.deepEqual(openings.map(v => Math.round(v * 1000)), [34, 38, 42, 100]);
   const clear = moves.find(move => move.label.includes('竖直抬起夹爪'));
   assert(clear);
   assert.equal(clear.pose.position.x, 0.482);

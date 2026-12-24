@@ -20,16 +20,14 @@
   const URL_STORAGE_KEY = 'rebotarm.ros.url';
   function loadSavedUrl() { try { return localStorage.getItem(URL_STORAGE_KEY) || ''; } catch (_) { return ''; } }
   function saveUrl(url) { try { localStorage.setItem(URL_STORAGE_KEY, url); } catch (_) {} }
- const OPEN_GRIPPER_M = 0.0715;
+  const OPEN_GRIPPER_M = 0.10;
   const CLOSE_GRIPPER_M = 0;
   const OPEN_GRIPPER_MOTOR_RAD = 5.0;
   const CLOSE_GRIPPER_MOTOR_RAD = 0;
-  // The RS MuJoCo fingers each travel 50 mm, so their relative opening spans
-  // roughly 100 mm.  71.5 mm is the UI/motor command range, not the physical
-  // distance between the two fingers.
+  // ROS reports single-finger travel, while commands use the total opening.
   const GRIPPER_BASE_GAP_M = 0;
-  const GRIPPER_FINGER_TRAVEL_M = 0.05;
-  const GRIPPER_PHYSICAL_TRAVEL_M = 0.10;
+  const GRIPPER_FINGER_TRAVEL_M = OPEN_GRIPPER_M / 2;
+  const GRIPPER_PHYSICAL_TRAVEL_M = OPEN_GRIPPER_M;
   const GRIPPER_EFFECTIVE_GAP_M = 0.098;
   const GRASP_SQUEEZE_M = 0.004;
   const MIN_OBJECT_GRASP_M = 0.018;

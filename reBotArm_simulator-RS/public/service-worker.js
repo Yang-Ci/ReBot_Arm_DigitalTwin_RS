@@ -1,4 +1,4 @@
-const CACHE_NAME = 'rebot-arm-rs-pwa-v136-cam-picker';
+const CACHE_NAME = 'rebot-arm-rs-pwa-v140-gripper';
 const APP_SHELL = [
   '/',
   '/index.html',

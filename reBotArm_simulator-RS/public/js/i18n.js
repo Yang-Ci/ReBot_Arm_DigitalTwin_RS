@@ -130,7 +130,7 @@
     'help.s3.title': { zh: '三、夹爪控制', en: '3. Gripper Control' },
     'help.s3.open': { zh: '<b>夹爪打开</b>：夹爪运动到全开位，RS 模型的单指滑动行程为 50 mm。', en: '<b>Open Gripper</b>: Moves the gripper to full opening. Each RS model finger travels 50 mm.' },
     'help.s3.close': { zh: '<b>夹爪闭合</b>：夹爪运动到完全闭合（0mm），施加默认 0.3Nm 夹持力。预期：夹爪闭合并保持夹持力。', en: '<b>Close Gripper</b>: Closes fully (0mm) with default 0.3Nm grip force. Expected: gripper closes and holds force.' },
-    'help.s3.slider': { zh: '<b>夹爪滑块</b>：拖动可实时控制夹爪。网页命令量程为 0–71.5 mm，对应电机 0–5 rad。', en: '<b>Gripper slider</b>: Drag to control the gripper. The web command scale of 0–71.5 mm maps to 0–5 motor radians.' },
+    'help.s3.slider': { zh: '<b>夹爪滑块</b>：拖动可实时控制夹爪。网页命令量程为 0–100 mm，对应电机 0–5 rad。', en: '<b>Gripper slider</b>: Drag to control the gripper. The web command scale of 0–100 mm maps to 0–5 motor radians.' },
     'help.s4.title': { zh: '四、重力补偿', en: '4. Gravity Compensation' },
     'help.s4.start': { zh: '<b>启动重补</b>：切换到 MIT 模式，使用 Pinocchio 计算重力力矩并叠加低增益位置保持。启动后手臂可悬停不掉，松手后保持当前姿态。预期：日志显示「gravity compensation started」，状态栏显示「运行中」。', en: '<b>Start Comp.</b>: Switches to MIT mode, computes gravity torque with Pinocchio and adds low-gain position hold. The arm floats and holds its pose on release. Expected: log shows "gravity compensation started", status shows "Running".' },
     'help.s4.stop': { zh: '<b>停止重补</b>：切回 POS_VEL 位置模式，启动 hold 循环保持当前姿态。预期：日志显示「gravity compensation stopped」，状态栏显示「未运行」。', en: '<b>Stop Comp.</b>: Returns to POS_VEL mode and starts a hold loop to keep the current pose. Expected: log shows "gravity compensation stopped", status shows "Not running".' },

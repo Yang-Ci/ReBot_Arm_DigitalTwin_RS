@@ -3,9 +3,8 @@
   const t = window.rebotI18n ? window.rebotI18n.t : (k) => k;
   const RAD = 180 / Math.PI;
   const NOMINAL_REACH = 0.56;
-  const GRIPPER_COMMAND_MAX = 0.0715;
-  const GRIPPER_VISUAL_MAX = 0.05;
-  const GRIPPER_FINGER_TRAVEL_M = 0.05;
+  const GRIPPER_COMMAND_MAX = 0.10;
+  const GRIPPER_FINGER_TRAVEL_M = GRIPPER_COMMAND_MAX / 2;
   const GRIPPER_ANIMATION_MS = 520;
  const URDF_HAS_BUILTIN_GRIPPER = true;
  const GRIPPER_MESH_VERSION = 'rs-v1';
@@ -752,8 +751,7 @@
   function updateGripperVisual(group, widthM) {
     if (!group) return;
     const commandWidth = clamp(widthM, 0, GRIPPER_COMMAND_MAX);
-    const visualWidth = (commandWidth / GRIPPER_COMMAND_MAX) * GRIPPER_VISUAL_MAX;
-    const half = visualWidth / 2;
+    const half = commandWidth / 2;
     const left = group.getObjectByName('left_finger');
     const right = group.getObjectByName('right_finger');
     if (left) left.position.y = half;
@@ -897,7 +895,7 @@
     if (name === 'gripper' && !URDF_HAS_BUILTIN_GRIPPER) {
       const leftFinger = getJoint(robot, 'finger_left');
       const rightFinger = getJoint(robot, 'finger_right');
-      const fingerTravel = (value / GRIPPER_COMMAND_MAX) * GRIPPER_VISUAL_MAX * 0.5;
+      const fingerTravel = value / 2;
       if (leftFinger) {
         if (typeof leftFinger.setJointValue === 'function') {
           leftFinger.setJointValue(fingerTravel);
@@ -950,7 +948,7 @@
       } else {
         const leftFinger = getJoint(ghostRobot, 'finger_left');
         const rightFinger = getJoint(ghostRobot, 'finger_right');
-        const fingerTravel = (rad / GRIPPER_COMMAND_MAX) * GRIPPER_VISUAL_MAX * 0.5;
+        const fingerTravel = rad / 2;
         if (leftFinger) {
           if (typeof leftFinger.setJointValue === 'function') {
             leftFinger.setJointValue(fingerTravel);
@@ -1379,7 +1377,7 @@
     });
     if (Object.keys(sample).length !== IKSolver.jointNames.length) return false;
     const gripper = gripperPosition == null ? NaN : Number(gripperPosition);
-    if (Number.isFinite(gripper)) sample.gripper = clamp(gripper, 0, 0.0715);
+    if (Number.isFinite(gripper)) sample.gripper = clamp(gripper, 0, GRIPPER_COMMAND_MAX);
 
     const fallbackElapsedMs = Math.max(0, performance.now() - hardwareTeachFallbackStart);
     const stampNs = rosStampToNs(stamp);
@@ -2019,7 +2017,7 @@
           typeof gripperPosition !== 'number'
           || !Number.isFinite(gripperPosition)
           || gripperPosition < 0
-          || gripperPosition > 0.0715
+          || gripperPosition > GRIPPER_COMMAND_MAX
         ) {
           throw new Error(`第 ${index + 1} 点夹爪位置无效`);
         }

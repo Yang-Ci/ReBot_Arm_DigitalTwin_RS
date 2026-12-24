@@ -5,6 +5,7 @@ const os = require('os');
 const path = require('path');
 
 const { URL } = require('url');
+const GRIPPER_OPEN_M = 0.10;
 
 // Load .env file (does not override existing env vars)
 (function loadEnv() {
@@ -162,8 +163,8 @@ function requestHandler(req, res) {
         name: 'gripper',
         motorId: '0x07',
         closedMeters: 0,
-        openMeters: 0.0715,
-        visualOpenMeters: 0.05,
+        openMeters: GRIPPER_OPEN_M,
+        visualOpenMeters: GRIPPER_OPEN_M,
         rosService: '/rebot_arm_rs/gripper/set',
         simulationRosService: '/rebot_arm_rs_sim/gripper/set'
       },
@@ -175,7 +176,7 @@ function requestHandler(req, res) {
         model: 'rs-00',
         motorIds: [1, 2, 3, 4, 5, 6, 7],
         gripperMotorId: 7,
-        gripperOpenMeters: 0.0715
+        gripperOpenMeters: GRIPPER_OPEN_M
       },
       safety: {
         hardwareReady: true,

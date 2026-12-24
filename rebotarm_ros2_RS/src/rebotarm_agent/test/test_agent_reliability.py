@@ -152,3 +152,10 @@ def test_pick_stops_before_descent_if_detection_expires():
     result = node.pick_color("red")
     assert not result["ok"] and result["failed_step"] == "refresh_detection"
     assert movements == ["pick_color.high_align"]
+
+
+@pytest.mark.parametrize("opening_mm, motor_rad", [(0, 0), (50, 2.5), (100, 5)])
+def test_rs_gripper_total_opening(opening_mm, motor_rad):
+    bridge_type = server.ReBotArmToolBridge
+    assert bridge_type._opening_mm_to_motor_rad(opening_mm) == pytest.approx(motor_rad)
+    assert bridge_type._motor_rad_to_opening_mm(motor_rad) == pytest.approx(opening_mm)
