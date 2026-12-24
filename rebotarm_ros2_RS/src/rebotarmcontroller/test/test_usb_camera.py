@@ -71,9 +71,11 @@ def test_camera_on_demand_unplug_reconnect_and_shared_topics(monkeypatch):
     monkeypatch.setattr(usb.cv2, "VideoCapture", open_camera)
     node = Mock()
     node.get_clock().now().to_msg.return_value = Time()
-    node.create_publisher.side_effect = [Mock(), Mock()]
+    node.create_publisher.side_effect = [Mock(), Mock(), Mock()]
     stream = usb.UsbCamera(node, usb.Device("/dev/video7", "USB", "a", False))
     alias = Mock()
+    alias.preview.get_subscription_count.return_value = 0
+    stream.topics.preview.get_subscription_count.return_value = 0
     alias.jpeg.get_subscription_count.return_value = 0
     alias.raw.get_subscription_count.return_value = 0
     raw_images, images = stream.topics.raw, stream.topics.jpeg
@@ -127,8 +129,36 @@ def test_hub_hotplug_waits_for_pending_capture_before_destroying_topics(monkeypa
     hub.destroy_publisher.assert_not_called()
     first.pending.set_result(None)
     usb.CameraHub.scan(hub)
-    assert hub.destroy_publisher.call_count == 2
+    assert hub.destroy_publisher.call_count == 3
     assert list(hub.cameras) == ["b"]
     entries = json.loads(hub.catalog.publish.call_args.args[0].data)
-    assert entries == [dict(name="Two", device="/dev/video8", internal=False, slot="camera",
+    assert entries == [dict(name="Two", device="/dev/video8", internal=False, slot="camera", preview=True,
                             topic="/arm/cameras/usb_b/image_raw/compressed")]
+
+def test_preview_only_and_simultaneous_full_resolution_share_capture(monkeypatch):
+    frame = np.zeros((360, 640, 3), dtype=np.uint8)
+    capture = Mock()
+    capture.read.return_value = (True, frame)
+    monkeypatch.setattr(usb.cv2, "VideoCapture", Mock(return_value=capture))
+    node = Mock(prefix="/arm")
+    node.get_clock().now().to_msg.return_value = Time(sec=7)
+    node.create_publisher.side_effect = [Mock(), Mock(), Mock()]
+    stream = usb.UsbCamera(node, usb.Device("/dev/video7", "USB", "abc", False))
+    outputs = stream.topics
+    node.create_publisher.assert_called_with(usb.CompressedImage, "/arm/cameras/usb_abc/image_preview/compressed", 1)
+    outputs.raw.get_subscription_count.return_value = 0
+    outputs.jpeg.get_subscription_count.return_value = 0
+    outputs.preview.get_subscription_count.return_value = 1
+    stream.tick([outputs], "optical")
+    outputs.raw.publish.assert_not_called()
+    outputs.jpeg.publish.assert_not_called()
+    outputs.preview.publish.assert_called_once()
+    outputs.jpeg.get_subscription_count.return_value = 1
+    stream.tick([outputs], "optical")
+    assert capture.read.call_count == 2
+    small = outputs.preview.publish.call_args.args[0]
+    full = outputs.jpeg.publish.call_args.args[0]
+    assert small.header == full.header
+    assert usb.cv2.imdecode(np.frombuffer(small.data, np.uint8), 1).shape == (180, 320, 3)
+    assert usb.cv2.imdecode(np.frombuffer(full.data, np.uint8), 1).shape == frame.shape
+    assert len(small.data) < len(full.data)

@@ -17,7 +17,7 @@ function consoleFixture(target, withPlacementHooks = false, search = '') {
   function element(id) {
     if (!elements.has(id)) elements.set(id, {
       value: ({ 'ros-vlim': '1.20', 'ros-slider-damping': '30', 'ros-trajectory-duration': '2' })[id] || '',
-      checked: false, style: {}, dataset: {}, children: [],
+      checked: false, open: false, style: {}, dataset: {}, children: [],
       classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } },
       addEventListener(event, listener) { listeners.set(`${id}:${event}`, listener); },
       querySelectorAll() { return []; },
@@ -705,4 +705,126 @@ test('USB picker follows hotplug without opening built-in cameras or changing th
   assert.equal(sockets[1].readyState, 1);
   assert(control.sent.every(m => m.op !== 'publish'));
   client.disconnect();
+});
+
+test('late hardware connection requests one status refresh and waits for real feedback', async () => {
+  const { client, sockets, element, click } = consoleFixture('hardware');
+  const ns = '/rebot_arm_rs';
+  const service = ns + '/gravity_compensation/status';
+  client.getRosTopics = async () => ({ topics: [] });
+  client.getRosServices = async () => ({ services: [service] });
+  const calls = [];
+  client.callService = async name => { calls.push(name); return { success: false }; };
+  const feedback = (suffix, msg) => sockets.at(-1).receive({ op: 'publish', topic: ns + suffix, msg });
+  const joints = () => feedback('/joint_states', { name: ['joint1'], position: [0.02] });
+  const status = () => feedback('/arm_status', { mode: 'mit', enabled: false, state_machine: 'IDLE' });
+  client.connect('ws://ros-host:9090');
+  sockets[0].open();
+  joints();
+  await click('camera-refresh');
+  joints();
+  await click('camera-refresh');
+  assert.deepEqual(calls, [service]);
+  assert.equal(element('ros-status').textContent, 'st.bridgeOnline');
+  status();
+  assert.equal(element('ros-status').textContent, 'st.online');
+  assert.equal(element('ros-control-enable').checked, false);
+  client.disconnect();
+  client.connect();
+  sockets[1].open();
+  await click('camera-refresh');
+  status();
+  assert.equal(element('ros-status').textContent, 'st.bridgeOnline');
+  joints();
+  assert.equal(element('ros-status').textContent, 'st.online');
+  assert.deepEqual(calls, [service]);
+  client.disconnect();
+});
+
+test('camera recovers from TCP backlog in steps without touching control or creating more sockets', () => {
+  const { client, sockets, showPreview, advance } = consoleFixture('hardware');
+  client.connect('ws://ros-host:9090');
+  const control = sockets[0];
+  control.open();
+  const original = control.sent.slice();
+  showPreview(true);
+  const first = sockets[1];
+  first.open();
+  const topic = first.sent[0].topic;
+  const frame = (socket, ms) => socket.receive({ op: 'publish', topic,
+    msg: { header: { stamp: { sec: Math.floor(ms / 1000), nanosec: ms % 1000 * 1e6 } } } });
+  frame(first, 0);
+  advance(1200);
+  frame(first, 0);
+  assert.equal(sockets.length, 2); // Unset ROS time cannot measure network delay.
+  frame(first, 1000);
+  advance(1200);
+  frame(first, 1125);
+  const next = sockets[2];
+  next.open();
+  let stamp = 2000;
+  frame(next, stamp);
+  for (const interval of [1000, 500, 250, 125]) {
+    const subscription = next.sent.at(-1);
+    assert.equal(subscription.throttle_rate, interval);
+    assert.equal(subscription.queue_length, 1);
+    for (let elapsed = 0; elapsed < 3500; elapsed += interval) {
+      advance(interval);
+      stamp += interval;
+      frame(next, stamp);
+    }
+  }
+  assert.equal(next.sent.at(-1).throttle_rate, 120);
+  assert.equal(next.sent.filter(m => m.op === 'unsubscribe').length, 4);
+  assert.equal(sockets.length, 3);
+  assert.deepEqual(control.sent, original);
+  showPreview(false);
+});
+
+test('LAN preview uses discovered compressed transport and can switch back to the original', async () => {
+  const { client, sockets, element, showPreview, click, change } = consoleFixture('hardware');
+  const full = '/rebot_arm_rs/camera/image_raw/compressed';
+  const small = '/rebot_arm_rs/camera/image_preview/compressed';
+  client.getRosTopics = async () => ({
+    topics: [full, small], types: [full, small].map(() => 'sensor_msgs/msg/CompressedImage')
+  });
+  client.getRosServices = async () => ({ services: [] });
+  client.connect('ws://ros-host:9090');
+  sockets[0].open();
+  await click('camera-refresh');
+  assert.equal(element('camera-window').hidden, false);
+  assert.equal(element('camera-secondary').hidden, true);
+  assert.deepEqual(element('ros-camera-source').children.map(o => o.value), [full]);
+  showPreview(true);
+  sockets[1].open();
+  assert.equal(sockets[1].sent[0].topic, small);
+  change('ros-camera-full', true);
+  assert.equal(sockets[1].readyState, 3);
+  sockets[2].open();
+  assert.equal(sockets[2].sent[0].topic, full);
+  click('camera-popout');
+  assert.equal(element('camera-dialog').open, true);
+  assert.equal(element('camera-window').hidden, true);
+  assert.equal(sockets.length, 3);
+  client.disconnect();
+  assert.equal(sockets[2].readyState, 3);
+});
+
+test('camera window stays hidden through reconnect until explicitly shown', () => {
+  const { client, sockets, element, change } = consoleFixture('simulation');
+  const panel = element('camera-window');
+  client.connect('ws://sim-host:9090');
+  sockets[0].open();
+  assert.equal(panel.hidden, false);
+  change('camera-window-visible', false);
+  assert.equal(panel.hidden, true);
+  assert.equal(client.connected, true);
+  client.disconnect();
+  client.connect('ws://sim-host:9090');
+  sockets.at(-1).open();
+  assert.equal(panel.hidden, true);
+  change('camera-window-visible', true);
+  assert.equal(panel.hidden, false);
+  client.disconnect();
+  assert.equal(panel.hidden, true);
 });

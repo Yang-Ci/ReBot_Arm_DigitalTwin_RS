@@ -125,6 +125,7 @@
 
   const els = {
     host: document.getElementById('scene-host'),
+    cameraDialog: document.getElementById('camera-dialog'),
     loading: document.getElementById('loading-mask'),
     loadingText: document.getElementById('loading-text'),
     status: document.getElementById('load-status'),
@@ -534,7 +535,36 @@
     return group;
   }
 
-  function loadRobot() {
+  // Restore the STL triangle order from the indexed visual bundle. Keep
+  // flat normals at hard edges, even though shared vertices travel only once.
+  function unpackVisuals(buffer) {
+    const length = new DataView(buffer).getUint32(0, true);
+    const entries = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, 4, length)));
+    let offset = 4 + Math.ceil(length / 4) * 4;
+    const parts = new Map();
+    for (const [file, count, size] of entries) {
+      const vertices = new Float32Array(buffer, offset, count * 3);
+      offset += vertices.byteLength;
+      const deltas = new Int32Array(buffer, offset, size);
+      offset += deltas.byteLength;
+      const points = new Float32Array(size * 3);
+      let vertex = 0;
+      for (let i = 0; i < size; i++) {
+        vertex += deltas[i];
+        if (vertex < 0 || vertex >= count) throw new Error('Invalid mesh index');
+        points[i * 3] = vertices[vertex * 3];
+        points[i * 3 + 1] = vertices[vertex * 3 + 1];
+        points[i * 3 + 2] = vertices[vertex * 3 + 2];
+      }
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute('position', new THREE.BufferAttribute(points, 3));
+      geometry.computeVertexNormals();
+      parts.set(file, geometry);
+    }
+    return parts;
+  }
+
+  async function loadRobot() {
     if (typeof URDFLoader === 'undefined') {
       failLoad('URDFLoader is not loaded.');
       return;
@@ -550,6 +580,22 @@
     };
 
     const loader = new URDFLoader(manager);
+    try {
+      const buffer = await window.reBotVisuals;
+      if (buffer) {
+        const parts = unpackVisuals(buffer);
+        const fallback = loader.loadMeshCb;
+        loader.loadMeshCb = (url, loadingManager, done) => {
+          const geometry = parts.get(url.split('/').pop());
+          if (geometry) done(new THREE.Mesh(geometry));
+          else fallback(url, loadingManager, done);
+        };
+      }
+    } catch (err) {
+      console.warn('Loading original STL files instead', err);
+    } finally {
+      delete window.reBotVisuals;
+    }
     loader.packages = {
       rebotarm_bringup: new URL('api', document.baseURI).href
     };
@@ -576,7 +622,8 @@
       }
       createGhostRobot();
       wristCamera.attach(robot, ghostRobot);
-      applyPreset('ready', true);
+      // ROS feedback can arrive while geometry is still downloading.
+      for (const { name } of jointDefs) setJoint(name, currentAngles[name], false, { emit: false });
       estimateWorkspaceEnvelope();
       rebuildEnvelope();
       syncGhostToRobot();
@@ -760,12 +807,15 @@
 
   function updateReadyState() {
     els.status.classList.add('ready');
-    els.status.lastChild.textContent = ' Ready';
+    els.status.lastElementChild.dataset.i18n = 'app.ready';
+    els.status.lastElementChild.textContent = t('app.ready');
     els.loading.classList.add('hidden');
+    window.dispatchEvent(new Event('rebot-model-ready'));
   }
 
   function failLoad(message) {
-    els.status.lastChild.textContent = ' Load failed';
+    els.status.lastElementChild.dataset.i18n = 'app.failed';
+    els.status.lastElementChild.textContent = t('app.failed');
     els.loadingText.textContent = message;
   }
 
@@ -2536,6 +2586,7 @@
 
   function animate(now) {
     requestAnimationFrame(animate);
+    if (!robot) return;
     const frameNow = now || performance.now();
     updateMotion(frameNow);
     updateGripperMotion(frameNow);
@@ -2552,7 +2603,7 @@
       updateDragErrorLine();
     }
     if (controls) controls.update();
-    renderer.render(scene, camera);
+    if (!els.cameraDialog?.open) renderer.render(scene, camera);
   }
 
   function updateAxisLabelVisibility(now) {
@@ -2851,6 +2902,7 @@
       return () => commandListeners.delete(listener);
     }
   };
+  window.dispatchEvent(new Event('rebot-sim-api'));
   if (window.rebotI18n) {
     window.rebotI18n.onLangChange(() => {
       Object.entries(presets).forEach(([key, preset], index) => {

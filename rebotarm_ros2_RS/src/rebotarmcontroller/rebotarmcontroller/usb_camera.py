@@ -101,14 +101,37 @@ def select_defaults(devices, primary, secondary):
     return slots
 
 
+def publish_jpeg(frame, stamp, frame_id, publishers, *, preview=False):
+    if not publishers:
+        return
+    if preview:
+        height, width = frame.shape[:2]
+        scale = min(320 / width, 240 / height, 1.0)
+        if scale < 1:
+            size = (max(1, round(width * scale)), max(1, round(height * scale)))
+            frame = cv2.resize(frame, size, interpolation=cv2.INTER_AREA)
+    ok, encoded = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 50 if preview else 75])
+    if not ok:
+        return
+    msg = CompressedImage()
+    msg.header.stamp = stamp
+    msg.header.frame_id = frame_id
+    msg.format = "bgr8; jpeg compressed bgr8"
+    msg.data = encoded.tobytes()
+    for publisher in publishers:
+        publisher.publish(msg)
+
+
 class ImageTopics:
     def __init__(self, node, base):
         self.raw = node.create_publisher(Image, f"{base}/image_raw", 1)
         self.jpeg = node.create_publisher(CompressedImage, f"{base}/image_raw/compressed", 1)
+        self.preview = node.create_publisher(CompressedImage, f"{base}/image_preview/compressed", 1)
 
     def destroy(self, node):
         node.destroy_publisher(self.raw)
         node.destroy_publisher(self.jpeg)
+        node.destroy_publisher(self.preview)
 
 
 class UsbCamera:
@@ -130,17 +153,18 @@ class UsbCamera:
     def tick(self, outputs, frame_id):
         raw = [out.raw for out in outputs if out.raw.get_subscription_count()]
         jpeg = [out.jpeg for out in outputs if out.jpeg.get_subscription_count()]
-        if not raw and not jpeg:
+        preview = [out.preview for out in outputs if out.preview.get_subscription_count()]
+        if not raw and not jpeg and not preview:
             self.release()
             return
         try:
-            self.publish_frame(raw, jpeg, frame_id)
+            self.publish_frame(raw, jpeg, preview, frame_id)
         except cv2.error as exc:
             self.release()
             self.next_scan = time.monotonic() + 2
             self.node.get_logger().warning(f"Camera unavailable, retrying: {exc}", throttle_duration_sec=10)
 
-    def publish_frame(self, raw_publishers, jpeg_publishers, frame_id):
+    def publish_frame(self, raw_publishers, jpeg_publishers, preview_publishers, frame_id):
         if self.capture is None:
             if time.monotonic() < self.next_scan:
                 return
@@ -167,16 +191,8 @@ class UsbCamera:
             raw.data = frame.tobytes()
             for publisher in raw_publishers:
                 publisher.publish(raw)
-        if jpeg_publishers:
-            msg = CompressedImage()
-            msg.header.stamp = stamp
-            msg.header.frame_id = frame_id
-            msg.format = "bgr8; jpeg compressed bgr8"
-            ok, jpeg = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 75])
-            if ok:
-                msg.data = jpeg.tobytes()
-                for publisher in jpeg_publishers:
-                    publisher.publish(msg)
+        publish_jpeg(frame, stamp, frame_id, jpeg_publishers)
+        publish_jpeg(frame, stamp, frame_id, preview_publishers, preview=True)
 
 
 class CameraHub(Node):
@@ -214,7 +230,7 @@ class CameraHub(Node):
         for slot, label in self.labels.items():
             label.publish(String(data=self.defaults[slot].name if slot in self.defaults else ""))
         entries = [
-            dict(name=d.name, device=d.path, internal=d.internal,
+            dict(name=d.name, device=d.path, internal=d.internal, preview=True,
                  topic=f"{self.cameras[d.key].base}/image_raw/compressed",
                  slot=next((s for s, dev in self.defaults.items() if dev == d), ""))
             for d in self.devices

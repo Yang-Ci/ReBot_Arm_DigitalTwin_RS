@@ -34,6 +34,7 @@
 
       socket.addEventListener('open', () => {
         if (seq !== this._connectSeq || socket !== this.socket) return;
+        this._lastMessageAt.clear();
         this.connected = true;
         this._emitStatus('open', 'ROS 已连接');
         this._resubscribe();
@@ -72,8 +73,9 @@
 
     subscribe(topic, type, callback, options) {
       const throttleRate = options && options.throttleRate ? options.throttleRate : 80;
-      this._subscriptions.set(topic, { topic, type, callback, throttleRate });
-      if (this.connected) this._sendSubscribe(topic, type, throttleRate);
+      const queueLength = options?.queueLength;
+      this._subscriptions.set(topic, { topic, type, callback, throttleRate, queueLength });
+      if (this.connected) this._sendSubscribe(topic, type, throttleRate, queueLength);
     }
 
     unsubscribe(topic) {
@@ -355,17 +357,18 @@
 
     _resubscribe() {
       this._subscriptions.forEach((sub) => {
-        this._sendSubscribe(sub.topic, sub.type, sub.throttleRate);
+        this._sendSubscribe(sub.topic, sub.type, sub.throttleRate, sub.queueLength);
       });
     }
 
-    _sendSubscribe(topic, type, throttleRate) {
+    _sendSubscribe(topic, type, throttleRate, queueLength) {
       this._send({
         op: 'subscribe',
         id: this._id('sub'),
         topic,
         type,
-        throttle_rate: throttleRate
+        throttle_rate: throttleRate,
+        ...(queueLength ? { queue_length: queueLength } : {})
       });
     }
 

@@ -2,6 +2,9 @@ const http = require('http');
 const https = require('https');
 const fs = require('fs');
 const os = require('os');
+const zlib = require('node:zlib');
+const { pipeline } = require('node:stream');
+const { createBundle } = require('./mesh-bundle');
 const path = require('path');
 
 const { URL } = require('url');
@@ -81,20 +84,70 @@ function sendJson(res, status, body) {
   send(res, status, JSON.stringify(body, null, 2), MIME_TYPES['.json']);
 }
 
+const getVisuals = createBundle(URDF_FILE, MESHES_DIR);
+
+function acceptsGzip(req) {
+  return (req.headers['accept-encoding'] || '').split(',').some(item => {
+    const [name, weight] = item.trim().toLowerCase().split(/\s*;\s*q\s*=\s*/);
+    return name === 'gzip' && (weight === undefined || Number(weight) > 0);
+  });
+}
+
+function unchanged(res, etag, cacheControl) {
+  res.setHeader('Vary', 'Accept-Encoding');
+  res.setHeader('ETag', etag);
+  res.setHeader('Cache-Control', cacheControl);
+  const tags = res.req.headers['if-none-match']?.split(/\s*,\s*/);
+  if (!tags?.includes(etag) && !tags?.includes('*')) return false;
+  res.writeHead(304);
+  res.end();
+  return true;
+}
+
+async function sendVisuals(req, res) {
+  try {
+    const { data, etag } = await getVisuals();
+    if (res.destroyed) return;
+    if (unchanged(res, 'W/' + etag, 'public, no-cache')) return;
+    res.setHeader('Content-Type', 'application/octet-stream');
+    if (acceptsGzip(req)) {
+      res.setHeader('Content-Encoding', 'gzip');
+      res.setHeader('Content-Length', data.length);
+      res.end(req.method === 'HEAD' ? undefined : data);
+    } else if (req.method === 'HEAD') {
+      res.end();
+    } else {
+      const decoder = zlib.createGunzip();
+      pipeline(decoder, res, () => {});
+      decoder.end(data);
+    }
+  } catch (err) {
+    console.warn('Falling back to individual STL files:', err.message);
+    sendJson(res, 503, { error: 'Mesh bundle unavailable' });
+  }
+}
+
 function sendFile(res, filePath) {
   fs.stat(filePath, (statErr, stat) => {
+    if (res.destroyed) return;
     if (statErr || !stat.isFile()) {
       sendJson(res, 404, { error: 'File not found' });
       return;
     }
-
-    const ext = path.extname(filePath);
-    res.writeHead(200, {
-      'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
-      'Content-Length': stat.size,
-      'Cache-Control': ext.toLowerCase() === '.stl' ? 'public, max-age=3600' : 'no-store'
-    });
-    fs.createReadStream(filePath).pipe(res);
+    const ext = path.extname(filePath).toLowerCase();
+    // Revalidate control code and model files even after a branch change.
+    // A matching validator costs only a 304 response, without a stale script.
+    const etag = `W/"${stat.size}-${stat.mtimeMs}-${stat.ctimeMs}"`;
+    if (unchanged(res, etag, 'public, no-cache')) return;
+    res.setHeader('Content-Type', MIME_TYPES[ext] || 'application/octet-stream');
+    const compress = stat.size >= 1024 && acceptsGzip(res.req) &&
+      /^(html|css|js|json|urdf|xml|stl|dae|wasm|svg)$/.test(ext.slice(1));
+    if (compress) res.setHeader('Content-Encoding', 'gzip');
+    else res.setHeader('Content-Length', stat.size);
+    if (res.req.method === 'HEAD') return res.end();
+    const streams = [fs.createReadStream(filePath)];
+    if (compress) streams.push(zlib.createGzip({ level: 4 }));
+    pipeline(...streams, res, () => {});
   });
 }
 
@@ -184,6 +237,10 @@ function requestHandler(req, res) {
       }
     });
     return;
+  }
+
+  if (urlPath === '/api/visuals-v1') {
+    return sendVisuals(req, res);
   }
 
   if (urlPath === '/api/urdf') {

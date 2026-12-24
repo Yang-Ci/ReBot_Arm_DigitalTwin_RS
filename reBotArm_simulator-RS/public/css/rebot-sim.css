@@ -749,8 +749,10 @@ input[type="range"]::-webkit-slider-thumb {
   text-align: right;
 }
 
+.control-panel [inert] { opacity: 0.56; }
+
 .loading-mask {
-  position: fixed;
+  position: absolute;
   inset: 0;
   z-index: 20;
   display: grid;
@@ -1296,3 +1298,63 @@ input[type="range"]::-webkit-slider-thumb {
   padding: 3px 4px;
   font-size: 11px;
 }
+
+/* Live preview floats independently of both the scene and the control panel. */
+#camera-window {
+  position: fixed;
+  z-index: 22;
+  top: 102px;
+  left: 18px;
+  width: min(100vw - 12px, clamp(235px, 21vw, 330px));
+  padding: 0 8px 8px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: rgba(19, 22, 21, 0.96);
+  box-shadow: 0 6px 22px rgba(0, 0, 0, .32);
+}
+#camera-window:has(#camera-secondary:not([hidden], .unassigned)) {
+  width: min(100vw - 12px, clamp(390px, 35vw, 570px));
+}
+.camera-toolbar, #camera-grip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+#camera-grip {
+  flex: 1;
+  min-height: 38px;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  font-size: 13px;
+  font-weight: 600;
+}
+#camera-grip:active { cursor: grabbing; }
+#camera-grip svg { color: var(--muted); }
+.camera-toolbar button {
+  min-height: 28px;
+  padding: 0 7px;
+  font-size: 12px;
+  color: var(--teal);
+}
+#camera-dock #camera-grid {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+#camera-dock .camera-topic-row, #camera-dock #camera-secondary.unassigned { display: none; }
+#camera-dock .camera-bar {
+  margin: 0 0 5px;
+  gap: 4px;
+  font-size: 12px;
+}
+#camera-dock .camera-bar label { gap: 5px; }
+#camera-dock .mini-pill { padding: 2px 6px; min-height: 21px; font-size: 11px; }
+#camera-dock .camera-preview { margin: 0; max-height: min(30dvh, 100dvh - 90px); }
+@media (max-width: 860px) {
+  #camera-window { width: min(225px, 100vw - 12px); }
+  #camera-dock .camera-preview { max-height: min(18dvh, 100dvh - 90px); }
+}
+.camera-bar label[hidden], #camera-dock .camera-quality { display: none; }
+#camera-dialog .camera-quality { flex-shrink: 0; margin-left: auto; }

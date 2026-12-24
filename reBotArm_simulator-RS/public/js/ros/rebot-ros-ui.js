@@ -177,6 +177,7 @@
     const scheme = window.location.protocol === 'https:' ? 'wss' : 'ws';
     const sameHost = `${scheme}://${window.location.hostname || 'localhost'}:9090`;
     els.url.value = openCameras ? sameHost : (loadSavedUrl() || sameHost);
+    els.url.placeholder = sameHost;
   }
   const client = new window.ReBotRosClient({ namespace: NS, url: els.url ? els.url.value : '' });
  window.reBotRos = client;
@@ -206,6 +207,7 @@
  let rosBackend = 'unknown';
  let latestArmEnabled = false;
  let armStatusSeen = false;
+ let armStatusRequested = false;
  let rosTargetReady = false;
  let rosConnectionState = 'closed';
  let rosStatusMessage = '';
@@ -293,6 +295,19 @@
   client.subscribe(REQUIRED_TOPICS.objectStates, 'std_msgs/msg/String', handleMujocoObjectStates, { throttleRate: 33 });
   const cameraTitle = document.getElementById('ros-camera-title');
   const cameraDialog = document.getElementById('camera-dialog');
+  const cameraWindow = document.getElementById('camera-window');
+  const showCameraWindow = document.getElementById('camera-window-visible');
+  const cameraWindowKey = 'rebotarm.rs.camera.windowVisible';
+  try { showCameraWindow.checked = localStorage.getItem(cameraWindowKey) !== 'false'; } catch (_) {}
+
+  function syncCameraWindow() {
+    cameraWindow.hidden = !showCameraWindow.checked || !client.connected || cameraDialog.open;
+  }
+  showCameraWindow.addEventListener('change', () => {
+    syncCameraWindow();
+    try { localStorage.setItem(cameraWindowKey, String(showCameraWindow.checked)); } catch (_) {}
+  });
+
   const cameraGrid = document.getElementById('camera-grid');
   const secondaryFeed = document.getElementById('camera-secondary');
   const isHardware = TARGET_KEY === 'hardware';
@@ -305,15 +320,20 @@
   function expandCameras() {
     cameraDialog.append(cameraGrid);
     cameraDialog.showModal();
+    syncCameraWindow();
   }
   document.getElementById('camera-expand')?.addEventListener('click', expandCameras);
+  document.getElementById('camera-popout')?.addEventListener('click', expandCameras);
   cameraDialog?.addEventListener('close', () => {
+    syncCameraWindow();
     document.getElementById('camera-dock').append(cameraGrid);
   });
 
   const rawType = 'sensor_msgs/msg/Image';
   const compressedType = 'sensor_msgs/msg/CompressedImage';
   const devicePrefix = `/${NS}/cameras/usb_`;
+  const previewTopics = new Set();
+  const localViewer = ['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname);
   let cameraDevices = null;
   let rosImages = new Map();
   const primaryPreview = createCameraPreview('ros-camera', REQUIRED_TOPICS.cameraImage);
@@ -346,8 +366,13 @@
   function discoverCameraTopics({ topics = [], types = [] }) {
     if (!isHardware) return;
     rosImages = new Map();
+    previewTopics.clear();
     topics.forEach((topic, i) => {
       if (topic.startsWith('/rebot_arm_rs_sim/')) return;
+      if (types[i] === compressedType && topic.startsWith(`/${NS}/`) && topic.endsWith('/image_preview/compressed')) {
+        previewTopics.add(topic);
+        return;
+      }
       if (topic.startsWith(devicePrefix)) return; // Supplied by the live device list.
       if ([rawType, compressedType].includes(types[i])) rosImages.set(topic, types[i]);
     });
@@ -367,6 +392,7 @@
   function stopCameraPreview() {
     cameraDevices = null;
     rosImages.clear();
+    previewTopics.clear();
     previews.forEach(preview => preview.reset());
   }
 
@@ -380,6 +406,13 @@
     const enabled = field('enabled');
     const topicLabel = field('topic');
     const selector = field('source');
+    const quality = field('quality');
+    const full = field('full');
+    let streamTopic = '';
+    if (full) {
+      full.checked = localViewer;
+      full.addEventListener('change', sync);
+    }
     let topic = defaultTopic;
     let type = isHardware ? compressedType : rawType;
     let deviceName = '';
@@ -392,7 +425,8 @@
     let stream = null;
     let decoding = null;
     let visible = !window.IntersectionObserver;
-    let throttleMs = 120;
+    const normalThrottleMs = 120;
+    let throttleMs = normalThrottleMs;
     let hasFrame = false;
     if (optionalFeed) optionalFeed.hidden = true;
     if (enabled) {
@@ -470,7 +504,7 @@
       stop();
       topic = selector.title = selector.value;
       type = selector.selectedOptions[0].dataset.type;
-      throttleMs = 120;
+      throttleMs = normalThrottleMs;
       updateName();
       sync();
     });
@@ -495,7 +529,7 @@
 
     function reset() {
       stop();
-      throttleMs = 120;
+      throttleMs = normalThrottleMs;
       if (optionalFeed) optionalFeed.hidden = true;
       deviceName = '';
       topic = defaultTopic;
@@ -508,7 +542,7 @@
     }
 
     function lastFrame() {
-      return stream?.getLastMessageAt(topic) || 0;
+      return stream?.getLastMessageAt(streamTopic) || 0;
     }
 
     function update() {
@@ -550,37 +584,76 @@
     }
 
     function sync() {
+      optionalFeed?.classList.toggle('unassigned', !!needsChoice());
+      const preview = topic.replace(/\/image_raw\/compressed$/, '/image_preview/compressed');
+      const device = topic === defaultTopic ? cameraDevices?.find(d => d.slot === slot) : selectedDevice();
+      const canPreview = isHardware && preview !== topic && type === compressedType &&
+        (previewTopics.has(preview) || device?.preview === true);
+      if (quality) quality.hidden = !canPreview;
+      const desired = canPreview && !full?.checked ? preview : topic;
+      if (streamTopic !== desired) {
+        if (stream) stop();
+        streamTopic = desired;
+        throttleMs = normalThrottleMs;
+      }
       if (!client.connected || !canvas || !visible || document.hidden || optionalFeed?.hidden ||
           missingDevice() || needsChoice() || (enabled && !enabled.checked)) {
         stop();
+        throttleMs = normalThrottleMs;
         update();
         return;
       }
       if (stream) return;
       stream = new window.ReBotRosClient({ namespace: NS, url: client.url });
-      stream.addEventListener('status', ({ detail }) => {
-        if (detail.state === 'closed') clearFrame();
-      });
       let minOffset = Infinity;
-      let lastArrival = 0;
-      stream.subscribe(topic, type, msg => {
+      let stableSince = null;
+      let lastArrival = null;
+      stream.addEventListener('status', ({ detail }) => {
+        if (detail.state === 'closed') {
+          clearFrame();
+          minOffset = Infinity;
+          stableSince = lastArrival = null;
+        }
+      });
+
+      function receiveFrame(msg) {
         // Compare elapsed times, since ROS and browser clocks may differ.
         const stamp = msg?.header?.stamp;
         const now = performance.now();
-        const offset = now - (stamp?.sec * 1000 + stamp?.nanosec / 1e6);
-        if (Number.isFinite(offset)) {
+        const capturedAt = stamp?.sec * 1000 + stamp?.nanosec / 1e6;
+        // Generic image publishers may leave the ROS header stamp unset.
+        if (Number.isFinite(capturedAt) && capturedAt > 0) {
+          const offset = now - capturedAt;
           minOffset = Math.min(minOffset, offset);
-          if (offset - minOffset > 1000 && throttleMs < 2000) {
-            throttleMs = Math.min(2000, Math.max(throttleMs * 2, Math.ceil((now - lastArrival) * 1.25)));
+          const lag = offset - minOffset;
+          if (lag > 700) {
+            // Discard the TCP backlog only on this feed, never the control socket.
+            throttleMs = Math.min(1000, Math.max(throttleMs * 2, Math.ceil(now - lastArrival)));
             stop();
             sync();
             return;
+          }
+          if (lag > 180 || (lastArrival !== null && now - lastArrival > throttleMs + 400)) {
+            stableSince = null;
+          } else {
+            stableSince ??= now;
+            if (throttleMs > normalThrottleMs && now - stableSince >= 3500) {
+              // Increase gradually on the existing socket without blanking the canvas.
+              throttleMs = Math.max(normalThrottleMs, Math.floor(throttleMs / 2));
+              stableSince = now;
+              stream.unsubscribe(streamTopic);
+              subscribeFrames();
+            }
           }
         }
         lastArrival = now;
         if (type === compressedType) drawCompressed(msg);
         else if (handleCameraImage(msg, canvas, setStatus)) hasFrame = true;
-      }, { throttleRate: throttleMs });
+      }
+      function subscribeFrames() {
+        stream.subscribe(streamTopic, type, receiveFrame, { throttleRate: throttleMs, queueLength: 1 });
+      }
+      subscribeFrames();
       stream.connect();
       update();
     }
@@ -593,6 +666,7 @@
     if (detail.state === 'closed') {
       stopCameraPreview();
     }
+    syncCameraWindow();
     if (detail.state === 'open') syncCameraPreview();
    setStatus(detail.state, detail.message);
     updateSimulationPresetFeedbackMode();
@@ -2361,10 +2435,12 @@
       if (!client.connected || socket !== client.socket) return;
       discoverCameraTopics(topics);
       const services = await client.getRosServices();
+      if (!client.connected || socket !== client.socket) return;
       const topicList = topics.topics || [];
       const serviceList = services.services || [];
       listedTopics = new Set(topicList);
       listedServices = new Set(serviceList);
+      updateRosTargetReady();
       writeLog(`rosapi: ${topicList.length} topics, ${serviceList.length} services`, 'ok');
       if (els.visionStatus && !topicList.includes(REQUIRED_TOPICS.visionDetections)) {
         els.visionStatus.textContent = t('st.waitNode');
@@ -2616,6 +2692,18 @@
       ? [REQUIRED_TOPICS.jointStates, REQUIRED_TOPICS.mujocoJointStates]
       : [REQUIRED_TOPICS.jointStates];
     const jointFeedbackFresh = topics.some((topic) => now - client.getLastMessageAt(topic) < 1000);
+    // A late rosbridge subscriber can miss the driver's startup ArmStatus.
+    // This read-only service republishes it. Its response alone never grants readiness.
+    if (isHardware && jointFeedbackFresh && !armStatusSeen && !armStatusRequested &&
+        listedServices.has(REQUIRED_SERVICES.gravityStatus)) {
+      armStatusRequested = true;
+      const socket = client.socket;
+      client.callService(REQUIRED_SERVICES.gravityStatus, 'std_srvs/srv/Trigger', {}, {
+        retryOnTimeout: false
+      }).catch(error => {
+        if (client.connected && client.socket === socket && !armStatusSeen) writeLog(error.message, 'warn');
+      });
+    }
     const nextReady = armStatusSeen && jointFeedbackFresh;
     if (nextReady === rosTargetReady) return;
 
@@ -2626,6 +2714,7 @@
 
   function resetRosTargetState() {
     armStatusSeen = false;
+    armStatusRequested = false;
     rosTargetReady = false;
     latestRosFingerState = null;
     rosBackend = 'unknown';
@@ -4311,7 +4400,7 @@
      callback(window.reBotSim);
      return;
    }
-   window.setTimeout(() => waitForSimApi(callback), 50);
+   window.addEventListener('rebot-sim-api', () => callback(window.reBotSim), { once: true });
  }
 
   function setStatus(state, message) {

@@ -1,0 +1,66 @@
+// The dock stays outside the scrolling controls and the Three.js event surface.
+(function () {
+  const panel = document.getElementById('camera-window');
+  const grip = document.getElementById('camera-grip');
+  const header = document.querySelector('.top-hud');
+  const home = document.getElementById('camera-home');
+  let position = null;
+  let drag = null;
+
+  function place() {
+    if (panel.hidden) return;
+    const anchor = header.getBoundingClientRect();
+    const target = position || { x: anchor.left, y: anchor.bottom + 10 };
+    const x = Math.max(6, Math.min(target.x, document.documentElement.clientWidth - panel.offsetWidth - 6));
+    const y = Math.max(6, Math.min(target.y, window.innerHeight - panel.offsetHeight - 6));
+    panel.style.left = x + 'px';
+    panel.style.top = y + 'px';
+    if (position) position = { x, y };
+  }
+
+  function endDrag() {
+    if (!drag) return;
+    const { id } = drag;
+    drag = null;
+    if (grip.hasPointerCapture(id)) grip.releasePointerCapture(id);
+  }
+
+  function dock() {
+    endDrag();
+    position = null;
+    place();
+  }
+
+  grip.addEventListener('pointerdown', event => {
+    if (drag || event.button !== 0 || !event.isPrimary) return;
+    const bounds = panel.getBoundingClientRect();
+    drag = { id: event.pointerId, x: event.clientX - bounds.left, y: event.clientY - bounds.top };
+    grip.setPointerCapture(event.pointerId);
+  });
+  grip.addEventListener('pointermove', event => {
+    if (drag?.id !== event.pointerId) return;
+    position = { x: event.clientX - drag.x, y: event.clientY - drag.y };
+    place();
+  });
+  for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+    grip.addEventListener(type, event => {
+      if (drag?.id === event.pointerId) endDrag();
+    });
+  }
+  grip.addEventListener('keydown', event => {
+    const step = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key];
+    if (!step && event.key !== 'Home') return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!step) return dock();
+    position = { x: panel.offsetLeft + step[0] * 16, y: panel.offsetTop + step[1] * 16 };
+    place();
+  });
+  grip.addEventListener('dblclick', dock);
+  home.addEventListener('click', dock);
+  window.addEventListener('blur', endDrag);
+  window.addEventListener('resize', place);
+  const observer = new ResizeObserver(place);
+  observer.observe(panel);
+  observer.observe(header);
+})();
