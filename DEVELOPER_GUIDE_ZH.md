@@ -26,12 +26,12 @@ ReBot_Arm_DigitalTwin_RS/
 ├── DEVELOPER_GUIDE_ZH.md             # 本开发手册
 ├── DM_RS_COMPARISON_ZH.md            # DM/RS 模式、速度与优化对比
 ├── DATA_FLOW_RS_ZH.md                # RS 端到端数据流
-├── setup.sh                          # 一键依赖安装、拉取资源、构建
+├── setup.sh                          # 安装系统依赖并构建工作区
 ├── rebotarm                           # 统一启动/检查入口
 ├── requirements-rs-hardware.txt      # RS SDK Python 依赖
 ├── requirements-rs-mujoco.txt        # MuJoCo/Agent Python 依赖
 ├── scripts/
-│   ├── setup_rs_workspace.sh         # 固定上游版本、打补丁、colcon 构建
+│   ├── setup_rs_workspace.sh         # 检查本地 SDK 与模型、colcon 构建
 │   ├── rs_env.sh                     # 统一加载 ROS、venv、workspace
 │   ├── start_rs_sim.sh               # Fake Driver + MuJoCo + Agent + rosbridge
 │   ├── start_rs_hardware.sh          # 真机独占、安全替换旧实例
@@ -44,10 +44,11 @@ ReBot_Arm_DigitalTwin_RS/
 │   ├── src/rebotarm_mujoco_rs/        # RS MuJoCo 同步、场景、相机和任务
 │   ├── src/rebotarm_agent/            # MCP 抓取工具与文本 Agent
 │   ├── src/rebotarm_moveit_config/    # MoveIt 配置
-│   └── third_party/                   # setup 自动拉取，不作为主仓库源码维护
-├── reBotArm_simulator-RS/             # Three.js 网页、rosbridge 与代理服务器
-├── patches/                            # 对固定上游 SDK 的可复现补丁
-└── vendor_overrides/                   # RS MJCF/网格的本仓库覆盖文件
+│   └── third_party/                   # 随主仓库提交的控制 SDK
+└── reBotArm_simulator-RS/             # Three.js 网页、rosbridge 客户端与代理服务器
+    ├── public/js/tcp-kinematics.js    # 正运动学、解析雅可比和 TCP 逆解
+    ├── public/js/rebot-sim.js         # 渲染、拖拽、示教、事件分发
+    └── public/js/ros/                 # ROS 消息、控制目标与反馈
 ```
 
 ## 4. 一键安装
@@ -55,21 +56,19 @@ ReBot_Arm_DigitalTwin_RS/
 ```bash
 cd /home/robot/ReBot_Arm_DigitalTwin_RS
 ./setup.sh --check        # 只检查，不改系统
-./setup.sh --yes          # 安装缺失依赖、拉取固定资源、构建
+./setup.sh --yes          # 安装缺失依赖并构建
 ./rebotarm doctor         # 安装后的复查
 ```
 
-安装脚本不会删除或重置已存在的用户配置和 third-party 工作树；缺失时才拉取，但仍会
-检查并应用本工程经过验证的补丁和资源覆盖。主要动作：
+控制 SDK、MuJoCo 的 XML 和网格都由主仓库跟踪。安装脚本检查这些本地文件，保留已有的网页 `.env`。
 
 1. 检查 Ubuntu、Python、Node.js、SocketCAN 工具和 ROS 2；
 2. 缺少 ROS 软件源时安装官方 `ros2-apt-source`；
 3. 安装 ROS desktop、rosbridge、MoveIt、构建工具和 `can-utils`；
 4. 创建 `rebotarm_ros2_RS/.venv`；
-5. 拉取并固定 `reBotArm_control_py` 和 RS MuJoCo 上游提交；
-6. 应用 `patches/` 与 `vendor_overrides/`；
-7. 通过 rosdep 安装包依赖并执行 `colcon build --symlink-install`；
-8. 创建网页 `.env`（仅当不存在），检查 Node 环境。
+5. 检查控制 SDK 和 MuJoCo 模型文件；
+6. 通过 rosdep 安装包依赖并执行 `colcon build --symlink-install`；
+7. 创建网页 `.env`（仅当不存在），检查 Node 环境。
 
 仅重建 ROS 工作区可运行：
 
@@ -80,8 +79,7 @@ cd /home/robot/ReBot_Arm_DigitalTwin_RS
 `setup_rs_workspace.sh` 是 `setup.sh` 调用的下层构建脚本。它假定 ROS 2 已经安装好，只负责：
 
 - 创建 `rebotarm_ros2_RS/.venv` 并安装 RS 真机、MuJoCo 和 Agent 的 Python 依赖；
-- 拉取固定版本的 RS 控制 SDK 与 RS MuJoCo 模型；
-- 应用 `patches/` 和 `vendor_overrides/`；
+- 检查本地控制 SDK 和 MuJoCo 模型；
 - 执行 rosdep 和 `colcon build --symlink-install`。
 
 新机器应优先运行根目录的 `./setup.sh --yes`，因为它还会安装 ROS、Node、SocketCAN 等
@@ -267,8 +265,12 @@ ros2 service call /rebot_arm_rs/safe_home std_srvs/srv/Trigger '{}'
 /rebot_arm_rs/move_to_pose             rebotarm_msgs/action/MoveToPose
 ```
 
-真机 `FollowJointTrajectory` 会自动把过短段延长到不超过 0.60 rad/s。调用端必须等待动作
-结果或真实反馈，不能只按原始请求时长播放本地动画。
+真机 `FollowJointTrajectory` 的普通轨迹按 0.60 rad/s 校时，完整示教回放用
+`header.frame_id = rebotarm_teaching_replay` 标识，按 1.20 rad/s 校时。
+[轨迹模块](rebotarm_ros2_RS/src/rebotarmcontroller/rebotarmcontroller/trajectory_profiles.py)
+批量计算共享路点速度和每段的速度峰值，只延长超速段。真机和仿真通过 `timed_references`
+分别以 100 Hz 和 60 Hz 取样。真机动作结束时检查位置和速度，超时返回
+`GOAL_TOLERANCE_VIOLATED`。测试取消与超时可从 [动作回调测试](rebotarm_ros2_RS/src/rebotarmcontroller/test/test_trajectory_action.py) 入手。
 
 ## 10. MuJoCo 与 Agent 接口
 
@@ -326,8 +328,12 @@ gravity_compensation:
 
 - 命令频率、反馈滤波、滑块阻尼：
   `reBotArm_simulator-RS/public/js/ros/rebot-ros-ui.js`
-- TCP IK、自适应 DLS、场景和动画：
-  `reBotArm_simulator-RS/public/js/rebot-sim.js`
+- 运动学计算见 [tcp-kinematics.js](reBotArm_simulator-RS/public/js/tcp-kinematics.js)。
+  从 URDF 关节树提取基座到末端的固定变换，`forward` 求世界坐标，`step` 根据目标计算六轴角度。
+  两者都可以试算任意姿态，不会移动画面中的机械臂或发送 ROS 命令。
+- 交互与渲染见 [rebot-sim.js](reBotArm_simulator-RS/public/js/rebot-sim.js)。
+  `advanceDrag` 负责应用本次更新的最终角度，松手时 `commitTcpDragTarget` 单独确认六轴终点。
+  拖拽用 `gripper_end` 原点，抓取用其局部坐标 `(-0.04, 0, 0)` m，与仿真任务服务器一致。
 - 默认 UI 数值：`reBotArm_simulator-RS/public/index.html`
 - 服务器端模型参数：`reBotArm_simulator-RS/server.js`
 
@@ -335,7 +341,9 @@ gravity_compensation:
 
 - 同步频率与 PD：`rebotarm_ros2_RS/src/rebotarm_mujoco_rs/rebotarm_mujoco_rs/mujoco_sync.py`
 - launch 默认参数：`rebotarm_ros2_RS/src/rebotarm_mujoco_rs/launch/mujoco_rs.launch.py`
-- 任务/回放：`rebotarm_ros2_RS/src/rebotarm_mujoco_rs/rebotarm_mujoco_rs/task_server.py`
+- [任务与回放](rebotarm_ros2_RS/src/rebotarm_mujoco_rs/rebotarm_mujoco_rs/task_server.py) 处理 ROS 请求、轨迹下发和录制。
+- [运动学求解](rebotarm_ros2_RS/src/rebotarm_mujoco_rs/rebotarm_mujoco_rs/kinematics.py) 计算包含 TCP 偏移的正解、逆解和解析雅可比。
+  修改 TCP 或关节顺序后，运行 [运动学测试](rebotarm_ros2_RS/src/rebotarm_mujoco_rs/test/test_kinematics.py) 对照完整正向计算与数值差分。
 - MuJoCo 模型资源：`rebotarm_ros2_RS/src/rebotarm_mujoco_rs/models/`
 - 控制 SDK 源码：`rebotarm_ros2_RS/third_party/reBotArm_control_py/`
 

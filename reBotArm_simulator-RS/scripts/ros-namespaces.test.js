@@ -84,8 +84,8 @@ function consoleFixture(target, withPlacementHooks = false, search = '') {
       source = source.replace(/\n\}\)\(\);\s*$/, `
         window.__placementTest = {
           safelyPlaceVisionTarget, moveToPoseViaIkTrajectory, buildVisionCarryOffset, buildVisionPickPlan, buildVisionTransitRoute,
-          runVisionMoveStep, publishTeachingReplayGripper, publishGripper, forwardJointBatch, forwardSimCommand,
-          getVlim, getSliderDampingMs, getTrajectoryDuration, gripperJointFeedback,
+          getCurrentRosPositions, buildSmoothJointMovePoints, runTeachingReplayOnRos, runVisionMoveStep, publishTeachingReplayGripper, publishGripper, forwardJointBatch, forwardSimCommand,
+          getVlim, getSliderDampingMs, getTrajectoryDuration, gripperJointFeedback, replayTrajectoryLowLevel,
           setMocks(m) {
             if (m.move) runVisionMoveStep = m.move;
             if (m.detect) waitForNewVisionTarget = m.detect;
@@ -827,4 +827,239 @@ test('camera window stays hidden through reconnect until explicitly shown', () =
   assert.equal(panel.hidden, false);
   client.disconnect();
   assert.equal(panel.hidden, true);
+});
+
+test('stopping low-level playback wakes a pending sleep without sending the next waypoint', async () => {
+  const f = consoleFixture('simulation', true);
+  f.placement.setMocks({ allow: () => true });
+  const sent = [];
+  f.client.publishJointCommand = (name, value) => sent.push([name, value]);
+  f.window.setTimeout = setTimeout;
+  f.window.clearTimeout = clearTimeout;
+  const replay = f.placement.replayTrajectoryLowLevel([
+    { positions: [0.1], time_from_start: { sec: 0, nanosec: 0 } },
+    { positions: [0.3], time_from_start: { sec: 1, nanosec: 0 } }
+  ]);
+  f.click('stop-path');
+  assert.equal(await replay, false);
+  assert.deepEqual(sent, [['joint1', 0.1]]);
+});
+
+test('delayed low-level playback skips obsolete points and keeps the true endpoint', async () => {
+  const f = consoleFixture('simulation', true);
+  f.placement.setMocks({ allow: () => true });
+  const sent = [];
+  f.client.publishJointCommand = (name, value) => sent.push(value);
+  f.window.setTimeout = fn => { f.advance(4000); fn(); };
+  const replay = f.placement.replayTrajectoryLowLevel([0, 1, 2, 3].map(sec => ({
+    positions: [0.1 * sec], time_from_start: { sec, nanosec: 0 }
+  })));
+  assert.equal(await replay, true);
+  assert.deepEqual(sent, [0, 0.1 * 3]);
+});
+
+test('Stop cancels only this client trajectory and does not mistake cancellation for success', async () => {
+  const f = consoleFixture('hardware');
+  f.client.connect('ws://host:9090');
+  const socket = f.sockets[0];
+  socket.open();
+  const pending = f.client.followJointTrajectory(['joint1'], []);
+  const motion = f.client.moveToPose({ position: { x: 0.2, y: 0, z: 0.3 } }, 2);
+  const [trajectory, pose] = socket.sent.filter(m => m.op === 'send_action_goal');
+  f.click('stop-path');
+  f.click('stop-path');
+  assert.deepEqual(socket.sent.filter(m => m.op === 'cancel_action_goal'), [
+    { op: 'cancel_action_goal', id: trajectory.id, action: trajectory.action }
+  ]);
+  socket.receive({ op: 'action_result', id: trajectory.id, result: true, status: 5, values: { error_code: 0 } });
+  socket.receive({ op: 'action_result', id: pose.id, result: true, status: 4, values: { success: true } });
+  assert.equal((await pending).success, false);
+  assert.equal((await motion).success, true);
+});
+
+test('an action timeout reported as a trajectory error stays visible to the caller', async () => {
+  const f = consoleFixture('hardware');
+  f.client.connect('ws://host:9090');
+  const socket = f.sockets[0];
+  socket.open();
+  const result = f.client.followJointTrajectory(['joint1'], []);
+  socket.receive({ op: 'action_result', id: socket.sent.at(-1).id, result: true, status: 4,
+    values: { error_code: -5, error_string: 'position did not settle' } });
+  assert.equal((await result).success, false);
+  assert.equal((await result).message, 'position did not settle');
+});
+
+test('a stopped discovery retry cannot start a new trajectory', async () => {
+  const f = consoleFixture('simulation');
+  f.client.connect('ws://host:9090');
+  const socket = f.sockets[0];
+  socket.open();
+  const result = f.client.followJointTrajectory(['joint1'], []);
+  socket.receive({ op: 'action_result', id: socket.sent.at(-1).id, result: false, values: 'No action server available' });
+  f.click('stop-path');
+  assert.equal((await result).success, false);
+  assert.equal(f.client._pendingActions.size, 0);
+  assert.equal(socket.sent.filter(m => m.op === 'send_action_goal').length, 1);
+});
+
+test('a late IK result cannot start motion after Stop', async () => {
+  const f = consoleFixture('simulation', true);
+  let finish;
+  let sent = 0;
+  f.placement.setMocks({
+    call: () => new Promise(resolve => { finish = resolve; }),
+    trajectory: async () => { sent += 1; return true; }
+  });
+  const pending = f.placement.moveToPoseViaIkTrajectory({ position: { x: 0.49, y: 0, z: 0.15 } }, 2, 'test');
+  f.click('stop-path');
+  finish({ success: true, q_solution: [0, 0, 0, 0, 0, 0] });
+  assert.equal((await pending).success, false);
+  assert.equal(sent, 0);
+});
+
+test('vision IK fallback propagates failed and cancelled trajectories', async () => {
+  const { placement } = consoleFixture('simulation', true);
+  for (const outcome of [false, null, { success: false }, { accepted: false }, true]) {
+    placement.setMocks({
+      call: async () => ({ success: true, q_solution: [0, 0, 0, 0, 0, 0] }),
+      trajectory: async () => outcome
+    });
+    const result = await placement.moveToPoseViaIkTrajectory({ position: { x: 0.49, y: 0, z: 0.15 } }, 2, 'test');
+    assert.equal(result.success, outcome === true);
+  }
+});
+
+test('short smooth moves have evenly spaced, strictly increasing timestamps', () => {
+  const { placement } = consoleFixture('simulation', true);
+  for (const duration of [0.35, 0.5, 2]) {
+    const points = placement.buildSmoothJointMovePoints([0], [0.1], duration);
+    points.forEach(({ time_from_start: stamp }, i) => {
+      const expected = Math.round(1e9 * duration * i / (points.length - 1));
+      assert.equal(stamp.sec * 1e9 + stamp.nanosec, expected);
+    });
+    assert.equal(points.at(-1).positions[0], 0.1);
+  }
+});
+
+test('an old replay result cannot hide the new target or report success', async () => {
+  const f = consoleFixture('hardware', true);
+  const results = [], pending = [];
+  let hidden = 0;
+  f.window.reBotSim.setGhostVisible = () => { hidden += 1; };
+  f.placement.setMocks({ trajectory: () => new Promise(resolve => pending.push(resolve)) });
+  const replay = () => f.placement.runTeachingReplayOnRos(
+    { complete: success => results.push(success) },
+    [{ t: 200, joints: { joint1: 0 } }, { t: 600, joints: { joint1: 0.1 } }]
+  );
+  const first = replay();
+  const second = replay();
+  pending[0](true);
+  await first;
+  assert.equal(hidden, 0);
+  pending[1](true);
+  await second;
+  assert.deepEqual(results, [false, true]);
+  assert.equal(hidden, 1);
+});
+
+test('disconnect clears an action discovery retry before reconnect', async () => {
+  const f = consoleFixture('hardware');
+  f.client.connect('ws://host:9090');
+  const socket = f.sockets[0];
+  socket.open();
+  const result = f.client.followJointTrajectory(['joint1'], []);
+  socket.receive({ op: 'action_result', id: socket.sent.at(-1).id, result: false, values: 'No action server available' });
+  f.client.disconnect();
+  f.client.connect('ws://host:9090');
+  f.sockets.at(-1).open();
+  await assert.rejects(result);
+  assert.equal(f.client._pendingActions.size, 0);
+  assert.equal(f.sockets.at(-1).sent.some(m => m.op === 'send_action_goal'), false);
+});
+
+function recordingFixture() {
+  const f = consoleFixture('hardware', true);
+  f.client.connect('ws://host:9090');
+  const socket = f.sockets[0];
+  socket.open();
+  f.placement.setMocks({ allow: () => true, call: async fn => fn() });
+  const complete = [];
+  const progress = [];
+  const pending = f.placement.runTeachingReplayOnRos({
+    progress: ms => progress.push(ms), complete: ok => complete.push(ok)
+  }, [0, 250, 500, 1000].map((t, index) => ({
+    t, joints: { joint1: Math.min(1.2, t * 0.0024), gripper: [0.1, 0.06, 0, 0.04][index] }
+  })));
+  const { id } = socket.sent.find(m => m.op === 'send_action_goal');
+  const stamp = ms => ({ sec: Math.floor(ms / 1000), nanosec: ms % 1000 * 1e6 });
+  return {
+    ...f, complete, progress, pending,
+    gripper: () => socket.sent.filter(m => m.op === 'publish' && m.topic.endsWith('/gripper/cmd/mit'))
+      .map(m => Number(m.msg.pos.toFixed(4))),
+    sample: (source, actual, goal = id) => socket.receive({
+      op: 'action_feedback', id: goal, values: {
+        desired: { time_from_start: stamp(source) }, actual: { time_from_start: stamp(actual) }
+      }
+    }),
+    finish: status => socket.receive({ op: 'action_result', id, result: true, status, values: { error_code: 0 } })
+  };
+}
+
+test('gripper follows the recording clock even when the controller retimes the arm', async () => {
+  const f = recordingFixture();
+  f.advance(2000);
+  f.sample(500, 1500, 'another-goal');
+  assert.deepEqual(f.gripper(), []);
+  f.sample(0, 0);
+  f.advance(750);
+  f.sample(250, 750);
+  assert.deepEqual(f.gripper(), [5, 3]);
+  f.sample(0, 0);
+  f.sample(100, 300);
+  assert.deepEqual(f.progress, [0, 250]);
+  f.sample(500, 1500);
+  assert.deepEqual(f.gripper(), [5, 3, 0]);
+  f.finish(4);
+  await f.pending;
+  assert.deepEqual(f.gripper(), [5, 3, 0, 2]);
+  assert.deepEqual(f.complete, [true]);
+});
+
+test('skipped feedback coalesces finger commands and Stop ignores late feedback', async () => {
+  const f = recordingFixture();
+  f.sample(500, 1500);
+  assert.deepEqual(f.gripper(), [0]);
+  f.click('stop-path');
+  f.sample(1000, 2000);
+  f.finish(5);
+  await f.pending;
+  assert.deepEqual(f.gripper(), [0]);
+  assert.deepEqual(f.complete, [false]);
+});
+
+test('a rejected trajectory never opens or closes the gripper', async () => {
+  const f = recordingFixture();
+  f.finish(6);
+  await f.pending;
+  assert.deepEqual(f.gripper(), []);
+  assert.deepEqual(f.complete, [false]);
+});
+
+test('a new connection advertises again and discards the old robot positions', () => {
+  const f = consoleFixture('hardware', true);
+  f.client.connect('ws://host:9090');
+  f.sockets[0].open();
+  const topic = '/rebot_arm_rs/joint_states';
+  f.client._subscriptions.get(topic).callback({ name: ['joint1'], position: [0.7] });
+  assert.equal(f.placement.getCurrentRosPositions()[0], 0.7);
+  f.client.publishJointCommand('joint1', 0.2);
+  f.client.disconnect();
+  f.setVisual({ joint1: 0.1 });
+  f.client.connect('ws://other:9090');
+  const socket = f.sockets.at(-1);
+  socket.open();
+  assert.equal(f.placement.getCurrentRosPositions()[0], 0.1);
+  f.client.publishJointCommand('joint1', 0.1);
+  assert.deepEqual(socket.sent.filter(m => m.topic === '/rebot_arm_rs/joints/joint1/cmd/mit')
+    .map(m => m.op), ['advertise', 'publish']);
 });

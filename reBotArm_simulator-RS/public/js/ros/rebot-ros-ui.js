@@ -155,23 +155,20 @@
       window.location.reload();
     });
   }
-  if (els.targetTitle) els.targetTitle.textContent = `${TARGET.label}连接`;
+  function setTranslatedLabel(element, key) {
+    if (!element) return;
+    element.dataset.i18n = key;
+    element.textContent = t(key);
+  }
+  setTranslatedLabel(els.targetTitle, TARGET_KEY === 'hardware' ? 'ros.hardwareTitle' : 'ros.simTitle');
   if (els.safeHomeCloseFirstRow) els.safeHomeCloseFirstRow.hidden = TARGET_KEY !== 'hardware';
   if (els.safetySection) els.safetySection.hidden = TARGET_KEY !== 'hardware';
   if (els.teachHardwareRecord) els.teachHardwareRecord.hidden = TARGET_KEY !== 'hardware';
   if (els.teachHardwareModeRow) els.teachHardwareModeRow.hidden = TARGET_KEY !== 'hardware';
   if (els.teachHomeGripperRow) els.teachHomeGripperRow.hidden = TARGET_KEY !== 'hardware';
-  if (els.mirrorLabel) {
-    els.mirrorLabel.textContent = TARGET_KEY === 'simulation'
-      ? '镜像 RS MuJoCo 实际状态到网页'
-      : `镜像${TARGET.label}关节状态到网页`;
-  }
+  setTranslatedLabel(els.mirrorLabel, TARGET_KEY === 'simulation' ? 'ros.mirrorSim' : 'ros.mirrorHardware');
   if (TARGET_KEY === 'simulation' && els.mirror) els.mirror.checked = true;
-  if (els.controlLabel) {
-    els.controlLabel.textContent = TARGET_KEY === 'hardware'
-      ? '允许网页向 RS 真机发控制'
-      : '等待识别 RS Fake Driver';
-  }
+  setTranslatedLabel(els.controlLabel, TARGET_KEY === 'hardware' ? 'ros.controlEnable' : 'ros.waitDriver');
 
   if (els.url && (openCameras || !els.url.value)) {
     const scheme = window.location.protocol === 'https:' ? 'wss' : 'ws';
@@ -224,6 +221,7 @@
   let listedTopics = new Set();
   let listedServices = new Set();
   let lowLevelPlayback = null;
+  let playbackGeneration = 0;
   let lastTargetPoseSent = 0;
   let latestVisionPayload = null;
   let latestVisionAt = 0;
@@ -250,10 +248,7 @@
   let activeTeachingGripperReplay = null;
   let activePresetTransition = null;
   window.addEventListener('rebot-leader-starting', () => {
-    cancelPendingWebMotionCommands();
-    cancelLowLevelPlayback();
-    if (activeTeachingGripperReplay) activeTeachingGripperReplay.cancelled = true;
-    if (activePresetTransition) activePresetTransition.cancelled = true;
+    stopWebPlayback();
   });
   // Multi-joint hardware motions use one shared requestAnimationFrame
   // renderer.  Keeping all links on the same feedback timeline prevents a
@@ -311,6 +306,7 @@
   const cameraGrid = document.getElementById('camera-grid');
   const secondaryFeed = document.getElementById('camera-secondary');
   const isHardware = TARGET_KEY === 'hardware';
+  document.getElementById('ros-hardware-flag').hidden = !isHardware;
   if (isHardware && cameraTitle) {
     cameraTitle.dataset.i18n = 'camera.hardware';
     cameraTitle.textContent = t('camera.hardware');
@@ -665,6 +661,8 @@
     const detail = event.detail || {};
     if (detail.state === 'closed') {
       stopCameraPreview();
+      resetRosTargetState();
+      resetWebControlState();
     }
     syncCameraWindow();
     if (detail.state === 'open') syncCameraPreview();
@@ -677,6 +675,7 @@
     }
     updateDiagnostics();
    if (detail.state === 'closed' || detail.state === 'error') {
+     stopWebPlayback();
      finishHardwareTeachLocal(detail.state === 'error' ? 'ROS 连接异常，真机示教已停止' : 'ROS 连接断开，真机示教已停止');
      resetFeedbackRenderer();
      updateGravityStatus(false, t('msg.rosNotConnected'), 'connection');
@@ -710,7 +709,7 @@
  els.enable.addEventListener('click', () => guardedCall(() => client.enable(), t('msg.reqEnable')));
  els.disable.addEventListener('click', () => {
    void stopHardwareTeaching(true).finally(() => {
-   cancelLowLevelPlayback();
+   stopWebPlayback();
    resetWebControlState();
    void guardedCall(() => client.disable(), t('msg.reqDisable'), true)
      .finally(resetWebControlState);
@@ -725,7 +724,7 @@
       !window.reBotControlMode?.is('motorbridge') && controlAllowed(false);
     try {
       await stopHardwareTeaching(true);
-      cancelLowLevelPlayback();
+      stopWebPlayback();
       resetWebControlState();
       if (closeFirst) {
         if (!controlAllowed(true) || !canContinue()) return;
@@ -751,8 +750,7 @@
     }
   });
  els.gravityStart.addEventListener('click', () => {
-   cancelLowLevelPlayback();
-   cancelPendingWebMotionCommands();
+   stopWebPlayback();
    guardedOptionalService(
      REQUIRED_SERVICES.gravityStart,
      () => client.startGravityCompensation(),
@@ -776,16 +774,6 @@
   els.checkIk.addEventListener('click', checkIk);
   document.getElementById('ros-help-top')?.addEventListener('click', () => document.getElementById('ros-help-dialog')?.showModal());
   document.getElementById('ros-help-close')?.addEventListener('click', () => document.getElementById('ros-help-dialog')?.close());
-  const sidebar = document.querySelector('.control-panel');
-  const appShell = document.querySelector('.app-shell');
-  const collapseBtn = document.getElementById('sidebar-collapse');
-  collapseBtn?.addEventListener('click', () => {
-    if (!sidebar) return;
-    sidebar.classList.toggle('collapsed');
-    const collapsed = sidebar.classList.contains('collapsed');
-    collapseBtn.textContent = collapsed ? '▶' : '◀';
-    collapseBtn.title = collapsed ? t('panel.expand') : t('panel.collapse');
- });
  if (els.visionColor) els.visionColor.addEventListener('change', () => {
     if (els.visionColor.value === 'auto') autoVisionTargetColor = '';
     updateSelectedVisionTarget();
@@ -796,9 +784,7 @@
   if (els.visionPlaceDemo) els.visionPlaceDemo.addEventListener('click', requestVisionPlace);
   if (els.stopPath) {
     els.stopPath.addEventListener('click', () => {
-      if (activeTeachingGripperReplay) activeTeachingGripperReplay.cancelled = true;
-      if (activePresetTransition) activePresetTransition.cancelled = true;
-      cancelLowLevelPlayback();
+      stopWebPlayback();
       if (
         window.reBotSim
         && typeof window.reBotSim.isTeachingReplayActive === 'function'
@@ -807,15 +793,16 @@
       ) {
         window.reBotSim.stopTeachingReplay();
       }
-      writeLog('已请求停止低层回放', 'warn');
+      writeLog('已请求停止轨迹回放', 'warn');
     });
   }
 
   els.control.addEventListener('change', () => {
     if (els.control.checked) {
       writeLog('控制锁已打开', 'info');
-    } else if (hardwareTeachActive) {
-      void stopHardwareTeaching(true);
+    } else {
+      stopWebPlayback();
+      if (hardwareTeachActive) void stopHardwareTeaching(true);
     }
   });
   els.mirror.addEventListener('change', () => {
@@ -1870,7 +1857,7 @@
     if (!hardwareBatchFeedbackActive) resetFeedbackRenderer();
     if (typeof command.claim === 'function') {
       command.claim({
-        feedbackDriven: hardwareBatchFeedbackActive
+        feedbackDriven: hardwareBatchFeedbackActive || (els.mirror.checked && mujocoStateIsFresh())
       });
     }
     void runTeachingReplayOnRos(command, waypoints);
@@ -1908,57 +1895,40 @@
       : `TCP 示教回放（${waypoints.length} 点 / ${recordedDuration.toFixed(1)} 秒）`;
     let success = false;
     let message = '真机示教回放失败，请查看 ROS 日志';
+    if (activeTeachingGripperReplay) activeTeachingGripperReplay.cancelled = true;
     const gripperReplay = { cancelled: false };
     activeTeachingGripperReplay = gripperReplay;
-    let gripperTask = Promise.resolve(true);
+    const events = buildTeachingGripperEvents(waypoints, endpointOnly);
+    let next = 0;
+    function onProgress(ms) {
+      if (gripperReplay.cancelled) return;
+      command.progress?.(ms);
+      if (next >= events.length || events[next].t > ms) return;
+      // One late feedback message must not replay every obsolete finger pose.
+      while (next + 1 < events.length && events[next + 1].t <= ms) next += 1;
+      publishTeachingReplayGripper(events[next++].position);
+    }
     try {
-      const trajectoryTask = sendTrajectory(
-        points,
-        label,
-        endpointOnly ? undefined : { profile: 'teaching-replay' }
-      );
-      gripperTask = replayTeachingGripper(waypoints, endpointOnly, gripperReplay);
-      const result = await trajectoryTask;
-      success = result === true || Boolean(
-        result && result.success !== false && result.accepted !== false
-      );
-      if (success) {
-        success = await gripperTask;
-      } else {
-        gripperReplay.cancelled = true;
-        await gripperTask;
-      }
-      if (success) message = endpointOnly ? '已用 3 秒运动到示教最终位置' : '真机示教回放完成';
+      const result = await sendTrajectory(points, label, {
+        profile: endpointOnly ? undefined : 'teaching-replay', onProgress
+      });
+      success = movementSucceeded(result) && !gripperReplay.cancelled;
+      if (success) onProgress(lastTime);
+      if (success) message = endpointOnly ? '示教最终位置回放完成' : '示教轨迹回放完成';
     } catch (error) {
       writeLog(`真机示教回放失败：${error && error.message ? error.message : error}`, 'error');
     } finally {
       gripperReplay.cancelled = true;
-      if (activeTeachingGripperReplay === gripperReplay) activeTeachingGripperReplay = null;
-      hardwareBatchFeedbackActive = false;
-      if (hardwareBatchFinishTimer) window.clearTimeout(hardwareBatchFinishTimer);
-      hardwareBatchFinishTimer = 0;
-      resetFeedbackRenderer();
-      if (window.reBotSim && typeof window.reBotSim.setGhostVisible === 'function') {
-        window.reBotSim.setGhostVisible(false);
+      if (activeTeachingGripperReplay === gripperReplay) {
+        activeTeachingGripperReplay = null;
+        hardwareBatchFeedbackActive = false;
+        if (hardwareBatchFinishTimer) window.clearTimeout(hardwareBatchFinishTimer);
+        hardwareBatchFinishTimer = 0;
+        resetFeedbackRenderer();
+        window.reBotSim?.setGhostVisible?.(false);
       }
     }
     if (typeof command.complete === 'function') command.complete(success, message);
-  }
-
-  async function replayTeachingGripper(waypoints, endpointOnly, playback) {
-    const events = buildTeachingGripperEvents(waypoints, endpointOnly);
-    if (!events.length) return true;
-    const startedAt = performance.now();
-    for (const event of events) {
-      const deadline = startedAt + event.t;
-      while (performance.now() < deadline) {
-        if (playback.cancelled || !client.connected || !els.control.checked) return false;
-        await sleep(Math.min(60, deadline - performance.now()));
-      }
-      if (playback.cancelled || !client.connected || !els.control.checked) return false;
-      publishTeachingReplayGripper(event.position);
-    }
-    return true;
   }
 
   function buildTeachingGripperEvents(waypoints, endpointOnly) {
@@ -2272,17 +2242,18 @@
     const label = `${command.label || '姿态预设'}（平滑 ${duration.toFixed(1)} 秒）`;
 
     try {
-      const trajectoryTask = sendTrajectory(points, label);
-      const gripperTask = Number.isFinite(gripperGoal)
-        ? replaySmoothPresetGripper(gripperStart, gripperGoal, duration, playback)
-        : Promise.resolve(true);
-      const result = await trajectoryTask;
-      const armSucceeded = result === true || Boolean(
-        result && result.success !== false && result.accepted !== false
-      );
-      if (!armSucceeded) playback.cancelled = true;
-      await gripperTask;
-      if (armSucceeded && !playback.cancelled) {
+      let lastMs = -Infinity;
+      function onProgress(ms) {
+        if (!Number.isFinite(gripperGoal) || playback.cancelled || ms <= lastMs) return;
+        const ratio = clamp(ms / (duration * 1000), 0, 1);
+        if (ratio < 1 && ms - lastMs < 50) return;
+        lastMs = ms;
+        const eased = ratio * ratio * (3 - 2 * ratio);
+        publishTeachingReplayGripper(gripperStart + (gripperGoal - gripperStart) * eased);
+      }
+      const result = await sendTrajectory(points, label, { onProgress });
+      if (movementSucceeded(result) && !playback.cancelled) {
+        onProgress(duration * 1000);
         writeLog(`${command.label || '姿态预设'}平滑切换完成`, 'ok');
       }
     } catch (error) {
@@ -2293,22 +2264,6 @@
       playback.cancelled = true;
       if (activePresetTransition === playback) activePresetTransition = null;
     }
-  }
-
-  async function replaySmoothPresetGripper(start, goal, duration, playback) {
-    const from = clamp(Number(start), CLOSE_GRIPPER_M, OPEN_GRIPPER_M);
-    const to = clamp(Number(goal), CLOSE_GRIPPER_M, OPEN_GRIPPER_M);
-    if (!Number.isFinite(from) || !Number.isFinite(to)) return false;
-    const startedAt = performance.now();
-    const durationMs = Math.max(1, duration * 1000);
-    while (!playback.cancelled) {
-      const ratio = clamp((performance.now() - startedAt) / durationMs, 0, 1);
-      const eased = ratio * ratio * (3 - 2 * ratio);
-      publishTeachingReplayGripper(from + (to - from) * eased);
-      if (ratio >= 1) return true;
-      await sleep(50);
-    }
-    return false;
   }
 
  async function checkIk() {
@@ -2326,8 +2281,8 @@
 
   async function disconnectRos() {
     if (safeDisconnectBusy) return;
+    stopWebPlayback();
     await stopHardwareTeaching(true);
-    cancelLowLevelPlayback();
     resetWebControlState();
 
     if (!els.safeDisconnect || !els.safeDisconnect.checked || !client.connected) {
@@ -2456,24 +2411,6 @@
     }
   }
 
-  function buildTrajectoryPoints(waypoints, totalDuration) {
-    const firstT = waypoints[0].t || 0;
-    const lastT = waypoints[waypoints.length - 1].t || firstT + 1;
-    const span = Math.max(lastT - firstT, 1);
-    const points = [makeTrajectoryPoint(getCurrentRosPositions(), 0.05)];
-    let previousSeconds = 0.05;
-    waypoints.forEach((point, index) => {
-      const ratio = waypoints.length === 1 ? 1 : Math.max(0, (point.t - firstT) / span);
-      const desiredSeconds = 0.15 + (
-        index === waypoints.length - 1 ? totalDuration : ratio * totalDuration
-      );
-      const seconds = Math.max(previousSeconds + 0.02, desiredSeconds);
-      points.push(makeTrajectoryPoint(JOINT_NAMES.map((name) => Number(point.joints[name] || 0)), seconds));
-      previousSeconds = seconds;
-    });
-    return points;
-  }
-
   function buildTeachingTrajectoryPoints(waypoints) {
     // prepareTeachingReplay already includes the safety lead-in in point.t.
     // Start from live feedback and do not add that lead-in a second time.
@@ -2491,44 +2428,74 @@
     return points;
   }
 
-  async function sendTrajectory(points, optimisticMessage, options) {
+  async function sendTrajectory(points, optimisticMessage, { profile, onProgress } = {}) {
     if (!points.length) return;
     if (shouldUseLowLevelTrajectory()) {
       setMessage(t('msg.simLowLevelSuffix', { label: optimisticMessage }));
       writeLog(t('log.lowLevelSuffix', { label: optimisticMessage }), 'info');
-      return replayTrajectoryLowLevel(points);
+      return replayTrajectoryLowLevel(points, onProgress);
     }
-    if (TARGET_KEY !== 'hardware' && !hasActionService(`/${NS}/follow_joint_trajectory`)) {
-      writeLog('未发现 FollowJointTrajectory 动作，改用低层回放', 'warn');
-      return replayTrajectoryLowLevel(points);
+    let firstFeedbackAt;
+    let progress = -1;
+    let hasClock = false;
+    function onFeedback(feedback) {
+      if (!onProgress || !controlAllowed(false)) return;
+      const source = rosTimeToSeconds(feedback.desired?.time_from_start);
+      const elapsed = rosTimeToSeconds(feedback.actual?.time_from_start);
+      // Older controllers emit zero timestamps. Anchor their fallback clock
+      // to the first feedback, so discovery and retries cannot move J7.
+      firstFeedbackAt ??= performance.now();
+      if (source > 0 || elapsed > 0) hasClock = true;
+      const ms = hasClock ? source * 1000 : performance.now() - firstFeedbackAt;
+      if (ms > progress) {
+        progress = ms;
+        onProgress(ms);
+      }
     }
     return guardedCall(
-      () => client.followJointTrajectory(JOINT_NAMES, points, options),
+      () => client.followJointTrajectory(JOINT_NAMES, points, { profile, onFeedback }),
       optimisticMessage
     );
   }
 
-  async function replayTrajectoryLowLevel(points) {
+  async function replayTrajectoryLowLevel(points, onProgress) {
     cancelLowLevelPlayback();
     const playback = { cancelled: false };
     lowLevelPlayback = playback;
     const started = performance.now();
     writeLog(t('log.lowLevelStart', { n: points.length }), 'ok');
-    for (const point of points) {
-      if (playback.cancelled || !controlAllowed(false)) break;
-      const targetMs = rosTimeToSeconds(point.time_from_start) * 1000;
-      const waitMs = Math.max(0, targetMs - (performance.now() - started));
-      if (waitMs > 0) await sleep(waitMs);
-      JOINT_NAMES.forEach((name, index) => {
-        const pos = Number(point.positions[index]);
-        if (Number.isFinite(pos)) {
-          simTargetAngles.set(name, pos);
-          client.publishJointCommand(name, pos, { vlim: getVlim() });
+    const deadline = point => started + rosTimeToSeconds(point.time_from_start) * 1000;
+    try {
+      for (let i = 0; i < points.length; i += 1) {
+        const waitMs = deadline(points[i]) - performance.now();
+        if (waitMs > 0) {
+          await new Promise(resolve => {
+            const timer = window.setTimeout(resolve, waitMs);
+            playback.wake = () => { window.clearTimeout(timer); resolve(); };
+          });
+          playback.wake = null;
         }
-      });
-      syncSimArmFromTrajectoryPoint(point);
+        if (playback.cancelled || !controlAllowed(false)) {
+          playback.cancelled = true;
+          break;
+        }
+        // A throttled tab can miss many points. Send only the newest due pose.
+        const now = performance.now();
+        while (i + 1 < points.length && deadline(points[i + 1]) <= now) i += 1;
+        const point = points[i];
+        JOINT_NAMES.forEach((name, index) => {
+          const pos = Number(point.positions[index]);
+          if (Number.isFinite(pos)) {
+            simTargetAngles.set(name, pos);
+            client.publishJointCommand(name, pos, { vlim: getVlim() });
+          }
+        });
+        syncSimArmFromTrajectoryPoint(point);
+        onProgress?.(rosTimeToSeconds(point.time_from_start) * 1000);
+      }
+    } finally {
+      if (lowLevelPlayback === playback) lowLevelPlayback = null;
     }
-    if (lowLevelPlayback === playback) lowLevelPlayback = null;
     writeLog(playback.cancelled ? t('log.lowLevelCancelled') : t('log.lowLevelDone'), playback.cancelled ? 'warn' : 'ok');
     return !playback.cancelled;
   }
@@ -2549,7 +2516,18 @@
   }
 
   function cancelLowLevelPlayback() {
-    if (lowLevelPlayback) lowLevelPlayback.cancelled = true;
+    if (!lowLevelPlayback) return;
+    lowLevelPlayback.cancelled = true;
+    lowLevelPlayback.wake?.();
+  }
+
+  function stopWebPlayback() {
+    playbackGeneration += 1;
+    cancelPendingWebMotionCommands();
+    cancelLowLevelPlayback();
+    if (activeTeachingGripperReplay) activeTeachingGripperReplay.cancelled = true;
+    if (activePresetTransition) activePresetTransition.cancelled = true;
+    client.cancelTrajectories();
   }
 
   function shouldUseLowLevelTrajectory() {
@@ -2660,7 +2638,7 @@
     if (nextBackend === 'fake-rs') {
       els.control.checked = true;
       els.control.disabled = true;
-      if (els.controlLabel) els.controlLabel.textContent = 'RS 仿真：已自动允许网页控制';
+      setTranslatedLabel(els.controlLabel, 'ros.simAuto');
       writeLog('已识别 RS Fake Driver，滑块控制已自动解锁', 'ok');
       return;
     }
@@ -2668,11 +2646,7 @@
     // For hardware mode, respect the user's manual choice — never auto-uncheck.
     // Only disable control if the target/driver is mismatched (fake-other).
     els.control.disabled = nextBackend === 'fake-other';
-    if (els.controlLabel) {
-      els.controlLabel.textContent = nextBackend === 'fake-other'
-        ? '控制目标与 ROS 驱动不匹配，已禁止控制'
-        : '允许网页向 RS 真机发控制';
-    }
+    setTranslatedLabel(els.controlLabel, nextBackend === 'fake-other' ? 'ros.mismatch' : 'ros.controlEnable');
     if (nextBackend === 'fake-other') {
       writeLog('控制目标与 ROS 驱动不匹配，已阻止滑块命令', 'error');
     }
@@ -2713,11 +2687,22 @@
   }
 
   function resetRosTargetState() {
+    latestJointPositions = null;
+    latestJointStateAt = latestMujocoStateAt = 0;
+    latestGripperPosition = latestGripperVelocity = null;
+    latestMujocoGripperPosition = latestMujocoGripperVelocity = null;
+    latestGripperAt = latestMujocoGripperAt = 0;
+    latestVisionPayload = selectedVisionTarget = lastVisionTarget = null;
+    latestVisionAt = latestMujocoObjectsAt = 0;
+    latestMujocoObjects = [];
+    latestMujocoSimulationMode = '';
+    queuedVisionOperation = null;
     armStatusSeen = false;
     armStatusRequested = false;
     rosTargetReady = false;
     latestRosFingerState = null;
     rosBackend = 'unknown';
+    if (!isHardware) setTranslatedLabel(els.controlLabel, 'ros.waitDriver');
     latestArmEnabled = false;
     listedTopics.clear();
     listedServices.clear();
@@ -3768,7 +3753,7 @@
       const result = await client.moveToPose(pose, duration);
       const message = formatServiceResult(result);
       setMessage(message);
-      writeLog(message, result && result.accepted === false ? 'warn' : 'ok');
+      writeLog(message, movementSucceeded(result) ? 'ok' : 'warn');
       return { ...(result || {}), localPlayback: false };
     } catch (error) {
       const message = error && error.message ? error.message : t('msg.visionMoveFail');
@@ -3781,12 +3766,14 @@
   async function moveToPoseViaIkTrajectory(pose, duration, optimisticMessage, options = {}) {
     setMessage(t('msg.ikSolving', { label: optimisticMessage }));
     writeLog(t('msg.ikSolving', { label: optimisticMessage }), 'info');
+    const generation = playbackGeneration;
     const ik = await guardedCall(
       () => client.solveMoveToPoseIK(pose),
       t('msg.ikSolving', { label: optimisticMessage }),
       true,
       { keepConnectionStatus: true }
     );
+    if (generation !== playbackGeneration) return { success: false, localPlayback: true };
     if (!ik || !Array.isArray(ik.q_solution) || !ik.q_solution.length) {
       setMessage(t('msg.ikNoSolution'));
       return { success: false, localPlayback: true };
@@ -3808,9 +3795,9 @@
       return Number.isFinite(value) ? value : start[index];
     });
     const points = buildSmoothJointMovePoints(start, goal, duration);
-    await sendTrajectory(points, t('msg.ikLowLevelSuffix', { label: optimisticMessage }));
+    const result = await sendTrajectory(points, t('msg.ikLowLevelSuffix', { label: optimisticMessage }));
     return {
-      success: true,
+      success: generation === playbackGeneration && movementSucceeded(result),
       localPlayback: true,
       bestEffort: ikBestEffort,
       jointGoal: goal
@@ -3820,7 +3807,7 @@
   function buildSmoothJointMovePoints(start, goal, duration) {
     const seconds = clamp(Number(duration) || 2, 0.35, 30);
     const count = Math.max(10, Math.ceil(seconds * 30));
-    const points = [makeTrajectoryPoint(start, 0.05)];
+    const points = [makeTrajectoryPoint(start, 0)];
     for (let index = 1; index <= count; index += 1) {
       const ratio = index / count;
       const eased = ratio * ratio * (3 - 2 * ratio);
@@ -3828,7 +3815,7 @@
         const from = Number(start[jointIndex]) || 0;
         return from + (value - from) * eased;
       });
-      points.push(makeTrajectoryPoint(positions, Math.max(0.06, seconds * ratio)));
+      points.push(makeTrajectoryPoint(positions, seconds * ratio));
     }
     return points;
   }
@@ -4278,8 +4265,8 @@
     if (jointFeedback.fresh && Number.isFinite(jointFeedback.widthCommand)) {
       return jointFeedback.widthCommand;
     }
-    if (Number.isFinite(Number(latestGripperPosition))) {
-      return Number(latestGripperPosition);
+    if (Number.isFinite(latestGripperPosition)) {
+      return latestGripperPosition;
     }
     return Number(commandPosition);
   }
@@ -4453,6 +4440,10 @@
       }
       if (els.visionPlaceDemo && !visionSequenceBusy) {
         els.visionPlaceDemo.textContent = t('camera.place');
+      }
+      if (!client.connected && rosConnectionState === 'closed') rosStatusMessage = t('msg.rosNotConnected');
+      if (client.connected && rosConnectionState === 'open') {
+        rosStatusMessage = t(rosTargetReady ? 'msg.targetReady' : 'msg.rosBridgeConnected');
       }
       if (els.status) renderConnectionStatus();
     });

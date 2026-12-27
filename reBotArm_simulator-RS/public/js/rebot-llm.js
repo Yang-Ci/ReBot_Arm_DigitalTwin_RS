@@ -47,33 +47,37 @@
         }
       });
 
-      // 初始加载配置（仅用于显示）
+      window.rebotI18n.onLangChange(() => {
+        if (this.info) this.showInfo(this.info.key, this.info.params);
+      });
+      // Display connection details until the user starts a session.
       fetch('/api/mcp/config').then(r => r.json()).then(cfg => {
         this.config = cfg;
-        this.elements.message.textContent = `连接地址: ${cfg.textAgentUrl}  ·  MCP: ${cfg.mcpUrl}。首次使用请展开下方启动说明。`;
+        if (!this.info) this.showInfo('llm.backendInfo', { textAgent: cfg.textAgentUrl, mcp: cfg.mcpUrl });
       }).catch(() => {
-        this.elements.message.textContent = '加载配置失败';
+        if (!this.info) this.showInfo('llm.configError');
       });
 
-      this.updateStatus('未启动');
+      this.updateStatus('llm.notStarted');
     }
 
-    updateStatus(status) {
-      this.elements.status.textContent = status;
-      let className = 'mini-pill ';
-      if (status === '已启动') className += 'online';
-      else if (status === '启动中...') className += 'warn';
-      else if (status === '启动失败') className += 'error';
-      else className += 'offline';
-      this.elements.status.className = className;
+    updateStatus(key, state = 'offline') {
+      this.elements.status.dataset.i18n = key;
+      this.elements.status.textContent = window.rebotI18n.t(key);
+      this.elements.status.className = 'mini-pill ' + state;
+    }
+
+    showInfo(key, params) {
+      this.info = { key, params };
+      this.elements.message.textContent = window.rebotI18n.t(key, params);
     }
 
     async handleStart() {
       console.log('[LLM UI] handleStart');
       this.elements.startBtn.disabled = true;
-      this.updateStatus('启动中...');
-      this.elements.message.textContent = '正在连接 text-agent...';
-      this.addMessage('system', '正在连接虚拟机中的 text-agent 服务...');
+      this.updateStatus('llm.starting', 'warn');
+      this.showInfo('llm.connectingVm');
+      this.addMessage('system', window.rebotI18n.t('llm.connectingVm'));
 
       try {
         // 健康检查
@@ -84,17 +88,17 @@
         }
 
         this.started = true;
-        this.updateStatus('已启动');
-        this.elements.message.textContent = 'text-agent 已连接，可以开始对话。';
+        this.updateStatus('llm.started', 'online');
+        this.showInfo('llm.connected');
         this.elements.stopBtn.disabled = false;
         this.elements.input.disabled = false;
         this.elements.sendBtn.disabled = false;
-        this.addMessage('system', '已连接到 text-agent。\n直接输入中文指令即可，例如：\n• 查询机械臂状态\n• 移动到 X=0.3 Y=0 Z=0.3\n• 打开夹爪\n• 抓取红色物块');
+        this.addMessage('system', window.rebotI18n.t('llm.welcome'));
         this.elements.input.focus();
       } catch (e) {
         console.error('[LLM UI] start failed:', e);
-        this.updateStatus('启动失败');
-        this.elements.message.textContent = `连接失败: ${e.message}`;
+        this.updateStatus('llm.startFail', 'error');
+        this.showInfo('llm.errorMsg', { err: e.message });
         this.addMessage('error', `连接失败: ${e.message}\n\n${TEXT_AGENT_START_GUIDE}`);
         this.elements.startBtn.disabled = false;
       }
@@ -102,12 +106,12 @@
 
     handleStop() {
       this.started = false;
-      this.updateStatus('未启动');
-      this.elements.message.textContent = '已停止。';
+      this.updateStatus('llm.notStarted');
+      this.showInfo('llm.stoppedChat');
       this.elements.stopBtn.disabled = true;
       this.elements.input.disabled = true;
       this.elements.sendBtn.disabled = true;
-      this.addMessage('system', '已停止对话。');
+      this.addMessage('system', window.rebotI18n.t('llm.stoppedChat'));
       this.elements.startBtn.disabled = false;
 
       // 通知后端清空上下文（如果有 reset 端点）

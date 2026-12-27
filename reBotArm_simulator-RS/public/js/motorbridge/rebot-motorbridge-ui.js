@@ -1021,18 +1021,10 @@
   function setStatus(state, message) {
     if (!els.status) return;
     els.status.className = 'mini-pill';
-    if (state === 'open') {
-      els.status.classList.add('online');
-      els.status.textContent = '在线';
-    } else if (state === 'connecting') {
-      els.status.classList.add('warn');
-      els.status.textContent = '连接中';
-    } else if (state === 'error') {
-      els.status.classList.add('error');
-      els.status.textContent = '错误';
-    } else {
-      els.status.textContent = '离线';
-    }
+    const status = { open: 'online', connecting: 'connecting', error: 'error' }[state] || 'offline';
+    if (status !== 'offline') els.status.classList.add(status === 'connecting' ? 'warn' : status);
+    els.status.dataset.i18n = 'st.' + status;
+    els.status.textContent = window.rebotI18n.t(els.status.dataset.i18n);
     setMessage(message);
   }
 

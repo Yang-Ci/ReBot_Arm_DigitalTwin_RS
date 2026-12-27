@@ -1,16 +1,21 @@
-// The dock stays outside the scrolling controls and the Three.js event surface.
+// A docked preview sits above the left joints, or below the scene on phones.
 (function () {
   const panel = document.getElementById('camera-window');
   const grip = document.getElementById('camera-grip');
   const header = document.querySelector('.top-hud');
   const home = document.getElementById('camera-home');
+  const viewport = document.getElementById('viewport');
   let position = null;
   let drag = null;
 
   function place() {
-    if (panel.hidden) return;
+    panel.classList.toggle('floating', Boolean(position));
+    const inline = getComputedStyle(panel).position === 'static';
+    const besideJoints = !position && !inline && !panel.hidden;
+    viewport.style.setProperty('--camera-space', besideJoints ? panel.offsetHeight + 36 + 'px' : '0px');
+    if (panel.hidden || inline) return;
     const anchor = header.getBoundingClientRect();
-    const target = position || { x: anchor.left, y: anchor.bottom + 10 };
+    const target = position || { x: anchor.left + 16, y: anchor.bottom + 16 };
     const x = Math.max(6, Math.min(target.x, document.documentElement.clientWidth - panel.offsetWidth - 6));
     const y = Math.max(6, Math.min(target.y, window.innerHeight - panel.offsetHeight - 6));
     panel.style.left = x + 'px';
@@ -53,11 +58,15 @@
     event.preventDefault();
     event.stopPropagation();
     if (!step) return dock();
-    position = { x: panel.offsetLeft + step[0] * 16, y: panel.offsetTop + step[1] * 16 };
+    const bounds = panel.getBoundingClientRect();
+    position = { x: bounds.left + step[0] * 16, y: bounds.top + step[1] * 16 };
     place();
   });
   grip.addEventListener('dblclick', dock);
   home.addEventListener('click', dock);
+  document.getElementById('camera-hide').addEventListener('click', () => {
+    document.getElementById('camera-window-visible').click();
+  });
   window.addEventListener('blur', endDrag);
   window.addEventListener('resize', place);
   const observer = new ResizeObserver(place);

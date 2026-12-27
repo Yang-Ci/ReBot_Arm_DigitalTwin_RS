@@ -7,8 +7,10 @@
 
 ```mermaid
 flowchart LR
-    A[用户拖动关节滑块或 TCP 手柄] --> B[Three.js / 浏览器 IK]
-    B --> C[滑块阻尼、输入死区、60 Hz 节流]
+    A[拖动关节滑块] --> B[滑块阻尼和输入死区]
+    B --> C[连续目标最高 60 Hz]
+    T[拖动 TCP 手柄] --> U[解析雅可比和自适应 DLS]
+    U --> C
     C --> D[rosbridge WebSocket]
     D --> E[JointMitCmd ROS 话题]
     E --> F[MotorPassthrough 状态仲裁]
@@ -27,8 +29,10 @@ flowchart LR
   最新目标，松手时立即提交最终值；不进入 J1–J6 的弧度阻尼链，也没有输入死区。发布时才把
   0–100 mm 换算为 0–5 rad，合法行程夹紧仍然保留。
 - 关节输入死区为 1°；松手会强制提交最终值，不会永远停在阻尼中间值。
-- TCP 拖拽先在浏览器内用 DLS 求逆运动学。RS 阻尼会在 0.018–0.075 之间随奇异程度
-  调整，再把求出的关节目标走同一条 `JointMitCmd` 链。
+- TCP 拖拽使用 [运动学模块](reBotArm_simulator-RS/public/js/tcp-kinematics.js)。
+  每列雅可比由世界坐标系下的关节轴与关节到末端的向量叉乘得到。阻尼随奇异程度在
+  0.018–0.075 之间调整，采用 Cholesky 分解求解三维线性方程。一次拖拽更新可分多个
+  子步，每个轴只发布最后一个目标，松手后再确认 J1–J6 终点。
 - 真机网页速度 `vlim` 默认 1.2 rad/s，允许范围 0.05–1.5 rad/s；仿真模式隐藏此面板。
 
 ### ROS 与控制器侧
@@ -89,18 +93,33 @@ flowchart RL
 flowchart LR
     A[网页录制数据] --> B[轨迹时间戳和关节位置]
     B --> C[FollowJointTrajectory Action]
-    C --> D[按 0.60 rad/s 校正过短段时长]
+    C --> D[按轨迹类型校正超速段时长]
     D --> E[100 Hz 单调三次 Hermite 位置/速度参考]
     E --> F[125 Hz MIT 在线控制]
     F --> G[真机反馈]
     G --> H[网页反馈动画]
 ```
 
-回放段之间使用共享的单调三次 Hermite 速度，因此位置和速度在路点处连续；控制器不再
-每 20 ms 把期望速度清零。回放动画不自行按录制时间“先演完”，而应显示真机反馈。
-若请求的段时间不足以满足
-0.60 rad/s，控制器会自动延长，所以最终实际时长可能长于原始录制时长。网页必须使用
-动作反馈/关节反馈推进视觉，而不能假定请求时间就是到位时间。
+[真机动作服务器](rebotarm_ros2_RS/src/rebotarmcontroller/rebotarmcontroller/ros_actions.py)
+把普通轨迹和仅终点回放的速度上限设为 0.60 rad/s，带 `rebotarm_teaching_replay` 标记的完整示教回放为 1.20 rad/s。
+
+[轨迹模块](rebotarm_ros2_RS/src/rebotarmcontroller/rebotarmcontroller/trajectory_profiles.py)
+按相邻段时长求加权调和平均速度，换向或暂停时该轴速度归零。每段速度是关于时间的二次函数，
+只需比较两端和段内极值。六轴一起计算，只延长超速段，再检查相邻段的共享速度。
+轨迹准备完成后，`timed_references` 从同一计时起点计算每次采样的截止时间。
+回调晚到时直接查找当前轨迹段，跳过过期参考，终点只发送一次。
+
+真机和仿真共用 [轨迹反馈模块](rebotarm_ros2_RS/src/rebotarmcontroller/rebotarmcontroller/trajectory_feedback.py)。
+`actual.time_from_start` 是执行经过的时间，`desired.time_from_start` 是当前参考点对应的原始录制时间。
+例如，前 0.5 秒动作经校时需要 1.5 秒，后面还有 0.5 秒停顿。执行到 1.5 秒时，网页才触发录制时
+0.5 秒对应的夹爪动作，停顿仍为 0.5 秒。这个进度代表轨迹参考，实际到位情况要看关节反馈。
+
+网页按目标 ID 接收反馈，收到延迟消息时只发送最近一个到期的夹爪指令。旧控制器如果持续返回零时间戳，
+网页从第一帧反馈开始计时。仿真走逐点下发路径时，夹爪和机械臂使用同一条本地时间线。
+
+真机动作在下发终点后检查关节位置和速度。若 2 秒内仍未到位，控制器会尝试保持当前位置，
+返回 `GOAL_TOLERANCE_VIOLATED`。网页点「停止播放/退出拖拽」时，按本页的目标 ID
+请求取消 `FollowJointTrajectory`，同时停止本地回放和待执行的夹爪指令。
 
 ## 4. 重力补偿
 
@@ -152,19 +171,26 @@ flowchart TD
 
 ```mermaid
 flowchart LR
-    A[网页 / Agent] --> B[ROS 命令或动作]
-    B --> C[Fake RS Driver 100 Hz]
-    C --> D[目标 joint_states]
-    D --> E[MuJoCo Sync 250 Hz]
-    E --> F[RS MJCF 动力学与碰撞]
-    F --> G[/mujoco/joint_states]
-    F --> H[object_states 30 Hz]
-    F --> I[俯视相机 8 Hz]
-    I --> J[颜色检测 10 Hz]
-    G --> K[网页最高 25 Hz接收]
+    A[网页或 Agent] -->|轨迹和位姿| B[仿真任务服务器]
+    A -->|关节命令| C[Fake Driver 100 Hz]
+    B -->|Hermite 采样 60 Hz| C
+    C -->|joint_states| D[MuJoCo Sync 250 Hz]
+    D --> G["mujoco/joint_states"]
+    D --> H[object_states 30 Hz]
+    G --> K[网页]
     H --> K
+    G --> I[俯视和腕部相机]
+    H --> I
+    I -->|图像| K
+    H --> J[颜色检测 10 Hz]
+    J --> K
     J --> L[MCP 抓取 Agent]
 ```
+
+[场景检测节点](rebotarm_ros2_RS/src/rebotarm_mujoco_rs/rebotarm_mujoco_rs/scene_detector.py)
+订阅物体状态，根据场景物体名称生成颜色、尺寸和位姿。
+[相机节点](rebotarm_ros2_RS/src/rebotarm_mujoco_rs/rebotarm_mujoco_rs/scene_camera.py)
+独立渲染俯视图和腕部图。两条链路可分别排查。
 
 默认 `physics` 模式下，MuJoCo 机械臂采用 PD + bias/gravity 的动力学控制：
 
@@ -174,9 +200,16 @@ kd = [8, 10, 10, 4, 3, 2.5]
 力矩上限 = [36, 36, 36, 14, 14, 14]
 ```
 
-`kinematic` 模式直接设置 `qpos`，适合接口测试，不代表真机动力学。任务服务器按 60 Hz
-生成仿真动作、最大关节速度 1.0 rad/s，并使用三次 smoothstep；它和真机的 125 Hz 限
-jerk MIT 控制不是同一个轨迹实现。
+`kinematic` 模式直接设置 `qpos`，适合核对姿态和接口。要观察物体接触和掉落，请用 `physics` 模式。
+
+[任务服务器](rebotarm_ros2_RS/src/rebotarm_mujoco_rs/rebotarm_mujoco_rs/task_server.py) 把位姿目标交给
+[运动学模块](rebotarm_ros2_RS/src/rebotarm_mujoco_rs/rebotarm_mujoco_rs/kinematics.py)。它在夹爪的实际 TCP 处用 `mj_jac` 求雅可比，
+按目标选择位置或位置加姿态求解。每个回调线程独立使用一份 `MjData`。
+
+仿真和真机共用第 3 节的轨迹校时与采样算法。仿真默认以 60 Hz 发往 Fake Driver，最大关节速度
+1.0 rad/s。单次 `MoveToPose` 最短为 0.2 秒。多点轨迹按 `time_from_start` 排列，
+只在超过速度上限时延长相应区段。仿真动作成功表示完成参考点下发。任务服务器从
+`joint_states` 读取驱动反馈，保留驱动尚未追上终点时的实际偏差。物理场景的关节位置见 `mujoco/joint_states`。
 
 ## 7. 命名空间
 

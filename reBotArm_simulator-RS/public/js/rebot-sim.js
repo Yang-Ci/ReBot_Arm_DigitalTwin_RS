@@ -1,4 +1,9 @@
 (function () {
+  // A missing viewer script must not break the independent camera console.
+  if (!window.THREE || !window.createJointCallouts || !window.createTcpKinematics || !window.RebotWristCamera) {
+    failLoad('Missing 3D viewer dependency');
+    return;
+  }
   const DEG = Math.PI / 180;
   const t = window.rebotI18n ? window.rebotI18n.t : (k) => k;
   const RAD = 180 / Math.PI;
@@ -47,6 +52,10 @@
     { name: 'gripper', label: 'joint.gripper', min: 0, max: GRIPPER_COMMAND_MAX, home: 0, unit: 'm' }
   ];
 
+  const armJoints = jointDefs.filter(joint => joint.name !== 'gripper');
+  const armNames = armJoints.map(joint => joint.name);
+  let kinematics;
+
   const presets = {
     ready: { label: 'preset.ready', angles: [0, 0, 0, 0, 0, 0, 0] },
     forward: { label: 'preset.forward', angles: [0, 25, 35, 28, 0, 0, 90] },
@@ -59,7 +68,10 @@
   const PRESET_MAX_DURATION_MS = 6000;
   const PRESET_PEAK_SPEED_RAD_S = 0.55;
 
-  let scene;  let camera;
+  let scene;
+  let camera;
+  let jointControls;
+  const viewCenter = new THREE.Vector3(0.20, 0.15, 0);
   let sceneResizeObserver;
   let renderer;
   let controls;
@@ -118,7 +130,6 @@
   const TEACH_REPLAY_RETURN_SPEED_RAD_S = 1.2;
   const TEACH_ENDPOINT_DURATION_MS = 3000;
  const commandListeners = new Set();
- const axisLabelSprites = [];
   let carriedObject = null;
   let mujocoObjectFeedbackAt = 0;
   const taskObjects = new Map();
@@ -129,7 +140,7 @@
     loading: document.getElementById('loading-mask'),
     loadingText: document.getElementById('loading-text'),
     status: document.getElementById('load-status'),
-    tcp: document.getElementById('tcp-position'),
+    tcp: ['x', 'y', 'z'].map(axis => document.getElementById('tcp-' + axis)),
     reach: document.getElementById('reach-state'),
     dragMarker: document.getElementById('drag-marker'),
     dragHud: document.getElementById('drag-hud'),
@@ -159,6 +170,12 @@
 
   function init() {
     buildControls();
+    try {
+      renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    } catch (error) {
+      failLoad(error, 'load.webgl');
+      return;
+    }
     setupScene();
     setupEvents();
     wristCamera = new window.RebotWristCamera(
@@ -167,7 +184,7 @@
       styleRobot
     );
     updateTeachingStatus();
-    loadRobot();
+    loadRobot().catch(error => failLoad(error));
     animate();
   }
 
@@ -180,79 +197,26 @@
       els.presets.appendChild(button);
     });
 
-    jointDefs.forEach((joint) => {
-      const wrap = document.createElement('div');
-      wrap.className = 'joint-control';
+    jointControls = window.createJointCallouts(els.joints, jointDefs, editJoint);
+  }
 
-      const head = document.createElement('div');
-      head.className = 'joint-head';
-      head.innerHTML = `<strong>${t(joint.label)}</strong><span class="joint-value" id="${joint.name}-value">0.0 °</span>`;
-
-      const range = document.createElement('input');
-      range.type = 'range';
-      range.id = joint.name;
-      if (joint.unit === 'm') {
-        range.min = (joint.min * 1000).toFixed(0);
-        range.max = (joint.max * 1000).toFixed(0);
-        range.step = 'any';
-        range.value = (joint.home * 1000).toFixed(0);
-      } else {
-        range.min = (joint.min * RAD).toFixed(1);
-        range.max = (joint.max * RAD).toFixed(1);
-        range.step = '1';
-        range.value = (joint.home * RAD).toFixed(1);
-      }
-      range.addEventListener('input', () => {
-        stopPath();
-        setGhostDisplay(false);
-        const value = joint.unit === 'm' ? Number(range.value) / 1000 : Number(range.value) * DEG;
-        if (hardwareFeedbackDriven || (joint.name === 'gripper' && simulationPresetFeedbackDriven)) {
-          emitCommand({
-            type: 'joint',
-            name: joint.name,
-            value,
-            source: 'slider',
-            phase: 'input',
-            stamp: performance.now()
-          });
-          return;
-        }
-        setJoint(joint.name, value, true, { source: 'slider', phase: 'input' });
-        syncGhostToRobot();
-      });
-      range.addEventListener('change', () => {
-        setGhostDisplay(false);
-        const value = joint.unit === 'm' ? Number(range.value) / 1000 : Number(range.value) * DEG;
-        if (hardwareFeedbackDriven || (joint.name === 'gripper' && simulationPresetFeedbackDriven)) {
-          emitCommand({
-            type: 'joint',
-            name: joint.name,
-            value,
-            source: 'slider',
-            phase: 'commit',
-            stamp: performance.now()
-          });
-          return;
-        }
-        setJoint(joint.name, value, true, { source: 'slider', phase: 'commit' });
-        syncGhostToRobot();
-      });
-
-      wrap.appendChild(head);
-      wrap.appendChild(range);
-      els.joints.appendChild(wrap);
-      updateJointLabel(joint.name);
-    });
+  function editJoint(name, value, phase) {
+    if (phase === 'input') stopPath();
+    setGhostDisplay(false);
+    if (hardwareFeedbackDriven || (name === 'gripper' && simulationPresetFeedbackDriven)) {
+      emitCommand({ type: 'joint', name, value, source: 'slider', phase, stamp: performance.now() });
+      return;
+    }
+    setJoint(name, value, true, { source: 'slider', phase });
+    syncGhostToRobot();
   }
 
   function setupScene() {
     scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x111211);
 
-    camera = new THREE.PerspectiveCamera(48, getAspect(), 0.01, 20);
+    camera = new THREE.PerspectiveCamera(46, getAspect(), 0.01, 20);
     resetCamera();
 
-    renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.setSize(els.host.clientWidth, els.host.clientHeight);
     renderer.shadowMap.enabled = true;
@@ -268,7 +232,7 @@
     renderer.toneMappingExposure = 0.98;
     els.host.appendChild(renderer.domElement);
 
-    controls = createOrbit(camera, renderer.domElement, new THREE.Vector3(0.18, 0.2, 0));
+    controls = createOrbit(camera, renderer.domElement, viewCenter);
 
     robotFrame = new THREE.Group();
     robotFrame.rotation.x = -Math.PI / 2;
@@ -303,12 +267,14 @@
   }
 
   function setupLights() {
-    scene.add(new THREE.HemisphereLight(0xfff8e8, 0x141613, 0.72));
+    scene.add(new THREE.HemisphereLight(0xf6f9ff, 0x777f87, 0.78));
 
-    const key = new THREE.DirectionalLight(0xfff3dc, 1.35);
+    const key = new THREE.DirectionalLight(0xfffaf2, 1.23);
     key.position.set(1.4, 2.2, 1.2);
     key.castShadow = true;
     key.shadow.mapSize.set(2048, 2048);
+    key.shadow.normalBias = 0.00065;
+    key.shadow.bias = -0.00004;
     key.shadow.camera.near = 0.1;
     key.shadow.camera.far = 6;
     key.shadow.camera.left = -1.4;
@@ -317,18 +283,35 @@
     key.shadow.camera.bottom = -1.4;
     scene.add(key);
 
-    const side = new THREE.DirectionalLight(0xdde8e2, 0.25);
+    const side = new THREE.DirectionalLight(0xe4ecff, 0.38);
     side.position.set(-1, 0.6, -1.2);
     scene.add(side);
 
-    const rim = new THREE.DirectionalLight(0xd8fff0, 0.38);
+    const rim = new THREE.DirectionalLight(0xf4f8ff, 0.42);
     rim.position.set(-0.8, 1.5, 1.8);
     scene.add(rim);
   }
 
   function createWorkbench() {
-    const grid = new THREE.GridHelper(2.4, 48, 0x4d716a, 0x2c3a35);
-    grid.position.y = 0;
+    // Fade the 5 cm grid into the background before its outer edges.
+    const grid = new THREE.GridHelper(3.6, 72);
+    grid.material.dispose();
+    grid.material = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      vertexShader: `
+        varying vec2 ground;
+        void main() {
+          ground = position.xz;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }`,
+      fragmentShader: `
+        varying vec2 ground;
+        void main() {
+          float fade = 1.0 - smoothstep(0.32, 1.52, length(ground - vec2(0.15, 0.0)));
+          gl_FragColor = vec4(0.36, 0.47, 0.58, 0.31 * fade);
+        }`
+    });
     scene.add(grid);
 
     mujocoSceneGroup = new THREE.Group();
@@ -395,22 +378,11 @@
 
   function createDirectionAxes() {
     const origin = new THREE.Vector3(0, 0.006, 0);
-    addArrow(origin, new THREE.Vector3(1, 0, 0), 0xef5a4d, t('app.axisX'));
-    addArrow(origin, new THREE.Vector3(0, 0, -1), 0x77c96b, t('app.axisY'));
-    addArrow(origin, new THREE.Vector3(0, 1, 0), 0x5fa8ff, t('app.axisZ'));
-  }
-
-  function addArrow(origin, dir, color, label) {
-    const arrow = new THREE.ArrowHelper(dir, origin, 0.18, color, 0.035, 0.012);
-    scene.add(arrow);
-
-    const sprite = makeTextSprite(label, color);
-    sprite.position.copy(origin).add(dir.clone().multiplyScalar(0.23));
-    sprite.position.y += dir.y === 0 ? 0.018 : 0;
-    sprite.userData.autoHideAt = performance.now() + 3000;
-    sprite.userData.fadeDuration = 900;
-    axisLabelSprites.push(sprite);
-    scene.add(sprite);
+    scene.add(
+      new THREE.ArrowHelper(new THREE.Vector3(1, 0, 0), origin, 0.18, 0xef5a4d, 0.035, 0.012),
+      new THREE.ArrowHelper(new THREE.Vector3(0, 0, -1), origin, 0.18, 0x77c96b, 0.035, 0.012),
+      new THREE.ArrowHelper(new THREE.Vector3(0, 1, 0), origin, 0.18, 0x5fa8ff, 0.035, 0.012)
+    );
   }
 
   function createEnvelope() {
@@ -572,7 +544,8 @@
 
     const manager = new THREE.LoadingManager();
     manager.onProgress = (url, loaded, total) => {
-      els.loadingText.textContent = `Loading model ${Math.round((loaded / Math.max(total, 1)) * 100)}%`;
+      if (els.status.classList.contains('failed')) return;
+      els.loadingText.textContent = t('load.progress', { percent: Math.round(loaded / Math.max(total, 1) * 100) });
     };
     manager.onLoad = () => {
       if (!robot) return;
@@ -603,6 +576,14 @@
     loader.load(new URL('api/urdf', document.baseURI).href, (loadedRobot) => {
       robot = loadedRobot;
       robotFrame.add(robot);
+      // Keep the input controls and the solver on the loaded URDF ranges.
+      for (const joint of armJoints) {
+        const { lower, upper } = robot.joints[joint.name].limit;
+        joint.min = lower;
+        joint.max = upper;
+      }
+      jointControls.attach(robot, tcpLink(robot));
+      kinematics = window.createTcpKinematics(robot, tcpLink(robot), armJoints);
     }, undefined, (error) => {
       failLoad(`URDF load failed: ${error && error.message ? error.message : error}`);
     });
@@ -636,28 +617,20 @@
   function estimateWorkspaceEnvelope() {
     if (!robot) return;
 
-    const savedAngles = { ...currentAngles };
+    const sample = {};
     let maxPlanar = NOMINAL_REACH;
     let maxVertical = NOMINAL_REACH;
-    const movableJoints = jointDefs.filter((joint) => joint.name !== 'gripper');
 
     for (let i = 0; i < 960; i += 1) {
-      const sample = { ...savedAngles };
-      movableJoints.forEach((joint, index) => {
+      armJoints.forEach((joint, index) => {
         const t = seededUnit(i + 1, index + 3);
         sample[joint.name] = joint.min + (joint.max - joint.min) * t;
       });
-      applyRobotAngles(robot, sample);
-      robot.updateMatrixWorld(true);
-
-      const pos = getTcpPosition(robot);
-      if (!pos) continue;
+      const pos = kinematics.forward(sample);
       maxPlanar = Math.max(maxPlanar, Math.sqrt(pos.x * pos.x + pos.z * pos.z));
       maxVertical = Math.max(maxVertical, Math.max(0, pos.y));
     }
 
-    applyRobotAngles(robot, savedAngles);
-    robot.updateMatrixWorld(true);
     workspacePlanarReach = clamp(Math.ceil(maxPlanar * 100) / 100, NOMINAL_REACH, 1.2);
     workspaceVerticalReach = clamp(Math.ceil(maxVertical * 100) / 100, NOMINAL_REACH, 1.2);
   }
@@ -733,6 +706,7 @@
 
   function setGhostDisplay(active) {
     ghostDisplayActive = Boolean(active);
+    if (!active) jointControls.setTargets(null);
     if (!ghostRobot) return;
     const toggle = document.getElementById('toggle-ghost');
     ghostRobot.visible = ghostDisplayActive && (!toggle || toggle.checked);
@@ -806,6 +780,7 @@
   }
 
   function updateReadyState() {
+    els.status.classList.remove('failed');
     els.status.classList.add('ready');
     els.status.lastElementChild.dataset.i18n = 'app.ready';
     els.status.lastElementChild.textContent = t('app.ready');
@@ -813,10 +788,9 @@
     window.dispatchEvent(new Event('rebot-model-ready'));
   }
 
-  function failLoad(message) {
-    els.status.lastElementChild.dataset.i18n = 'app.failed';
-    els.status.lastElementChild.textContent = t('app.failed');
-    els.loadingText.textContent = message;
+  function failLoad(error, key = 'load.error') {
+    console.error('B601-RS model unavailable', error);
+    window.dispatchEvent(new CustomEvent('rebot-model-error', { detail: key }));
   }
 
   function setupEvents() {
@@ -896,7 +870,7 @@
 
   function presetTransitionDurationMs(next) {
     let maxDelta = 0;
-    IKSolver.jointNames.forEach((name) => {
+    armNames.forEach((name) => {
       const start = Number(currentAngles[name]) || 0;
       const end = Number(next[name]);
       if (Number.isFinite(end)) maxDelta = Math.max(maxDelta, Math.abs(end - start));
@@ -962,11 +936,7 @@
       }
     }
 
-    if (!fromUser) {
-      const slider = document.getElementById(name);
-      if (slider) slider.value = def.unit === 'm' ? (value * 1000).toFixed(0) : (value * RAD).toFixed(1);
-    }
-    updateJointLabel(name);
+    jointControls.update(name, value, fromUser);
 
     const source = options && options.source ? options.source : (fromUser ? 'user' : 'sim');
     if (source !== 'ros' && !(options && options.emit === false)) {
@@ -1063,6 +1033,7 @@
   }
 
   function updateGhostTarget(angles) {
+    jointControls.setTargets(angles);
     if (!ghostRobot) return;
     jointDefs.forEach((joint) => setGhostJoint(joint.name, angles[joint.name] ?? 0));
     ghostRobot.updateMatrixWorld(true);
@@ -1110,7 +1081,8 @@
     setGhostDisplay(false);
 
     if (els.toggleDrag) {
-      els.toggleDrag.textContent = dragMode ? t('sim.exitDrag') : t('adv.drag');
+      els.toggleDrag.querySelector('span').textContent = dragMode ? t('sim.exitDrag') : t('adv.drag');
+      els.toggleDrag.setAttribute('aria-pressed', String(dragMode));
       els.toggleDrag.classList.toggle('active', dragMode);
     }
     if (els.dragMarker) {
@@ -1172,6 +1144,21 @@
     // handoff and can create one false jump.
   }
 
+  function advanceDrag(dt, source) {
+    if (!kinematics) return null;
+    const result = kinematics.step(currentAngles, dragTarget, dt);
+    // The ROS bridge throttles input per joint. Only publish the final
+    // substep so a slow frame cannot leave the bridge on the first sample.
+    if (result.angles) {
+      const options = { source, emit: true, phase: 'input' };
+      for (const name of armNames) setJoint(name, result.angles[name], false, options);
+    }
+    dragCommandAngles = { ...currentAngles };
+    syncGhostToRobot();
+    recordTeachingWaypoint(false);
+    return result;
+  }
+
   function moveTcpDrag(event) {
     if (!draggingTcp || !dragPlane || !robot) return;
     dragSettling = false;
@@ -1187,19 +1174,7 @@
     const dt = Math.min(0.05, Math.max(0.012, (now - dragLastTime) / 1000 || 0.016));
     dragLastTime = now;
 
-    let result = null;
-    const substeps = Math.max(1, Math.ceil(dt / 0.016));
-    for (let i = 0; i < substeps; i += 1) {
-      result = IKSolver.servoStep(dragTarget, dt / substeps, {
-        source: 'drag',
-        emit: true,
-        phase: 'input'
-      });
-    }
-    if (result) dragCommandAngles = { ...currentAngles };
-
-    syncGhostToRobot();
-    recordTeachingWaypoint(false);
+    const result = advanceDrag(dt, 'drag');
     updateDragMarker();
     updateDragErrorLine();
     if (result) {
@@ -1258,19 +1233,7 @@
     const dt = Math.min(0.05, Math.max(0.012, (now - dragSettleLastTime) / 1000 || 0.016));
     dragSettleLastTime = now;
 
-    let result = null;
-    const substeps = Math.max(1, Math.ceil(dt / 0.016));
-    for (let i = 0; i < substeps; i += 1) {
-      result = IKSolver.servoStep(dragTarget, dt / substeps, {
-        source: 'drag-settle',
-        emit: true,
-        phase: 'input'
-      });
-    }
-    if (result) dragCommandAngles = { ...currentAngles };
-
-    syncGhostToRobot();
-    recordTeachingWaypoint(false);
+    const result = advanceDrag(dt, 'drag-settle');
     showTargetGhost(dragTarget, dragTargetClamped);
     updateDragErrorLine();
 
@@ -1421,11 +1384,11 @@
   function appendHardwareTeachingSample(joints, stamp, gripperPosition) {
     if (!teachingRecording || teachingSource !== 'hardware') return false;
     const sample = {};
-    IKSolver.jointNames.forEach((name) => {
+    armNames.forEach((name) => {
       const value = Number(joints && joints[name]);
       if (Number.isFinite(value)) sample[name] = value;
     });
-    if (Object.keys(sample).length !== IKSolver.jointNames.length) return false;
+    if (Object.keys(sample).length !== armNames.length) return false;
     const gripper = gripperPosition == null ? NaN : Number(gripperPosition);
     if (Number.isFinite(gripper)) sample.gripper = clamp(gripper, 0, GRIPPER_COMMAND_MAX);
 
@@ -1581,9 +1544,6 @@
       feedbackDriven: false,
       smoothed: true
     };
-    // DM starts its local playback state before doing any controller work.
-    // Keep that ordering here so sending the ROS action cannot get a head
-    // start over the browser animation.
     teachingPlayback = playback;
     let claimedByController = false;
     emitCommand({
@@ -1593,13 +1553,17 @@
       claim(options) {
         claimedByController = true;
         playback.rosControlled = true;
+        playback.progressMs = 0;
         playback.feedbackDriven = Boolean(options && options.feedbackDriven);
         updateTeachingStatus('示教轨迹已交给 ROS 执行');
       },
+      progress(ms) {
+        if (teachingPlayback === playback) playback.progressMs = ms;
+      },
       complete(success, message) {
-        if (teachingPlayback === playback && (playback.feedbackDriven || !success)) {
-          teachingPlayback = null;
-        }
+        if (teachingPlayback !== playback) return;
+        playback.complete = true;
+        if (playback.feedbackDriven || !success) teachingPlayback = null;
         updateTeachingStatus(
           message || (success ? '真机示教回放完成' : '真机示教回放失败')
         );
@@ -1657,135 +1621,67 @@
       });
     }
     const names = [
-      ...IKSolver.jointNames,
+      ...armNames,
       ...(hasRecordedGripper ? ['gripper'] : [])
     ];
 
-    // Hardware encoder samples also need rate normalization and smoothing.
-    // Keep the stored/exported recording raw; transform only the replay copy.
-    if (source.every((point) => point.raw || point.source === 'hardware')) {
-      const returnSeconds = Math.max(
-        0.15,
-        maxArmJointDelta(currentAngles, source[0].joints) / TEACH_REPLAY_RETURN_SPEED_RAD_S
-      );
-      return prepareRawTeachingReplay(source, names, returnSeconds * 1000);
-    }
-
+    const raw = source.every(point => point.raw || point.source === 'hardware');
     const firstTime = source[0].t;
     source.forEach((point, index) => {
-      point.t = Math.max(index ? source[index - 1].t + 1 : 0, point.t - firstTime);
+      const earliest = index ? source[index - 1].t + (raw ? 0 : 1) : 0;
+      point.t = Math.max(earliest, point.t - firstTime);
     });
 
-    // Zero-phase-like centered smoothing removes small IK reversals without
-    // moving the recorded start/end poses.
-    const smoothed = source.map((point, index) => {
-      if (index === 0 || index === source.length - 1) return point;
-      const joints = {};
-      names.forEach((name) => {
-        let weighted = 0;
-        let totalWeight = 0;
-        for (let offset = -2; offset <= 2; offset += 1) {
-          const sampleIndex = clamp(index + offset, 0, source.length - 1);
-          const value = Number(source[sampleIndex].joints[name]);
-          if (!Number.isFinite(value)) continue;
-          const weight = 3 - Math.abs(offset);
-          weighted += value * weight;
-          totalWeight += weight;
-        }
-        joints[name] = totalWeight ? weighted / totalWeight : Number(point.joints[name]) || 0;
-      });
-      return { ...point, joints };
-    });
-
-    const rawDurationMs = Math.max(1, smoothed[smoothed.length - 1].t);
-    const sampleIntervalMs = Math.max(
-      1000 / TEACH_REPLAY_SAMPLE_HZ,
-      rawDurationMs / Math.max(TEACH_REPLAY_MAX_POINTS - 1, 1)
+    // Smooth sparse web waypoints before cubic interpolation. Encoder data
+    // needs uniform time spacing before the same symmetric filter is applied.
+    const points = raw ? source : smoothTeachingPoints(source, names);
+    const sample = raw ? interpolateTeachingPoint : sampleTeachingSegment;
+    const duration = Math.max(1, points[points.length - 1].t);
+    const intervals = Math.min(
+      TEACH_REPLAY_MAX_POINTS - 1,
+      Math.ceil(duration * TEACH_REPLAY_SAMPLE_HZ / 1000)
     );
     const resampled = [];
     let segment = 0;
-    for (let sampleTime = 0; sampleTime < rawDurationMs; sampleTime += sampleIntervalMs) {
-      while (segment < smoothed.length - 2 && smoothed[segment + 1].t < sampleTime) {
-        segment += 1;
-      }
-      resampled.push(sampleTeachingSegment(smoothed, segment, sampleTime, names));
+    // Integer indices avoid near-duplicate final points from floating-point
+    // accumulation. Divide the recording into equal intervals including both ends.
+    for (let i = 0; i < intervals; i += 1) {
+      const t = duration * i / intervals;
+      while (segment < points.length - 2 && points[segment + 1].t < t) segment += 1;
+      resampled.push(sample(points, segment, t, names));
     }
-    resampled.push({
-      ...smoothed[smoothed.length - 1],
-      joints: { ...smoothed[smoothed.length - 1].joints },
-      rawT: rawDurationMs
-    });
+    const last = points[points.length - 1];
+    resampled.push({ ...last, joints: { ...last.joints }, t: duration,
+      raw: false, stamp: null, time_from_start: null });
 
-    // Return to the first recorded pose at the same limit as live TCP control,
-    // then preserve the recorded clock.  The ROS controller is the single
-    // authority that locally extends an actually unsafe Hermite segment.
-    const returnSeconds = Math.max(
+    const lead = 1000 * Math.max(
       0.15,
       maxArmJointDelta(currentAngles, resampled[0].joints) / TEACH_REPLAY_RETURN_SPEED_RAD_S
     );
-    resampled.forEach((point) => {
-      point.t = returnSeconds * 1000 + point.rawT;
-    });
-    return resampled.map(({ rawT, ...point }) => point);
+    const replay = raw ? smoothTeachingPoints(resampled, names) : resampled;
+    for (const point of replay) point.t += lead;
+    return replay;
   }
 
-  function prepareRawTeachingReplay(source, names, leadMs) {
-    const firstTime = source[0].t;
-    source.forEach((point, index) => {
-      point.t = Math.max(index ? source[index - 1].t : 0, point.t - firstTime);
-    });
-
-    const durationMs = Math.max(1, source[source.length - 1].t);
-    const sampleIntervalMs = Math.max(
-      1000 / TEACH_REPLAY_SAMPLE_HZ,
-      durationMs / Math.max(TEACH_REPLAY_MAX_POINTS - 1, 1)
-    );
-    const resampled = [];
-    let segment = 0;
-    for (let sampleTime = 0; sampleTime < durationMs; sampleTime += sampleIntervalMs) {
-      while (segment < source.length - 2 && source[segment + 1].t < sampleTime) {
-        segment += 1;
-      }
-      resampled.push(interpolateTeachingPoint(source, segment, sampleTime, names));
-    }
-    resampled.push({
-      ...source[source.length - 1],
-      t: durationMs,
-      joints: { ...source[source.length - 1].joints },
-      raw: false,
-      stamp: null,
-      time_from_start: null
-    });
-
-    const smoothed = resampled.map((point, index) => {
-      if (index === 0 || index === resampled.length - 1) return point;
+  function smoothTeachingPoints(points, names) {
+    return points.map((point, index) => {
+      if (index === 0 || index === points.length - 1) return point;
       const joints = {};
-      names.forEach((name) => {
+      for (const name of names) {
         let weighted = 0;
         let totalWeight = 0;
         for (let offset = -2; offset <= 2; offset += 1) {
-          const sampleIndex = clamp(index + offset, 0, resampled.length - 1);
-          const value = Number(resampled[sampleIndex].joints[name]);
+          const sampleIndex = clamp(index + offset, 0, points.length - 1);
+          const value = Number(points[sampleIndex].joints[name]);
           if (!Number.isFinite(value)) continue;
           const weight = 3 - Math.abs(offset);
           weighted += value * weight;
           totalWeight += weight;
         }
         joints[name] = totalWeight ? weighted / totalWeight : Number(point.joints[name]) || 0;
-      });
-      return {
-        ...point,
-        joints,
-        raw: false,
-        stamp: null,
-        time_from_start: null
-      };
+      }
+      return { ...point, joints };
     });
-
-    return smoothed.map((point) => ({
-      ...point,
-      t: leadMs + point.t
-    }));
   }
 
   function interpolateTeachingPoint(points, index, sampleTime, names) {
@@ -1833,7 +1729,7 @@
       );
       joints[name] = clamp(value, Math.min(v1, v2), Math.max(v1, v2));
     });
-    return { t: sampleTime, rawT: sampleTime, joints };
+    return { t: sampleTime, joints };
   }
 
   function maxArmJointDelta(left, right) {
@@ -1863,15 +1759,14 @@
       return;
     }
 
-    // Use the absolute replay clock, matching FollowJointTrajectory's
-    // time_from_start. A delayed frame therefore catches up immediately
-    // instead of adding its delay to every following segment.
-    const elapsed = Math.max(0, now - playback.startedAt);
+    // For a ROS action follow the recording time returned by the controller.
+    const elapsed = playback.rosControlled ? playback.progressMs : Math.max(0, now - playback.startedAt);
     while (playback.index < points.length && elapsed >= Number(points[playback.index].t || 0)) {
       playback.index += 1;
     }
 
     if (playback.index >= points.length) {
+      if (playback.rosControlled && !playback.complete) return;
       const finalPoint = points[points.length - 1];
       jointDefs.forEach((joint) => {
         const value = finalPoint.joints[joint.name];
@@ -1917,7 +1812,7 @@
       return;
     }
     const raw = teachingWaypoints.every((point) => point.raw || point.source === 'hardware');
-    const jointNames = raw ? IKSolver.jointNames : jointDefs.map((joint) => joint.name);
+    const jointNames = raw ? armNames : jointDefs.map((joint) => joint.name);
     const firstStampNs = raw && teachingWaypoints[0].stamp
       ? rosStampToNs(teachingWaypoints[0].stamp)
       : null;
@@ -2025,7 +1920,7 @@
       !jointNames.length ||
       uniqueNames.size !== jointNames.length ||
       jointNames.some((name) => !knownNames.has(name)) ||
-      IKSolver.jointNames.some((name) => !uniqueNames.has(name))
+      armNames.some((name) => !uniqueNames.has(name))
     ) {
       throw new Error('joint_names 不完整或不匹配');
     }
@@ -2184,229 +2079,6 @@
     }
   }
 
-  function planTcpMoveTo(target, label) {
-    stopPath();
-    moveStart = 0;
-    showTargetGhost(target);
-
-    const start = { ...currentAngles };
-    const solved = solveIKTarget(target, 240, 900);
-    applyRobotAngles(robot, start);
-    Object.entries(start).forEach(([name, value]) => {
-      setJoint(name, value, false, { source: 'ros' });
-    });
-
-    if (!solved || !solved.angles) {
-      setDragStatus(t('sim.unreachable', { label: label || '点击位置' }));
-      return;
-    }
-
-    moveToAngles({ ...currentAngles, ...solved.angles }, 900);
-    setDragStatus(t('sim.planTarget', { label: label || '点击位置', mm: (solved.error * 1000).toFixed(1) }));
-  }
-
-  function solveIKTarget(target, maxIter, timeoutMs) {
-    const started = performance.now();
-    let result = null;
-
-    for (let i = 0; i < maxIter; i += 1) {
-      result = IKSolver.servoStep(target, 0.016, { source: 'solver' });
-      if (result && result.reached) break;
-      if (performance.now() - started > timeoutMs) break;
-    }
-
-    return {
-      angles: { ...currentAngles },
-      error: result ? result.error : Infinity,
-      reached: result ? result.reached : false
-    };
-  }
-
-  function applyRobotAngles(root, angles) {
-    if (!root) return;
-    IKSolver.jointNames.forEach((name) => {
-      const joint = getJoint(root, name);
-      if (!joint) return;
-      const value = angles[name] ?? 0;
-      if (typeof joint.setJointValue === 'function') {
-        joint.setJointValue(value);
-      } else if (typeof joint.setAngle === 'function') {
-        joint.setAngle(value);
-      }
-    });
-    root.updateMatrixWorld(true);
-  }
-
-  const IKSolver = {
-    jointNames: jointDefs.filter((joint) => joint.name !== 'gripper').map((joint) => joint.name),
-    gain: 12,
-    minDamping: 0.018,
-    maxDamping: 0.075,
-    singularityThreshold: 0.08,
-    maxJointSpeed: 2.8,
-
-    servoStep(target, dt, options) {
-      if (!target || !robot || dt <= 0) return null;
-      const current = getTcpPosition(robot);
-      if (!current) return null;
-      const error = new THREE.Vector3().subVectors(target, current);
-      const errorNorm = error.length();
-      if (errorNorm < 0.0015) return { error: errorNorm, reached: true };
-
-      const stepError = error.multiplyScalar(Math.min(0.65, Math.max(0.08, this.gain * dt)));
-      const jacobian = this.computeJacobian(currentAngles);
-      const delta = this.solveDampedLeastSquares(jacobian, stepError);
-      if (!delta) return { error: errorNorm, reached: false };
-
-      this.jointNames.forEach((name, index) => {
-        const def = jointDefs.find((joint) => joint.name === name);
-        const limitedDelta = clamp(delta[index] || 0, -this.maxJointSpeed * dt, this.maxJointSpeed * dt);
-        setJoint(
-          name,
-          clamp((currentAngles[name] || 0) + limitedDelta, def.min, def.max),
-          false,
-          {
-            source: options && options.source ? options.source : 'drag',
-            emit: Boolean(options && options.emit),
-            phase: options && options.phase ? options.phase : 'commit'
-          }
-        );
-      });
-
-      robot.updateMatrixWorld(true);
-      const after = getTcpPosition(robot);
-      const afterError = after ? after.distanceTo(target) : errorNorm;
-      return { error: afterError, reached: afterError < 0.0015 };
-    },
-
-    computeJacobian(baseAngles) {
-      const eps = 0.004;
-      const saved = { ...baseAngles };
-      const rows = [[], [], []];
-
-      this.jointNames.forEach((name, index) => {
-        const plus = { ...saved, [name]: (saved[name] || 0) + eps };
-        const minus = { ...saved, [name]: (saved[name] || 0) - eps };
-
-        applyRobotAngles(robot, plus);
-        const plusPos = getTcpPosition(robot);
-        applyRobotAngles(robot, minus);
-        const minusPos = getTcpPosition(robot);
-
-        rows[0][index] = plusPos && minusPos ? (plusPos.x - minusPos.x) / (2 * eps) : 0;
-        rows[1][index] = plusPos && minusPos ? (plusPos.y - minusPos.y) / (2 * eps) : 0;
-        rows[2][index] = plusPos && minusPos ? (plusPos.z - minusPos.z) / (2 * eps) : 0;
-      });
-
-      applyRobotAngles(robot, saved);
-      return rows;
-    },
-
-    solveDampedLeastSquares(j, error) {
-      const gram = [
-        [dotRows(j[0], j[0]), dotRows(j[0], j[1]), dotRows(j[0], j[2])],
-        [dotRows(j[1], j[0]), dotRows(j[1], j[1]), dotRows(j[1], j[2])],
-        [dotRows(j[2], j[0]), dotRows(j[2], j[1]), dotRows(j[2], j[2])]
-      ];
-      // det(JJ^T) normalized by its mean eigenvalue is scale-independent:
-      // close to zero means the TCP Jacobian is approaching a singular pose.
-      const scale = Math.max((gram[0][0] + gram[1][1] + gram[2][2]) / 3, 1e-9);
-      const normalizedDeterminant = Math.max(0, determinant3x3(gram)) /
-        Math.max(scale * scale * scale, 1e-12);
-      const singularity = clamp(
-        1 - normalizedDeterminant / this.singularityThreshold,
-        0,
-        1
-      );
-      const damping = this.minDamping +
-        (this.maxDamping - this.minDamping) * singularity * singularity;
-      const lambda2 = damping * damping;
-      const a = [
-        [
-          gram[0][0] + lambda2,
-          gram[0][1],
-          gram[0][2]
-        ],
-        [
-          gram[1][0],
-          gram[1][1] + lambda2,
-          gram[1][2]
-        ],
-        [
-          gram[2][0],
-          gram[2][1],
-          gram[2][2] + lambda2
-        ]
-      ];
-      const y = solve3x3(a, [error.x, error.y, error.z]);
-      if (!y) return null;
-      return this.jointNames.map((name, index) => j[0][index] * y[0] + j[1][index] * y[1] + j[2][index] * y[2]);
-    }
-  };
-
-  function dotRows(a, b) {
-    return a.reduce((sum, value, index) => sum + value * (b[index] || 0), 0);
-  }
-
-  function determinant3x3(a) {
-    return (
-      a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1]) -
-      a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0]) +
-      a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0])
-    );
-  }
-
-  function solve3x3(a, b) {
-    const det =
-      a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1]) -
-      a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0]) +
-      a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]);
-    if (Math.abs(det) < 1e-9) return null;
-
-    const inv = [
-      [
-        (a[1][1] * a[2][2] - a[1][2] * a[2][1]) / det,
-        (a[0][2] * a[2][1] - a[0][1] * a[2][2]) / det,
-        (a[0][1] * a[1][2] - a[0][2] * a[1][1]) / det
-      ],
-      [
-        (a[1][2] * a[2][0] - a[1][0] * a[2][2]) / det,
-        (a[0][0] * a[2][2] - a[0][2] * a[2][0]) / det,
-        (a[0][2] * a[1][0] - a[0][0] * a[1][2]) / det
-      ],
-      [
-        (a[1][0] * a[2][1] - a[1][1] * a[2][0]) / det,
-        (a[0][1] * a[2][0] - a[0][0] * a[2][1]) / det,
-        (a[0][0] * a[1][1] - a[0][1] * a[1][0]) / det
-      ]
-    ];
-
-    return [
-      inv[0][0] * b[0] + inv[0][1] * b[1] + inv[0][2] * b[2],
-      inv[1][0] * b[0] + inv[1][1] * b[1] + inv[1][2] * b[2],
-      inv[2][0] * b[0] + inv[2][1] * b[1] + inv[2][2] * b[2]
-    ];
-  }
-
-  function updateJointLabel(name) {
-    const def = jointDefs.find((item) => item.name === name);
-    const label = document.getElementById(`${name}-value`);
-    if (!label || !def) return;
-    if (def.unit === 'm') {
-      const widthMm = currentAngles[name] * 1000;
-      label.textContent = t('joint.gripSuffix', { val: widthMm.toFixed(0) });
-      const readout = document.getElementById('gripper-width');
-      if (readout) readout.textContent = t('joint.gripSuffix', { val: widthMm.toFixed(0) });
-      return;
-    }
-    label.textContent = t('joint.degSuffix', { val: (currentAngles[name] * RAD).toFixed(1) });
-  }
-
-  function setGripperWidth(widthM) {
-    stopPath();
-    moveToAngles({ ...currentAngles, gripper: clamp(widthM, 0, GRIPPER_COMMAND_MAX) }, 450);
-  }
-
  function emitCommand(command) {
    commandListeners.forEach((listener) => {
      try {
@@ -2475,26 +2147,26 @@
     const ros = threeToRos(pos);
     const planar = Math.sqrt(ros.x * ros.x + ros.y * ros.y);
     const spatial = Math.sqrt(ros.x * ros.x + ros.y * ros.y + ros.z * ros.z);
-    els.tcp.textContent = `X ${mm(ros.x)} / Y ${mm(ros.y)} / Z ${mm(ros.z)}`;
-    els.reach.textContent = t('sim.reachText', { planar: Math.round(planar * 1000), workspace: Math.round(workspacePlanarReach * 1000), spatial: Math.round(spatial * 1000) });
-    els.reach.style.color = planar <= workspacePlanarReach ? '#d7fff4' : '#ffd1c9';
+    const coords = [ros.x, ros.y, ros.z];
+    els.tcp.forEach((el, index) => {
+      const next = String(Math.round(coords[index] * 1000));
+      if (next !== el.textContent) el.textContent = next;
+    });
+    const reach = t('sim.reachText', { planar: Math.round(planar * 1000), workspace: Math.round(workspacePlanarReach * 1000), spatial: Math.round(spatial * 1000) });
+    if (reach !== els.reach.textContent) els.reach.textContent = reach;
+    els.reach.classList.toggle('out-of-reach', planar > workspacePlanarReach);
+  }
+
+  function tcpLink(root) {
+    return root.getObjectByName('gripper_end') || root.getObjectByName('end_link') || root.getObjectByName('link6') || root;
   }
 
   function getTcpPosition(root) {
-    if (!root) return null;
-    const link = root.getObjectByName('gripper_end') || root.getObjectByName('end_link') || root.getObjectByName('link6') || root;
-    link.updateMatrixWorld(true);
-    const pos = new THREE.Vector3();
-    link.getWorldPosition(pos);
-    return pos;
+    return root ? tcpLink(root).getWorldPosition(new THREE.Vector3()) : null;
   }
 
   function threeToRos(v) {
     return { x: v.x, y: -v.z, z: v.y };
-  }
-
-  function mm(value) {
-    return t('sim.mmShort', { val: Math.round(value * 1000) });
   }
 
   function getEndLink(root) {
@@ -2505,7 +2177,7 @@
   function getFakeGraspPosition(root) {
     const link = getEndLink(root);
     if (!link) return null;
-    link.updateMatrixWorld(true);
+    link.updateWorldMatrix(true, false);
     return link.localToWorld(FAKE_GRASP_LOCAL_OFFSET.clone());
   }
 
@@ -2593,7 +2265,6 @@
     updatePath(frameNow);
     updateTeachingPlayback(frameNow);
     updateDragSettling(frameNow);
-    updateAxisLabelVisibility(frameNow);
     if (robot) {
       robot.updateMatrixWorld(true);
       if (teachingRecording && teachingSource !== 'hardware') recordTeachingWaypoint(false);
@@ -2602,36 +2273,27 @@
       updateDragMarker();
       updateDragErrorLine();
     }
-    if (controls) controls.update();
-    if (!els.cameraDialog?.open) renderer.render(scene, camera);
-  }
-
-  function updateAxisLabelVisibility(now) {
-    axisLabelSprites.forEach((sprite) => {
-      const hideAt = sprite.userData.autoHideAt || 0;
-      const fadeDuration = sprite.userData.fadeDuration || 900;
-      if (now <= hideAt) return;
-
-      const progress = clamp((now - hideAt) / fadeDuration, 0, 1);
-      const opacity = 1 - progress;
-      sprite.material.opacity = opacity;
-      sprite.scale.set(0.16 * (1 + progress * 0.12), 0.05 * (1 + progress * 0.12), 1);
-      sprite.visible = opacity > 0.02;
-    });
+    if (controls) controls.update(tcpMarker.position.y);
+    if (!els.cameraDialog?.open) {
+      renderer.render(scene, camera);
+      jointControls.layout(camera);
+    }
   }
 
   function resize() {
     camera.aspect = getAspect();
+    // Maintain horizontal framing on portrait phones and narrow split views.
+    camera.fov = 2 * Math.atan(Math.tan(23 * DEG) * Math.max(1, 1.22 / camera.aspect)) * RAD;
     camera.updateProjectionMatrix();
     renderer.setSize(els.host.clientWidth, els.host.clientHeight);
   }
 
   function resetCamera() {
     if (!camera) return;
-    camera.position.set(-0.72, 0.48, 0.74);
-    camera.lookAt(0.18, 0.18, 0);
+    camera.position.set(-0.68, 0.67, 0.86);
+    camera.lookAt(viewCenter);
     if (controls) {
-      controls.target.set(0.18, 0.18, 0);
+      controls.target.copy(viewCenter);
       controls.sync();
     }
   }
@@ -2642,41 +2304,6 @@
 
   function clamp(value, min, max) {
     return Math.max(min, Math.min(max, value));
-  }
-
-  function makeTextSprite(text, color) {
-    const canvas = document.createElement('canvas');
-    canvas.width = 512;
-    canvas.height = 160;
-    const ctx = canvas.getContext('2d');
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    ctx.fillStyle = 'rgba(17, 18, 17, 0.72)';
-    roundRect(ctx, 10, 24, 492, 92, 14);
-    ctx.fill();
-    ctx.font = '700 38px "Microsoft YaHei", Arial';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillStyle = `#${color.toString(16).padStart(6, '0')}`;
-    ctx.fillText(text, 256, 70);
-
-    const texture = new THREE.CanvasTexture(canvas);
-    const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: texture, transparent: true, depthTest: false }));
-    sprite.scale.set(0.16, 0.05, 1);
-    return sprite;
-  }
-
-  function roundRect(ctx, x, y, width, height, radius) {
-    ctx.beginPath();
-    ctx.moveTo(x + radius, y);
-    ctx.lineTo(x + width - radius, y);
-    ctx.quadraticCurveTo(x + width, y, x + width, y + radius);
-    ctx.lineTo(x + width, y + height - radius);
-    ctx.quadraticCurveTo(x + width, y + height, x + width - radius, y + height);
-    ctx.lineTo(x + radius, y + height);
-    ctx.quadraticCurveTo(x, y + height, x, y + height - radius);
-    ctx.lineTo(x, y + radius);
-    ctx.quadraticCurveTo(x, y, x + radius, y);
-    ctx.closePath();
   }
 
   function setGripperWidth(widthM, options) {
@@ -2881,17 +2508,12 @@
       if (!robot) return null;
       const link = robot.getObjectByName('gripper_end');
       if (!link) return null;
-      const useFeedback = feedbackAngles && IKSolver.jointNames.every(
+      const useFeedback = feedbackAngles && armNames.every(
         (name) => Number.isFinite(Number(feedbackAngles[name]))
       );
-      try {
-        if (useFeedback) applyRobotAngles(robot, feedbackAngles);
-        link.updateMatrixWorld(true);
-        // Match the RS MuJoCo task server's tcp_offset in gripper_end coordinates.
-        return threeToRos(link.localToWorld(new THREE.Vector3(-0.04, 0, 0)));
-      } finally {
-        if (useFeedback) applyRobotAngles(robot, currentAngles);
-      }
+      // Match the MuJoCo task server's tcp_offset in gripper_end coordinates.
+      const offset = new THREE.Vector3(-0.04, 0, 0);
+      return threeToRos(kinematics.forward(useFeedback ? feedbackAngles : currentAngles, offset));
     },
     stopMotion() {
       stopActiveMotion();
@@ -2909,17 +2531,9 @@
         const btn = els.presets && els.presets.children[index];
         if (btn) btn.textContent = t(preset.label);
       });
-      jointDefs.forEach((joint, index) => {
-        const wrap = els.joints && els.joints.children[index];
-        if (wrap) {
-          const strong = wrap.querySelector('strong');
-          if (strong) strong.textContent = t(joint.label);
-        }
-        updateJointLabel(joint.name);
-      });
       if (typeof updateTeachingStatus === 'function') updateTeachingStatus();
       if (els.toggleDrag) {
-        els.toggleDrag.textContent = dragMode ? t('sim.exitDrag') : t('adv.drag');
+        els.toggleDrag.querySelector('span').textContent = dragMode ? t('sim.exitDrag') : t('adv.drag');
         els.toggleDrag.classList.toggle('active', dragMode);
       }
       if (!draggingTcp && !dragSettling) {
@@ -2939,10 +2553,14 @@
     const target = initialTarget.clone();
     const spherical = new THREE.Spherical();
     const offset = new THREE.Vector3();
+    let defaultDistance;
+    let frameArm;
 
     function sync() {
       offset.copy(cam.position).sub(target);
       spherical.setFromVector3(offset);
+      defaultDistance = spherical.radius;
+      frameArm = true;
     }
     sync();
 
@@ -2960,6 +2578,7 @@
       lastX = event.clientX;
       lastY = event.clientY;
 
+      if ((rotating || panning) && (dx || dy)) frameArm = false;
       if (rotating) {
         spherical.theta -= dx * 0.006;
         spherical.phi = clamp(spherical.phi - dy * 0.006, 0.12, Math.PI - 0.08);
@@ -2975,14 +2594,14 @@
       }
     });
 
-    dom.addEventListener('pointerup', (event) => {
+    dom.addEventListener('lostpointercapture', () => {
       rotating = false;
       panning = false;
-      if (dom.hasPointerCapture(event.pointerId)) dom.releasePointerCapture(event.pointerId);
     });
 
     dom.addEventListener('wheel', (event) => {
       event.preventDefault();
+      frameArm = false;
       spherical.radius = clamp(spherical.radius * (event.deltaY > 0 ? 1.08 : 0.92), 0.24, 4);
     }, { passive: false });
 
@@ -2991,7 +2610,14 @@
     return {
       target,
       sync,
-      update() {
+      update(toolHeight) {
+        // Leave headroom for raised poses. Never move the user's chosen
+        // camera or change the projection underneath a TCP drag.
+        if (frameArm && !dragMode) {
+          const lift = THREE.MathUtils.smoothstep(toolHeight, 0.52, 0.81);
+          target.y = initialTarget.y + lift * 0.15;
+          spherical.radius = defaultDistance * (1 + lift * 0.15);
+        }
         offset.setFromSpherical(spherical);
         cam.position.copy(target).add(offset);
         cam.lookAt(target);

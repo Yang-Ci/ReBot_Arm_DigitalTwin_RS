@@ -35,6 +35,7 @@
       socket.addEventListener('open', () => {
         if (seq !== this._connectSeq || socket !== this.socket) return;
         this._lastMessageAt.clear();
+        this._advertisedTopics.clear();
         this.connected = true;
         this._emitStatus('open', 'ROS 已连接');
         this._resubscribe();
@@ -84,6 +85,7 @@
     }
 
     callService(service, type, args, options) {
+      const socket = this.socket;
       const retryOnTimeout = !(options && options.retryOnTimeout === false);
       return this._callServiceOnce(service, type, args, options).catch((error) => {
         const msg = error.message || '';
@@ -92,7 +94,10 @@
        // wait — by then discovery has completed and the retry succeeds.
         if (retryOnTimeout && /服务超时|timed out|timeout|No service|not available/i.test(msg)) {
           return new Promise((resolve) => setTimeout(resolve, 1500))
-            .then(() => this._callServiceOnce(service, type, args, options));
+            .then(() => {
+              if (socket !== this.socket || !this.connected) throw error;
+              return this._callServiceOnce(service, type, args, options);
+            });
         }
         throw error;
       });
@@ -204,6 +209,7 @@
         path_tolerance: [],
         goal_time_tolerance: { sec: 0, nanosec: 0 }
       }, {
+        onFeedback: options?.onFeedback,
         timeoutMs: Math.max(30000, (expectedDuration + 10) * 1000)
       });
     }
@@ -211,7 +217,7 @@
     sendActionGoal(actionName, actionType, goal, options) {
       const id = this._id('action');
       const timeoutMs = Number(options && options.timeoutMs) || 30000;
-      let retried = false;
+      const socket = this.socket;
       return new Promise((resolve, reject) => {
         if (!this.connected) {
           reject(new Error('ROS 未连接'));
@@ -223,22 +229,29 @@
             reject(new Error(`动作超时（${timeoutMs / 1000}秒）：${actionName}`));
           }
         }, timeoutMs);
-        this._pendingActions.set(id, {
+        const pending = {
+          action: actionName,
+          onFeedback: options?.onFeedback,
           resolve: (value) => { clearTimeout(timer); resolve(value); },
           reject: (error) => {
             clearTimeout(timer);
-            if (!retried && /No action server available/i.test(error.message || '')) {
-              retried = true;
-              setTimeout(() => {
-                this.sendActionGoal(actionName, actionType, goal, options)
+            clearTimeout(pending.retryTimer);
+            if (!options?.retried && !pending.cancelRequested &&
+                /No action server available/i.test(error.message || '')) {
+              // Keep the delayed retry addressable by Stop and disconnect.
+              this._pendingActions.set(id, pending);
+              pending.retryTimer = setTimeout(() => {
+                this._pendingActions.delete(id);
+                if (this.socket !== socket || !this.connected) return reject(error);
+                this.sendActionGoal(actionName, actionType, goal, { ...options, retried: true })
                   .then(resolve, reject);
               }, 1500);
             } else {
               reject(error);
             }
-          },
-          action: actionName
-        });
+          }
+        };
+        this._pendingActions.set(id, pending);
         this._send({
           op: 'send_action_goal',
           id,
@@ -248,6 +261,21 @@
           feedback: true
         });
       });
+    }
+
+    cancelTrajectories() {
+      const action = `/${this.namespace}/follow_joint_trajectory`;
+      for (const [id, pending] of this._pendingActions) {
+        if (pending.action !== action || pending.cancelRequested) continue;
+        pending.cancelRequested = true;
+        if (pending.retryTimer != null) {
+          clearTimeout(pending.retryTimer);
+          this._pendingActions.delete(id);
+          pending.resolve({ success: false, message: '已取消轨迹重试' });
+        } else {
+          this._send({ op: 'cancel_action_goal', id, action });
+        }
+      }
     }
 
     _estimateTrajectoryDuration(points) {
@@ -402,7 +430,8 @@
 
       if (data.op === 'action_feedback') {
         const pending = this._pendingActions.get(data.id);
-        if (!pending) return;
+        if (!pending || pending.cancelRequested || pending.retryTimer != null) return;
+        pending.onFeedback?.(data.values || {});
         this.dispatchEvent(new CustomEvent('action-feedback', {
           detail: {
             id: data.id,
@@ -417,11 +446,24 @@
         const pending = this._pendingActions.get(data.id);
         if (!pending) return;
         this._pendingActions.delete(data.id);
-        if (data.result === false) {
-          const message = typeof data.values === 'string'
-            ? data.values
-            : (data.values && data.values.message ? data.values.message : 'ROS action failed');
+        const values = data.values || {};
+        const message = typeof values === 'string' ? values : values.error_string || values.message;
+        // The ROS 2 status and trajectory error code can indicate failure
+        // even if the bridge successfully delivered a structured result.
+        if (data.result === false && /No action server available/i.test(message)) {
           pending.reject(new Error(message));
+          return;
+        }
+        if (data.status === 5 || data.status === 6 || Number(values.error_code) < 0) {
+          pending.resolve({
+            ...(typeof values === 'object' ? values : {}),
+            success: false, status: data.status, action: pending.action,
+            message: message || (data.status === 5 ? '轨迹已取消' : '动作执行失败')
+          });
+          return;
+        }
+        if (data.result === false) {
+          pending.reject(new Error(message || 'ROS action failed'));
           return;
         }
         pending.resolve({

@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from bisect import bisect_right
+import time
+
 import numpy as np
 
 
@@ -17,39 +20,36 @@ def monotone_waypoint_velocities(
     """
     if len(targets) != len(point_times):
         raise ValueError("targets and point_times must have equal lengths")
-    if not targets:
+    if len(targets) == 0:
         return []
 
     values = np.asarray(targets, dtype=np.float64)
+    durations = np.diff(np.asarray(point_times, dtype=np.float64))
+    if np.any(durations <= 0.0):
+        raise ValueError("point_times must be strictly increasing")
+    velocities = _waypoint_velocities(values, durations, abs(velocity_limit))
+    return [row.copy() for row in velocities]
+
+
+def _waypoint_velocities(values, durations, limit):
+    """Compute all joints and waypoints together, leaving stops at zero."""
     velocities = np.zeros_like(values)
     if len(values) < 3:
-        return [row.copy() for row in velocities]
+        return velocities
 
-    intervals = np.diff(np.asarray(point_times, dtype=np.float64))
-    if np.any(intervals <= 0.0):
-        raise ValueError("point_times must be strictly increasing")
-    slopes = np.diff(values, axis=0) / intervals[:, None]
-
-    for index in range(1, len(values) - 1):
-        previous = slopes[index - 1]
-        following = slopes[index]
-        same_direction = previous * following > 0.0
-        previous_dt = intervals[index - 1]
-        following_dt = intervals[index]
-        weight_previous = 2.0 * following_dt + previous_dt
-        weight_following = following_dt + 2.0 * previous_dt
-        denominator = np.zeros_like(previous)
-        denominator[same_direction] = (
-            weight_previous / previous[same_direction]
-            + weight_following / following[same_direction]
-        )
-        valid = same_direction & (np.abs(denominator) > 1e-12)
-        velocities[index, valid] = (
-            weight_previous + weight_following
-        ) / denominator[valid]
-
-    np.clip(velocities, -abs(velocity_limit), abs(velocity_limit), out=velocities)
-    return [row.copy() for row in velocities]
+    slopes = np.diff(values, axis=0) / durations[:, None]
+    left, right = slopes[:-1], slopes[1:]
+    same_direction = left * right > 0.0
+    before, after = durations[:-1, None], durations[1:, None]
+    # Multiply the weighted harmonic mean by left * right to avoid dividing
+    # by zero at a pause. Opposite slopes do not participate in the division.
+    np.divide(
+        3.0 * (before + after) * left * right,
+        (2.0 * after + before) * right + (after + 2.0 * before) * left,
+        out=velocities[1:-1],
+        where=same_direction,
+    )
+    return np.clip(velocities, -limit, limit, out=velocities)
 
 
 def sample_cubic_hermite(
@@ -94,28 +94,28 @@ def maximum_cubic_hermite_speed(
     waypoint_velocities: list[np.ndarray],
 ) -> float:
     """Return the exact largest absolute velocity over all cubic segments."""
-    maximum = 0.0
-    for index in range(1, len(targets)):
-        duration = float(point_times[index] - point_times[index - 1])
-        if duration <= 1e-9:
-            continue
-        q0 = np.asarray(targets[index - 1], dtype=np.float64)
-        q1 = np.asarray(targets[index], dtype=np.float64)
-        v0 = np.asarray(waypoint_velocities[index - 1], dtype=np.float64)
-        v1 = np.asarray(waypoint_velocities[index], dtype=np.float64)
-        cubic = 2.0 * q0 - 2.0 * q1 + duration * (v0 + v1)
-        quadratic = -3.0 * q0 + 3.0 * q1 - duration * (2.0 * v0 + v1)
-        candidates = [0.0, 1.0]
-        valid = np.abs(cubic) > 1e-12
-        extrema = np.zeros_like(cubic)
-        extrema[valid] = -quadratic[valid] / (3.0 * cubic[valid])
-        candidates.extend(float(value) for value in extrema[valid] if 0.0 < value < 1.0)
-        for ratio in candidates:
-            _, velocity = sample_cubic_hermite(
-                q0, q1, v0, v1, duration, ratio
-            )
-            maximum = max(maximum, float(np.max(np.abs(velocity))))
-    return maximum
+    if len(targets) < 2:
+        return 0.0
+    durations = np.diff(np.asarray(point_times, dtype=np.float64))
+    deltas = np.diff(np.asarray(targets, dtype=np.float64), axis=0)
+    velocities = np.asarray(waypoint_velocities, dtype=np.float64)
+    return float(np.max(_segment_peaks(deltas, durations, velocities)))
+
+
+def _segment_peaks(deltas, durations, velocities):
+    """Exact peak per segment from endpoints and each joint's quadratic vertex."""
+    dt = durations[:, None]
+    valid = dt > 1e-9
+    slope = np.divide(deltas, dt, out=np.zeros_like(deltas), where=valid)
+    v0, v1 = velocities[:-1], velocities[1:]
+    # v(u) = a*u^2 + b*u + v0 for 0 <= u <= 1.
+    a = 3.0 * (v0 + v1 - 2.0 * slope)
+    b = 6.0 * slope - 4.0 * v0 - 2.0 * v1
+    interior = (a != 0.0) & (np.abs(b) < 2.0 * np.abs(a)) & (a * b < 0.0)
+    u = np.divide(-b, 2.0 * a, out=np.zeros_like(a), where=interior)
+    peak = np.maximum(np.abs(v0), np.abs(v1))
+    np.maximum(peak, np.abs(v0 + u * (b + u * a)), out=peak)
+    return np.max(np.where(valid, peak, 0.0), axis=1)
 
 
 def retime_cubic_hermite(
@@ -133,45 +133,67 @@ def retime_cubic_hermite(
     """
     if len(targets) != len(requested_times):
         raise ValueError("targets and requested_times must have equal lengths")
-    if not targets:
+    if len(targets) == 0:
         return [], []
     limit = abs(float(velocity_limit))
     if limit <= 0.0:
         raise ValueError("velocity_limit must be positive")
 
-    times = [max(float(requested_times[0]), 0.0)]
-    for index in range(1, len(requested_times)):
-        requested_duration = max(
-            float(requested_times[index]) - float(requested_times[index - 1]),
-            0.001,
+    start = max(float(requested_times[0]), 0.0)
+    values = np.asarray(targets, dtype=np.float64)
+    if len(values) == 1:
+        return [start], [np.zeros_like(values[0])]
+
+    deltas = np.diff(values, axis=0)
+    requested = np.diff(np.asarray(requested_times, dtype=np.float64))
+    minimum = np.max(np.abs(deltas), axis=1) / limit
+    durations = np.maximum(np.maximum(requested, 0.001), minimum)
+
+    iterations = max(1, int(max_iterations))
+    # Changing a shared tangent can make a neighbour too fast. After the
+    # refinement budget, each fallback pass settles at least one segment.
+    for iteration in range(iterations + len(durations) + 1):
+        velocities = _waypoint_velocities(values, durations, limit)
+        peaks = _segment_peaks(deltas, durations, velocities)
+        unsafe = peaks > limit * (1.0 + 1e-9)
+        if not np.any(unsafe):
+            break
+        if iteration < iterations:
+            durations[unsafe] *= peaks[unsafe] / limit
+        else:
+            # For monotone Hermite, |slope| <= 2/3 limit and endpoint speeds
+            # <= limit bound the entire quadratic velocity by the limit.
+            durations[unsafe] = 1.5 * minimum[unsafe]
+
+    times = start + np.cumsum(np.r_[0.0, durations])
+    return times.tolist(), [row.copy() for row in velocities]
+
+
+def timed_references(targets, times, velocities, *, period):
+    """Yield (elapsed, position, velocity) on one clock, including the endpoint.
+
+    A late callback samples the current segment directly. Never burst through
+    stale endpoints or accumulate the cost of publishing in the next deadline.
+    """
+    start = time.monotonic()
+    total = times[-1]
+    elapsed = 0.0
+    tick = 0
+    # ROS timestamps resolve to nanoseconds. An accumulated rounding residue
+    # smaller than that must not create a duplicate sample at the endpoint.
+    while len(targets) > 1 and total - elapsed > 1e-9:
+        index = max(0, bisect_right(times, elapsed) - 1)
+        duration = times[index + 1] - times[index]
+        q, qd = sample_cubic_hermite(
+            targets[index], targets[index + 1], velocities[index], velocities[index + 1],
+            duration, (elapsed - times[index]) / duration,
         )
-        max_delta = float(np.max(np.abs(targets[index] - targets[index - 1])))
-        times.append(times[-1] + max(requested_duration, max_delta / limit))
+        yield elapsed, q, qd
+        now = time.monotonic() - start
+        tick = max(tick + 1, int(now / period) + 1)
+        deadline = min(total, tick * period)
+        if deadline > now:
+            time.sleep(deadline - now)
+        elapsed = max(deadline, time.monotonic() - start)
 
-    for _ in range(max(1, int(max_iterations))):
-        velocities = monotone_waypoint_velocities(
-            targets, times, velocity_limit=limit
-        )
-        durations = np.diff(np.asarray(times, dtype=np.float64))
-        scales = np.ones(len(durations), dtype=np.float64)
-        for index, duration in enumerate(durations, start=1):
-            peak = maximum_cubic_hermite_speed(
-                targets[index - 1:index + 1],
-                [0.0, float(duration)],
-                velocities[index - 1:index + 1],
-            )
-            if peak > limit * (1.0 + 1e-9):
-                scales[index - 1] = peak / limit
-
-        if float(np.max(scales)) <= 1.0 + 1e-9:
-            return times, velocities
-
-        retimed = [times[0]]
-        for duration, scale in zip(durations, scales):
-            retimed.append(retimed[-1] + float(duration * scale))
-        times = retimed
-
-    velocities = monotone_waypoint_velocities(
-        targets, times, velocity_limit=limit
-    )
-    return times, velocities
+    yield total, targets[-1].copy(), velocities[-1].copy()

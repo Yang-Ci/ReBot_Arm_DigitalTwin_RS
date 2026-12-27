@@ -1,298 +1,249 @@
-# ReBot Arm Digital Twin & Control Stack — B601-RS
+# ReBot Arm B601-RS · 机械臂数字孪生
 
-B601-RS（RobStride + SocketCAN）完整控制与仿真工程，包含 ROS 2 真机驱动、Three.js 网页、
-RS 专用 MuJoCo 动力学场景、视觉检测、轨迹/IK 和 MCP 抓取 Agent。
+在浏览器里拖动机械臂末端、录制轨迹，再用 MuJoCo 验证抓取。连接 RobStride 真机后，同一套控制台可以显示关节反馈、对比目标姿态，并通过 ROS 2 控制六轴和夹爪。
 
-独立的浏览器 MuJoCo 演示在 [reBot_RS_Sim](https://github.com/Yang-Ci/reBot_RS_Sim) 维护。
+[快速开始](#快速开始) · [仿真抓取](#仿真抓取) · [工程与开发](#工程与开发) · [连接真机](#连接真机) · [常见问题](#常见问题)
 
-本工程不把 DM 模型简单换皮为 RS。RS 使用独立机械模型、MIT 控制、125 Hz 在线平滑、
-真机反馈动画和安全状态机。具体差异见：
+![B601-RS 网页控制台，关节读数分列模型两侧，右侧为 ROS 连接和姿态预设](docs/images/rs-console.png)
 
-- [完整中文使用手册](USER_MANUAL_ZH.md)
-- [DM/RS 控制模式、频率、速度与优化对比](DM_RS_COMPARISON_ZH.md)
-- [RS 数据流与处理链](DATA_FLOW_RS_ZH.md)
-- [完整开发者手册](DEVELOPER_GUIDE_ZH.md)
+*本地预览中的示例姿态。顶部「模型就绪」表示 3D 模型加载完成，ROS 连接状态显示在「控制」面板。左下角是末端坐标，单位为毫米。*
 
-## ROS 命名空间
+## 快速开始
 
-| 控制目标 | 默认命名空间 | 网页反馈来源 |
-|---|---|---|
-| RS 真机 | `/rebot_arm_rs` | 真机 `/rebot_arm_rs/joint_states` |
-| RS 仿真 | `/rebot_arm_rs_sim` | 优先使用 `/rebot_arm_rs_sim/mujoco/joint_states` 的实际状态 |
+| 想做什么 | 启动方式 | 需要的环境 |
+| --- | --- | --- |
+| 看模型、试关节和末端拖拽 | `node reBotArm_simulator-RS/server.js` | Node.js 18+、支持 WebGL 的浏览器 |
+| 验证碰撞、抓取和放置 | `./rebotarm start rs_sim` 和 `./rebotarm start web` | Ubuntu、ROS 2、MuJoCo |
+| 只看 USB 摄像头 | `./rebotarm start camera` 和 `./rebotarm start web` | ROS 2、USB 摄像头，无需 CAN |
+| 控制实体机械臂 | [按真机步骤启动](#连接真机) | ROS 2、SocketCAN、B601-RS |
 
-升级后先停止旧版真机、仿真和 Agent 进程，重新构建 ROS 工作区，再重启各服务并刷新网页。
-旧版真机的 `/rebotarm` 和仿真的 `/rebotarm_rs` 均已改名；外部脚本、ROS bag 录制配置和
-自定义订阅也要同步更新前缀。启动命令仍为 `./rebotarm start rs` 和 `./rebotarm start rs_sim`。
-只迁移 topic、service 和 action 的前缀，ROS 包名、节点名和示教文件格式保持原样。
-
-## 功能
-
-- RS 真机：SocketCAN `can0`、MIT 125 Hz、关节/TCP/夹爪网页控制；
-- 在线运动平滑：60 Hz 网页目标 + 125 Hz 限速度/加速度/jerk 参考；
-- 真机反馈显示：自适应低通、死区、插值，实线反馈与目标影子分离；
-- 安全控制：非零位失能前回零、回零验证、旧目标清理、命令状态仲裁；
-- 重力补偿：故障恢复、力矩限幅、夹爪默认低阻助力/退出自动保持；
-- 真机示教：同步记录 J1–J6 与夹爪，30 Hz 重采样和平滑回放；
-- 轨迹与 TCP：`FollowJointTrajectory`、动作速度保护、自适应 DLS IK；
-- MuJoCo：RS 专用模型、动力学、薄桌面、彩色物体、相机和检测；
-- Agent：颜色检测、抓取、IK/关节工具和可选自然语言入口。
-
-## 支持环境
-
-- 推荐 Ubuntu 24.04 + ROS 2 Jazzy；
-- 支持 Ubuntu 22.04 + ROS 2 Humble（真机需自行回归）；
-- Python 3.12/3.10，Node.js 18+；
-- 真机 CAN：`can0`，1 Mbps。
-
-## 安装
+### 先试网页
 
 ```bash
-cd /home/robot/ReBot_Arm_DigitalTwin_RS
-./setup.sh --check       # 只检查，不修改系统
-./setup.sh --yes         # 一键安装依赖、资源并构建
-./rebotarm doctor        # 安装完成后复查
+git clone https://github.com/Yang-Ci/ReBot_Arm_DigitalTwin_RS.git
+cd ReBot_Arm_DigitalTwin_RS
+node reBotArm_simulator-RS/server.js
 ```
 
-控制 SDK 已作为普通源码保存在 `rebotarm_ros2_RS/third_party/`；运行所需的 MuJoCo 模型
-XML 与 STL 网格已合入 `rebotarm_ros2_RS/src/rebotarm_mujoco_rs/models/`。它们都不是
-submodule 或嵌套 Git 仓库，一次普通 clone 即可取得完整构建输入。来源基线为：
+打开 [localhost:3002](http://localhost:3002)。悬停或点按模型两侧的关节读数即可展开滑块。J1–J6 调整角度，J7 调节夹爪总开口（0–100 mm）。点击「引导线」可同时查看七个关节在模型上的位置。
 
-- `Yang-Ci/reBotArm_control_py`：`5ba28acef46237eb6a7560658bbc43b06cf8a259`
-- `LAN-GER/reBot-B601-RS-for-mujoco_sim`：`1249cb6efdf393ba636056fc41df30dc6ba389aa`
+点击视图下方的「启用 TCP 拖拽」，拖动末端的绿色圆点，查看目标误差。点击「停止」退出拖拽。「图层」里可以开关可达包络、切换腕部相机模型。
 
-这里只使用 MuJoCo 上游工程的模型资源，不依赖其 `rebot_b601_rs_sim` 算法、示例或测试。
-安装脚本只检查本地 SDK 和模型是否存在，然后创建独立 Python venv、执行 rosdep 和
-`colcon build --symlink-install`。它不会联网拉取或重置 SDK/模型；已有 `.env`
-也不会被覆盖。
+本地预览使用 Three.js，桌面和物体只作展示。需要验证接触和抓取时，用 `Ctrl+C` 停止这个网页服务，再启动下方的完整仿真。独立的浏览器 MuJoCo 演示在 [reBot_RS_Sim](https://github.com/Yang-Ci/reBot_RS_Sim) 维护。
 
-## 快速启动仿真
+### 安装 ROS 2 工作区
 
-终端 1：
+推荐 Ubuntu 24.04、ROS 2 Jazzy 和 Python 3.12。安装脚本也支持 Ubuntu 22.04、Humble 和 Python 3.10。以下命令均从仓库根目录运行。
 
 ```bash
+./setup.sh --check       # 查看缺失的依赖
+./setup.sh --yes         # 安装依赖并构建工作区
+./rebotarm doctor        # 复查环境和构建产物
+```
+
+[控制 SDK](rebotarm_ros2_RS/third_party/README.md) 和 [MuJoCo 模型](rebotarm_ros2_RS/src/rebotarm_mujoco_rs/models/) 已随仓库提交。安装会保留已有的网页 `.env`。日常只重建工作区可运行 `./scripts/setup_rs_workspace.sh`。
+
+## 仿真抓取
+
+在两个终端中依次运行以下命令。第一个启动 Fake Driver、MuJoCo 动力学、相机、检测、MCP 和 rosbridge，第二个启动网页并复用已有的 rosbridge。
+
+```bash
+# 终端 1
 ./rebotarm start rs_sim
 ```
 
-默认会打开 MuJoCo 窗口并启用 `physics` 动力学，同时启动 Fake Driver、场景相机、颜色
-检测、MCP Agent 和 rosbridge。
-
-终端 2：
-
 ```bash
+# 终端 2
 ./rebotarm start web
 ```
 
-打开 `http://localhost:3002`，ROS 目标选择 `/rebot_arm_rs_sim`。
+1. 在 [网页控制台](http://localhost:3002) 选择 **ROSBridge → RS 仿真**，确认命名空间为 `/rebot_arm_rs_sim`，点击「连接 ROS」。
+2. 等待驱动在线，在视觉面板选择黄色圆柱，点击「抓取入仓」。
+3. 观察夹爪是否对正圆柱、物体是否随夹爪离桌，以及松爪后是否落在黄色框内。完整流程见[视觉识别和抓放](USER_MANUAL_ZH.md#7-视觉识别和抓放)。
 
-无窗口/运动学运行：
+| MuJoCo 全景 · 查看物体和收纳区 | 腕部相机 · 查看夹指与目标的相对位置 |
+| :---: | :---: |
+| ![机械臂在黄色圆柱上方，右侧为三色收纳区](docs/images/mujoco-grasp.png) | ![同一姿态下，腕部相机看到两指之间的黄色圆柱](docs/images/mujoco-wrist.png) |
 
-```bash
-REBOTARM_MUJOCO_VIEWER=false ./rebotarm start rs_sim
-REBOTARM_MUJOCO_MODE=kinematic ./rebotarm start rs_sim
-```
+两图由仓库的 [RS 抓取场景](rebotarm_ros2_RS/src/rebotarm_mujoco_rs/models/rs_grasp_scene.xml) 在同一姿态下渲染。仿真中，颜色、尺寸和位置来自 MuJoCo 物体状态，相机独立生成画面。接入真实相机时，需要另外提供目标检测和定位。
 
-仿真场景主要话题：
+<details>
+<summary><strong>无窗口运行、切换相机和使用抓取 Agent</strong></summary>
 
-```text
-/rebot_arm_rs_sim/mujoco/joint_states
-/rebot_arm_rs_sim/mujoco/object_states
-/rebot_arm_rs_sim/mujoco/overhead_rgb/image_raw
-/rebot_arm_rs_sim/vision/color_blocks/detections
-```
-
-MCP 地址：`http://127.0.0.1:8081/mcp`。
-
-## 快速启动真机
-
-先配置 CAN：
+以下命令各自替代终端 1 的默认启动命令。
 
 ```bash
+REBOTARM_MUJOCO_VIEWER=false ./rebotarm start rs_sim   # 保留动力学，关闭原生窗口
+REBOTARM_MUJOCO_MODE=kinematic ./rebotarm start rs_sim # 只验证运动学与接口
+REBOTARM_START_AGENT=false ./rebotarm start rs_sim     # 关闭 MCP 服务
+```
+
+默认腕部相机为 D405。在 MuJoCo 窗口中按 `C` 可切换外观和光学位姿。查看 [UVC32、D405、D435i 和 Gemini 2 的装配图](reBotArm_simulator-RS/public/models/wrist-cameras/README.md)。
+
+默认仿真提供 [MCP 接口](http://127.0.0.1:8081/mcp)，可直接调用 `pick_color` 等工具，无需模型密钥。要从自然语言发起任务，在第三个终端配置环境变量并启动[文本助手](http://localhost:8082)。
+
+```bash
+export DEEPSEEK_API_KEY='替换为自己的密钥'
+./scripts/start_rs_text_agent.sh
+```
+
+更多操作见 [Agent 说明](rebotarm_ros2_RS/src/rebotarm_agent/README.md) 和 [AI 助手手册](USER_MANUAL_ZH.md#8-ai-助手)。
+
+</details>
+
+## 工程与开发
+
+下图展示默认的 ROSBridge 控制路径。实线表示命令和任务流，虚线表示真机或仿真状态经 rosbridge 返回网页的路径。
+
+<details open>
+<summary><strong>控制架构与模块索引</strong></summary>
+
+```mermaid
+flowchart TB
+    Move["关节滑块 · TCP 拖拽"] --> Web["网页控制台<br/>Three.js · 解析雅可比 · DLS"]
+    Teach["示教录制与回放"] --> Web
+    Web --> Bridge["rosbridge · WebSocket 9090"]
+    Bridge -->|真机| HW["ROS 2 真机控制器<br/>/rebot_arm_rs"]
+    Bridge -->|仿真| Sim["ROS 2 仿真接口<br/>/rebot_arm_rs_sim"]
+    HW -->|连续目标| Stream["在线平滑"]
+    HW -->|轨迹动作| Path["Hermite 校时与采样<br/>真机 100 Hz"]
+    Stream --> Control["HardwareManager<br/>125 Hz MIT 控制"]
+    Path --> Control
+    Leader["Arm102 主臂"] -->|限速跟随| Control
+    Control --> Motors["控制 SDK · SocketCAN<br/>RobStride 电机"]
+    Sim -->|位姿或轨迹| Task["仿真任务服务器<br/>TCP 逆解 · Hermite 60 Hz"]
+    Sim -->|关节命令| Fake["Fake Driver · 100 Hz"]
+    Task --> Fake
+    Fake --> Physics["MuJoCo · 250 Hz 同步"]
+    Motors -.->|电机反馈| Feedback["ROS 2 状态话题"]
+    Physics -.->|仿真状态| Feedback
+    Feedback -.->|更新画面| Web
+    Physics --> Objects["物体状态与颜色检测"]
+    Objects --> Agent["MCP 抓取工具"]
+    Agent -->|任务请求| Sim
+```
+
+| 责任 | 入口 |
+| --- | --- |
+| 统一启动、环境检查、进程管理 | [rebotarm](rebotarm) · [setup.sh](setup.sh) · [启动脚本](scripts/) |
+| 提供网页、URDF 和网格资源 | [server.js](reBotArm_simulator-RS/server.js) · [mesh-bundle.js](reBotArm_simulator-RS/mesh-bundle.js) |
+| 末端正逆运动学、工作空间采样、拖拽与示教 | [tcp-kinematics.js](reBotArm_simulator-RS/public/js/tcp-kinematics.js) · [rebot-sim.js](reBotArm_simulator-RS/public/js/rebot-sim.js) |
+| ROS 消息收发、目标选择、命令节流和反馈显示 | [rebot-ros-client.js](reBotArm_simulator-RS/public/js/ros/rebot-ros-client.js) · [rebot-ros-ui.js](reBotArm_simulator-RS/public/js/ros/rebot-ros-ui.js) |
+| ROS 消息、服务和动作定义 | [rebotarm_msgs](rebotarm_ros2_RS/src/rebotarm_msgs/) |
+| 真机状态机、命令仲裁、MIT 发送和重力补偿 | [hardware_manager.py](rebotarm_ros2_RS/src/rebotarmcontroller/rebotarmcontroller/hardware_manager.py) · [motor_passthrough.py](rebotarm_ros2_RS/src/rebotarmcontroller/rebotarmcontroller/motor_passthrough.py) |
+| 连续目标平滑、轨迹校时及动作执行 | [motion_profiles.py](rebotarm_ros2_RS/src/rebotarmcontroller/rebotarmcontroller/motion_profiles.py) · [trajectory_profiles.py](rebotarm_ros2_RS/src/rebotarmcontroller/rebotarmcontroller/trajectory_profiles.py) · [ros_actions.py](rebotarm_ros2_RS/src/rebotarmcontroller/rebotarmcontroller/ros_actions.py) |
+| 仿真位姿求解、动作执行与录制 | [kinematics.py](rebotarm_ros2_RS/src/rebotarm_mujoco_rs/rebotarm_mujoco_rs/kinematics.py) · [task_server.py](rebotarm_ros2_RS/src/rebotarm_mujoco_rs/rebotarm_mujoco_rs/task_server.py) |
+| 仿真关节驱动与动力学同步 | [fake_rs_driver.py](rebotarm_ros2_RS/src/rebotarmcontroller/rebotarmcontroller/fake_rs_driver.py) · [mujoco_sync.py](rebotarm_ros2_RS/src/rebotarm_mujoco_rs/rebotarm_mujoco_rs/mujoco_sync.py) |
+| 仿真相机、物体状态转检测结果、USB 预览 | [scene_camera.py](rebotarm_ros2_RS/src/rebotarm_mujoco_rs/rebotarm_mujoco_rs/scene_camera.py) · [scene_detector.py](rebotarm_ros2_RS/src/rebotarm_mujoco_rs/rebotarm_mujoco_rs/scene_detector.py) · [usb_camera.py](rebotarm_ros2_RS/src/rebotarmcontroller/rebotarmcontroller/usb_camera.py) |
+| 主臂采样和遥操作 | [leader_worker.py](rebotarm_ros2_RS/src/rebotarmcontroller/rebotarmcontroller/leader_worker.py) · [leader_teleop.py](rebotarm_ros2_RS/src/rebotarmcontroller/rebotarmcontroller/leader_teleop.py) · [联调手册](LEADER_TELEOP_TEST_ZH.md) |
+| 抓取工具和自然语言任务 | [MCP 服务](rebotarm_ros2_RS/src/rebotarm_agent/rebotarm_agent/rebotarm_mcp_server.py) · [文本助手](rebotarm_ros2_RS/src/rebotarm_agent/rebotarm_agent/rebotarm_text_agent.py) |
+| 模型、控制参数和 MoveIt | [RS URDF](rebotarm_ros2_RS/src/rebotarm_bringup/description/urdf/ReBot_Arm_RS.urdf) · [硬件配置](rebotarm_ros2_RS/src/rebotarm_bringup/config/rebotarm_hardware.yaml) · [MoveIt 配置](rebotarm_ros2_RS/src/rebotarm_moveit_config/) |
+
+</details>
+
+<details>
+<summary><strong>拖拽、仿真逆解、回放和遥操作怎样计算</strong></summary>
+
+| 输入 | 计算过程 | 如何验证 |
+| --- | --- | --- |
+| TCP 拖拽 | 从 URDF 提取固定变换，用关节轴与末端力臂的叉积构造位置雅可比。自适应阻尼最小二乘法（DLS）在接近奇异位形时增大阻尼。 | 拖动绿色圆点，检查误差和关节方向。每次更新只提交最后一个子步的六轴结果，夹爪独立控制。 |
+| 网页连续目标 | 关节滑块使用 30 ms 阻尼，最高 60 Hz 发布。真机以 125 Hz 生成参考，默认加速度上限 4 rad/s²，加加速度上限 30 rad/s³。 | 依次对比 `control_target`、`control_reference` 和 `joint_states`。 |
+| MuJoCo 位姿目标 | 以夹爪实际抓取点为 TCP，通过 `mj_jac` 计算解析雅可比。给出姿态时同时求解旋转误差。 | [运动学测试](rebotarm_ros2_RS/src/rebotarm_mujoco_rs/test/test_kinematics.py) 对比正解与完整仿真计算，并用有限差分检查雅可比。 |
+| 真机完整示教 | 网页按约 30 Hz 等间隔重采样，保留首尾点。控制器批量计算各轴的单调三次 Hermite 曲线，比较端点与段内速度极值，只延长超速区段。 | 完整路径回放按 1.20 rad/s 校时，普通轨迹和仅终点回放按 0.60 rad/s。换向处该轴速度归零，录制停顿保留。 |
+| Arm102 遥操作 | 主臂目标采样 60 Hz，MIT 循环按最新目标限速跟随。跟随时六轴 `v_des=0`，保留重力前馈。 | 比较主臂采样、参考位置与从臂反馈。主臂运动快于设定速度时，从臂会落后。 |
+
+**回放时间怎么算？** 真机和仿真共用同一套轨迹校时和采样代码。以 [1 秒轨迹测试](rebotarm_ros2_RS/src/rebotarm_mujoco_rs/test/test_task_trajectory.py) 为例，J1 从当前位置开始，每隔 1/30 秒增加 0.01 rad。31 个路点对应 30 段，仿真按 60 Hz 发出含首尾的 61 个参考点。回调晚到时跳过过期参考，保留终点。
+
+**夹爪什么时候动？** 网页按[控制器反馈的轨迹进度](rebotarm_ros2_RS/src/rebotarmcontroller/rebotarmcontroller/trajectory_feedback.py)触发夹爪动作。某一段从 0.5 秒延长至 1.5 秒，原定在这段末尾闭合的夹爪也会等到 1.5 秒再闭合。
+
+**怎样确认完成？** 真机按 100 Hz 更新轨迹参考，由 125 Hz 的 MIT 循环发送电机指令。轨迹结束后若 2 秒内位置或速度仍未达标，动作返回失败。仿真动作返回成功表示参考点已发完，实际姿态看仿真关节反馈。网页「停止」可请求取消本页发出的关节轨迹。详见[数据流与反馈](DATA_FLOW_RS_ZH.md)。
+
+</details>
+
+<details>
+<summary><strong>开发验证与测试命令</strong></summary>
+
+网页测试只依赖 Node.js。轨迹算法测试需要 Python、NumPy 和 pytest，可独立于 ROS 运行。
+
+```bash
+node --test reBotArm_simulator-RS/scripts/*.test.js
+(cd rebotarm_ros2_RS/src/rebotarmcontroller && python3 -m pytest -q test/test_trajectory_profiles.py)
+```
+
+安装 MuJoCo、SciPy 和 pytest 后，可以脱离 ROS 单独验证仿真逆解。
+
+```bash
+(cd rebotarm_ros2_RS/src/rebotarm_mujoco_rs && python3 -m pytest -q test/test_kinematics.py)
+```
+
+在已构建的 ROS 2 工作区执行控制器和仿真测试。
+
+```bash
+source scripts/rs_env.sh
+python3 -m pytest -q rebotarm_ros2_RS/src/rebotarmcontroller/test
+cd rebotarm_ros2_RS
+colcon build --symlink-install
+colcon test --packages-select rebotarmcontroller rebotarm_mujoco_rs
+colcon test-result --verbose
+```
+
+测试入口包括 [TCP 求解与拖拽](reBotArm_simulator-RS/scripts/tcp-kinematics.test.js)、[轨迹插值与速度峰值](rebotarm_ros2_RS/src/rebotarmcontroller/test/test_trajectory_profiles.py) 和 [MuJoCo 模型一致性](rebotarm_ros2_RS/src/rebotarm_mujoco_rs/test/test_model_consistency.py)。
+
+</details>
+
+## 连接真机
+
+确认机械臂已固定、工作区清空、急停可用，检查机械零位和负载。下面的启动命令会连接实体设备。首次测试建议设置 0.2–0.4 rad/s，小幅移动单个关节，核对方向和反馈。
+
+```bash
+# 终端 1，配置 1 Mbps 的 SocketCAN 并启动控制器
 sudo ip link set can0 down 2>/dev/null || true
 sudo ip link set can0 type can bitrate 1000000
 sudo ip link set can0 up
 ip -details link show can0
-```
 
-确认工作区无人、急停可用后启动：
-
-```bash
-REBOTARM_RS_HARDWARE_CONFIRM=I_UNDERSTAND_RS_WILL_MOVE \
-  ./rebotarm start rs
-```
-
-另开终端执行 `./rebotarm start web`，打开网页并选择 `/rebot_arm_rs`。首次测试建议把关节速度
-降到 0.2–0.4 rad/s，一次只动一个关节。
-
-ROS 真机面板的「安全回零前先闭合夹爪」默认关闭，此时 J1–J6 回零期间保持夹爪开口。
-勾选后，J7 先以 `3 rad/s` 为速度上限闭合，确认到位后六轴再回零。若 3 秒内未确认
-J7 到位，网页会停止本次回零流程。「断开时自动安全回零并失能」由旁边的独立勾选项控制。
-
-真机驱动使用 `Ctrl+C` 停止，不要用 `Ctrl+Z`。如果上次控制器被暂停或异常残留，再次
-运行启动命令会先请求旧控制器安全退出，再清理僵尸 Fast DDS 资源并启动新实例。
-
-### 真机摄像头预览
-
-将 USB 摄像头插在运行 ROS 的 Ubuntu 主机上。`./rebotarm start rs` 会一并启动相机节点。
-网页选择「RS 真机」并连接 ROS，滚动到「真机摄像头」即可查看画面。只看画面时可以
-分别运行 `./rebotarm start camera` 和 `./rebotarm start web`，无需连接 CAN 或使能机械臂。
-点击「放大预览」，在两幅画面下方的「来源」里按设备名称选择摄像头。设备列表会随插拔更新。
-默认使用最多两台外接彩色相机，内置摄像头需手动选择或显式配置。
-同一局域网的 Mac 打开 `http://<Ubuntu-IP>:3002/?view=cameras` 即可自动连接同一主机的
-rosbridge（端口 9090），显示两路相机。其他客户端可直接订阅 ROS 2 原始图或 JPEG 话题。
-双摄像头配置、关闭相机和跨电脑访问见[用户手册](USER_MANUAL_ZH.md#真机摄像头预览)。
-
-## 三层频率
-
-| 层 | 默认频率 | 职责 |
-|---|---:|---|
-| 网页目标 | 最高 60 Hz | 关节滑块和 TCP IK 连续更新目标 |
-| Leader 臂 UART 采样 | 目标 60 Hz | 同步读取 7 个舵机，每个新样本立即更新跟随目标；实际频率取决于串口读取耗时 |
-| 真机同步反馈查询 | 20 Hz | 刷新电机测量缓存，不阻塞实时发送环 |
-| ROS 真机状态 | 60 Hz | 从缓存发布反馈、控制目标和参考 |
-| RS 电机 MIT 控制 | 125 Hz | 网页流生成限 jerk 参考，Leader 按最新目标限速；用缓存计算重力前馈并发送到电机 |
-
-Leader 遥操作在 MIT 发送环按最新采样目标限速跟随，不叠加网页目标的二阶平滑，避免主臂
-停下后参考仍缓慢收敛。关节参考仍受页面设置的速度上限约束，但不经过网页流的加速度和
-jerk 滤波；主臂动作超过速度上限时，从臂仍会落后。关节限位、反馈超时和会话看门狗继续生效。
-Leader 的六关节 MIT 发送采用官方 RS follower 的 `v_des=0`，避免把 60 Hz 采样的阶梯
-位置差分成 125 Hz 速度脉冲。重力前馈仍从缓存计算；跟随期间采用官方开启重力前馈时的
-增益：Kp `[50, 50, 50, 30, 50, 50]`，Kd `[3, 5, 5, 3, 4, 4]`，由配置中的
-`control.leader_mit_kp` / `control.leader_mit_kd` 管理。暂停或停止后恢复普通保持增益。
-
-RS Leader 夹爪参考速度为 `min(6 × 页面速度, control.leader_gripper_velocity_limit)`，
-当前配置上限为 3 rad/s，减少快速开合时的限速追赶；适配器仍硬限制在普通夹爪最大值
-5 rad/s 内。旧配置未指定该项时保留 1.5 rad/s。普通夹爪控制及其增益不受此项影响。
-
-网页显示通常按屏幕 60 Hz 绘制，但真机状态经 rosbridge 默认最多 12.5 Hz 到达，浏览器在
-测量值间插值。画面刷新率不是控制器频率。
-
-## 关键默认值
-
-```text
-真机网页 vlim         1.2 rad/s（范围 0.05–1.5）
-普通真机轨迹速度保护  0.60 rad/s（仅局部超速段延时）
-TCP 示教回放保护      1.20 rad/s（匹配实时拖拽）
-在线加速度限制        4 rad/s²
-在线 jerk 限制        30 rad/s³
-J1–J6 滑块阻尼        30 ms
-J7 夹爪拖动           独立宽度通道，每绘制帧只发送最新目标
-MuJoCo 同步           250 Hz
-Fake Driver 状态      100 Hz
-```
-
-项目启动脚本默认把 ROS 2 发现范围设为 `LOCALHOST`，避免 Wi-Fi 漫游或 IP 地址变化后，
-先后启动的 rosbridge 与控制器落入不同 DDS 网络。网页端口仍监听局域网地址，不影响其他
-设备打开网页。只有确实需要另一台计算机直接加入 ROS 图时，才在两个终端都设置
-`REBOTARM_ROS_DISCOVERY_RANGE=SUBNET` 后启动。
-
-完整状态表和算法说明见 [DM_RS_COMPARISON_ZH.md](DM_RS_COMPARISON_ZH.md)。
-
-## 抓取 Agent
-
-仿真中默认有红色方块、蓝色长方块和黄色圆柱。`pick_color` 执行俯视抓取，并在物体实际
-升高后才报告成功。不配置大模型时，MCP 工具仍可直接使用。
-
-启用自然语言 Agent：
-
-```bash
-export DEEPSEEK_API_KEY='你的 Key'
-./scripts/start_rs_text_agent.sh
-```
-
-Dashboard 默认地址为 `http://localhost:8082`。
-
-## 常用命令
-
-```bash
-./rebotarm doctor
-./rebotarm start rs_sim [--force]
-./rebotarm start web
 REBOTARM_RS_HARDWARE_CONFIRM=I_UNDERSTAND_RS_WILL_MOVE ./rebotarm start rs
-./rebotarm status
-./rebotarm stop
 ```
 
-日常使用统一通过 `rebotarm` 入口。`scripts/setup_rs_workspace.sh` 是一键安装脚本内部使用的
-ROS 工作区构建器；`scripts/start_rs_dual.sh` 仅用于同时启动真机 `/rebot_arm_rs` 和 Fake Driver
-`/rebot_arm_rs_sim` 做接口对照，不包含完整 MuJoCo 场景。
+在另一个终端运行 `./rebotarm start web`。网页选择 **RS 真机**，核对 `/rebot_arm_rs` 和关节反馈后，再允许网页控制并使能。实线机械臂表示反馈，半透明影子表示目标。
 
-## 开发验证
+- **回零**默认保持夹爪开口。勾选「安全回零前先闭合夹爪」后，系统先确认 J7 闭合，再执行六轴回零。断开时是否回零并失能由独立选项决定。
+- **同步显示**可另开终端运行 `./scripts/start_rs_mujoco_follow.sh`，让 MuJoCo 按真机反馈更新姿态。
+- **停止**在控制器所在终端按 `Ctrl+C`。避免用 `Ctrl+Z` 挂起占用 CAN 的进程。`./rebotarm stop` 只处理启动器托管的网页和 rosbridge 进程。
 
-```bash
-source scripts/rs_env.sh
-python3 -m pytest rebotarm_ros2_RS/src/rebotarmcontroller/test -q
+<details>
+<summary><strong>双路 USB 预览与局域网访问</strong></summary>
 
-cd rebotarm_ros2_RS
-colcon build --symlink-install
-colcon test --packages-select rebotarmcontroller
-colcon test-result --verbose
-```
+真机启动时会一起启动相机节点。只看画面时，在两个终端分别运行 `./rebotarm start camera` 和 `./rebotarm start web`，无需使能机械臂。
 
-Shell 与网页语法检查：
+打开 [双路预览](http://localhost:3002/?view=cameras)，在每幅画面下方选择来源。其他设备访问时把 `localhost` 换成 Ubuntu 主机的 IP。网页端口为 `3002`，rosbridge 端口为 `9090`。参见[真机摄像头预览](USER_MANUAL_ZH.md#真机摄像头预览)。
 
-```bash
-bash -n setup.sh rebotarm scripts/*.sh
-node --check reBotArm_simulator-RS/server.js
-node --check reBotArm_simulator-RS/public/js/ros/rebot-ros-ui.js
-node --check reBotArm_simulator-RS/public/js/rebot-sim.js
-node reBotArm_simulator-RS/scripts/ros-namespaces.test.js
-```
+ROS 2 节点发现范围默认是 `LOCALHOST`。只有其他电脑上的 ROS 节点也需要直接加入 ROS 图时，才需在相关终端设置 `REBOTARM_ROS_DISCOVERY_RANGE=SUBNET`。
 
-## 本地源码维护
+</details>
 
-`rebotarm_ros2_RS/third_party/` 中的 SDK 和 MuJoCo 源码由本仓库直接跟踪。不要在其中运行
-`git init`，也不要再 clone 形成嵌套仓库。更新上游时直接审查普通文件差异并提交到本
-仓库，确保其他用户只需 clone 一次即可得到完整工程。来源基线见
-[`rebotarm_ros2_RS/third_party/README.md`](rebotarm_ros2_RS/third_party/README.md)。
+<details>
+<summary><strong>重力补偿与当前 RS 模型</strong></summary>
 
-## 安全与提交约定
+网页请求 `/rebot_arm_rs/gravity_compensation/start` 后，`HardwareManager` 从测量缓存读取关节角，调用 SDK 的 `compute_generalized_gravity()`，再经 MotorBridge 和 SocketCAN 发送力矩。沿用 ROS 控制器已有的连接，避免重复开启 SDK 控制循环。
 
-- 不提交 `.env`、密钥、ROS bag、`build/`、`install/`、`log/`；
-- 真机参数更改必须先仿真、再低速单关节、最后完整回归；
-- 普通问题优先查 [数据流文档](DATA_FLOW_RS_ZH.md)
+真机默认以 20 Hz 刷新测量缓存、60 Hz 发布 ROS 状态、125 Hz 发送 MIT 命令。进入重力补偿时增益平滑过渡，J7 默认低阻随动，退出后保持位置。配置和默认增益见 [rebotarm_hardware.yaml](rebotarm_ros2_RS/src/rebotarm_bringup/config/rebotarm_hardware.yaml)。
 
-## RS 重力补偿模型
+当前使用 [B601-RS 实测 URDF](https://github.com/Yang-Ci/Rebot_Arm_description/blob/f0243460beaf7a76298ef412d61f00a3df15d520/RS/urdf/ReBot_Arm_RS.urdf)，总质量 **6.5503 kg**，每侧手指 **55.9 g**，单指行程 **0–50 mm**。
 
-网页启动重力补偿时的实际链路为：
+MuJoCo 和关节滑块的 J2、J3 范围与 [RS URDF](rebotarm_ros2_RS/src/rebotarm_bringup/description/urdf/ReBot_Arm_RS.urdf) 一致，均为 0–3.14 rad。
 
-`/gravity_compensation/start` → ROS `HardwareManager` → SDK `RebotArm` →
-`compute_generalized_gravity()` → RS URDF → `motorbridge` → `can0`
+J7 当前按 **0–100 mm 总开口对应 0–5 rad 电机角度** 换算。实际净开口待量产机复核，详见[夹爪开口与电机角度核对单](docs/RS_GRIPPER_MAPPING_ZH.md)。
 
-ROS 不直接调用 SDK 的
-[`GravityCompensation.start()`](rebotarm_ros2_RS/third_party/reBotArm_control_py/reBotArm_control_py/controllers/gravity_compensation.py)，
-因为该控制器会自行管理连接、使能状态，并在 125 Hz 循环中主动请求 CAN 反馈，可能与
-ROS 已建立的连接和异步反馈循环冲突。ROS 适配层还提供：
+</details>
 
-- 启动增益平滑过渡；
-- 20 Hz 异步硬件反馈缓存；
-- `tau_scale` 和关节方向配置；
-- 可选逐关节力矩限幅和控制循环异常后的自动保持恢复；
-- J7 夹爪默认低阻随动助力及退出时自动保持；
-- 状态机、重复启动保护；
-- 停止后位置保持。
+## 常见问题
 
-当前 SDK URDF 使用实测质量和质心。ROS 描述、网页后备 URDF 与 MuJoCo 模型同步了动力学参数。
-下表比较本次更新前后各连杆的质量，两个夹爪手指各 `55.9 g`，包含 `43.9 g` 金属件和 `12.0 g` 的 3D 打印件。
+| 现象 | 先检查什么 |
+| --- | --- |
+| 模型已加载，ROS 仍显示离线 | 运行 `./rebotarm status` 查看端口。确认 WebSocket 指向运行 rosbridge 的主机，如 `ws://localhost:9090`。 |
+| 网页目标在动，机械臂没跟上 | 确认目标命名空间。仿真看 `/rebot_arm_rs_sim/mujoco/joint_states`，真机看 `/rebot_arm_rs/joint_states`。 |
+| 能看到桌面，抓取没有反馈 | 确认已启动 `rs_sim` 的 `physics` 模式。依次检查仿真下的 `mujoco/object_states` 和 `vision/color_blocks/detections`。 |
+| 升级后旧脚本收不到消息 | 真机前缀从 `/rebotarm` 改为 `/rebot_arm_rs`，仿真从 `/rebotarm_rs` 改为 `/rebot_arm_rs_sim`。同步修改订阅和录包配置，重新构建后重启服务。 |
 
-| 连杆 | 更新前（kg） | 当前（kg） |
-|---|---:|---:|
-| `base_link` | 1.1774 | 1.2013 |
-| `link1` | 0.4655 | 0.4658 |
-| `link2` | 1.5520 | 1.9641 |
-| `link3` | 1.2520 | 1.0273 |
-| `link4` | 0.4600 | 0.6781 |
-| `link5` | 0.2012 | 0.5341 |
-| `link6` | 0.1000 | 0.1000 |
-| `gripper_end` | 0.6500 | 0.4678 |
-| `gripper_left` | 0.0752 | 0.0559 |
-| `gripper_right` | 0.0752 | 0.0559 |
-| **URDF 总质量** | **6.0085** | **6.5503** |
-
-ROS 真机配置的六轴 `tau_scale` 均为 `1.0`。Pinocchio 模型包含六个旋转关节和两个夹爪滑动关节，
-`nq = nv = 8`。两指行程均为 `0–50 mm`。下表是机械臂和两指都在零位时，Pinocchio 计算的重力补偿力矩。
-
-| 关节 | 更新前（N·m） | 当前（N·m） |
-|---|---:|---:|
-| J2 | +1.545 | +1.023 |
-| J3 | +6.764 | +6.981 |
-| J4 | +2.001 | +1.877 |
+更多资料见[使用手册](USER_MANUAL_ZH.md)、[开发者手册](DEVELOPER_GUIDE_ZH.md)、[控制与反馈数据流](DATA_FLOW_RS_ZH.md)、[DM 与 RS 对比](DM_RS_COMPARISON_ZH.md)和[网页控制台说明](reBotArm_simulator-RS/README.md)。

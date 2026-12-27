@@ -8,9 +8,10 @@ from rclpy.action import ActionServer, CancelResponse, GoalResponse
 from rebotarm_msgs.action import MoveToPose
 
 from .conversions import pose_to_xyz_rpy
+from .trajectory_feedback import trajectory_feedback
 from .trajectory_profiles import (
     retime_cubic_hermite,
-    sample_cubic_hermite,
+    timed_references,
 )
 
 _MAX_ACTION_JOINT_SPEED_RAD_S = 0.60
@@ -158,6 +159,20 @@ class ArmActions:
         goal_handle.succeed()
         return result
 
+    def _trajectory_interrupted(self, goal_handle, result):
+        if self._hardware.state_machine == "SAFE_HOMING":
+            goal_handle.abort()
+            result.error_code = FollowJointTrajectory.Result.PATH_TOLERANCE_VIOLATED
+            result.error_string = "follow_joint_trajectory preempted by safe_home"
+            return True
+        if goal_handle.is_cancel_requested:
+            self._hardware.hold_current_position()
+            goal_handle.canceled()
+            result.error_code = FollowJointTrajectory.Result.SUCCESSFUL
+            result.error_string = "follow_joint_trajectory canceled"
+            return True
+        return False
+
     def execute_follow_joint_trajectory(self, goal_handle):
         goal = goal_handle.request
         result = FollowJointTrajectory.Result()
@@ -185,18 +200,27 @@ class ArmActions:
             result.error_string = "point positions length must match joint_names"
             return result
 
+        # A competing goal can acquire the stream after the goal callback.
+        # Never release or hold a stream this action failed to acquire.
         try:
             self._hardware.begin_trajectory_stream()
+        except Exception as exc:
+            goal_handle.abort()
+            result.error_code = FollowJointTrajectory.Result.PATH_TOLERANCE_VIOLATED
+            result.error_string = f"could not start trajectory: {exc}"
+            return result
+
+        try:
             self._node.publish_arm_status()
-            point_times = [
+            requested_times = [
                 float(point.time_from_start.sec)
                 + float(point.time_from_start.nanosec) * 1e-9
                 for point in trajectory.points
             ]
             current = self._hardware.get_joint_positions().copy()
-            if point_times[0] > 0.0 or np.max(np.abs(targets[0] - current)) > 1e-6:
+            if requested_times[0] > 0.0 or np.max(np.abs(targets[0] - current)) > 1e-6:
                 targets.insert(0, current)
-                point_times.insert(0, 0.0)
+                requested_times.insert(0, 0.0)
             velocity_limit = (
                 _MAX_TEACH_REPLAY_JOINT_SPEED_RAD_S
                 if trajectory.header.frame_id == _TEACH_REPLAY_FRAME_ID
@@ -205,7 +229,7 @@ class ArmActions:
             prepare_started_at = time.monotonic()
             point_times, waypoint_velocities = retime_cubic_hermite(
                 targets,
-                point_times,
+                requested_times,
                 velocity_limit=velocity_limit,
             )
             prepare_elapsed = time.monotonic() - prepare_started_at
@@ -215,85 +239,25 @@ class ArmActions:
                     f"points={len(targets)}, preparation={prepare_elapsed:.3f}s, "
                     f"duration={point_times[-1]:.3f}s"
                 )
-            # Retiming a full teaching recording may process up to 1500
-            # waypoints.  Start the playback clock only after that work is
-            # complete; otherwise the first samples are already overdue and
-            # are emitted back-to-back as the loop tries to catch up.
-            start = time.monotonic()
-
-            for index in range(1, len(targets)):
-                q0 = targets[index - 1]
-                q1 = targets[index]
-                v0 = waypoint_velocities[index - 1]
-                v1 = waypoint_velocities[index]
-                t0 = point_times[index - 1]
-                t1 = max(point_times[index], t0)
-
-                while True:
-                    if self._hardware.state_machine == "SAFE_HOMING":
-                        goal_handle.abort()
-                        result.error_code = (
-                            FollowJointTrajectory.Result.PATH_TOLERANCE_VIOLATED
-                        )
-                        result.error_string = (
-                            "follow_joint_trajectory preempted by safe_home"
-                        )
-                        return result
-                    now = time.monotonic() - start
-                    ratio = 1.0 if t1 <= t0 else max(0.0, min(1.0, (now - t0) / (t1 - t0)))
-                    target, desired_velocities = sample_cubic_hermite(
-                        q0, q1, v0, v1, t1 - t0, ratio
-                    )
-                    self._hardware.update_trajectory_reference(
-                        target, desired_velocities
-                    )
-
-                    positions = self._hardware.get_joint_positions()
-                    velocities = self._hardware.get_joint_velocities()
-                    feedback = FollowJointTrajectory.Feedback()
-                    feedback.header.stamp = self._node.get_clock().now().to_msg()
-                    feedback.joint_names = self._hardware.joint_names
-                    feedback.desired.positions = [float(v) for v in target]
-                    feedback.desired.velocities = [float(v) for v in desired_velocities]
-                    feedback.actual.positions = [float(v) for v in positions]
-                    feedback.actual.velocities = [float(v) for v in velocities]
-                    feedback.error.positions = [float(v) for v in target - positions]
-                    feedback.error.velocities = [
-                        float(v) for v in desired_velocities - velocities
-                    ]
-                    goal_handle.publish_feedback(feedback)
-
-                    if goal_handle.is_cancel_requested:
-                        self._hardware.hold_current_position()
-                        goal_handle.canceled()
-                        result.error_code = FollowJointTrajectory.Result.SUCCESSFUL
-                        result.error_string = "follow_joint_trajectory canceled"
-                        return result
-
-                    if now >= t1:
-                        break
-                    time.sleep(0.01)
-
             final_target = targets[-1]
-            self._hardware.update_trajectory_reference(
-                final_target, np.zeros_like(final_target)
-            )
+            for elapsed, target, desired_velocities in timed_references(
+                targets, point_times, waypoint_velocities, period=0.01
+            ):
+                if self._trajectory_interrupted(goal_handle, result):
+                    return result
+                self._hardware.update_trajectory_reference(target, desired_velocities)
+                positions = self._hardware.get_joint_positions()
+                velocities = self._hardware.get_joint_velocities()
+                feedback = trajectory_feedback(
+                    self._node.get_clock().now().to_msg(), joint_names,
+                    elapsed, point_times, requested_times,
+                    target, desired_velocities, positions, velocities,
+                )
+                goal_handle.publish_feedback(feedback)
+
             settle_deadline = time.monotonic() + 2.0
             while time.monotonic() < settle_deadline:
-                if self._hardware.state_machine == "SAFE_HOMING":
-                    goal_handle.abort()
-                    result.error_code = (
-                        FollowJointTrajectory.Result.PATH_TOLERANCE_VIOLATED
-                    )
-                    result.error_string = (
-                        "follow_joint_trajectory preempted by safe_home"
-                    )
-                    return result
-                if goal_handle.is_cancel_requested:
-                    self._hardware.hold_current_position()
-                    goal_handle.canceled()
-                    result.error_code = FollowJointTrajectory.Result.SUCCESSFUL
-                    result.error_string = "follow_joint_trajectory canceled"
+                if self._trajectory_interrupted(goal_handle, result):
                     return result
                 positions = self._hardware.get_joint_positions()
                 velocities = self._hardware.get_joint_velocities()
@@ -303,6 +267,14 @@ class ArmActions:
                 ):
                     break
                 time.sleep(0.02)
+            else:
+                if self._trajectory_interrupted(goal_handle, result):
+                    return result
+                self._hold_after_failure()
+                goal_handle.abort()
+                result.error_code = FollowJointTrajectory.Result.GOAL_TOLERANCE_VIOLATED
+                result.error_string = "final joint position or velocity did not settle within 2 s"
+                return result
 
         except Exception as exc:
             self._hold_after_failure()

@@ -64,19 +64,58 @@
     applyMode(mode);
   }
 
-  tabs.forEach((tab, index) => {
-    tab.addEventListener('click', () => setMode(tab.dataset.controlMode));
-    tab.addEventListener('keydown', (event) => {
-      let nextIndex = null;
-      if (event.key === 'ArrowRight') nextIndex = (index + 1) % tabs.length;
-      if (event.key === 'ArrowLeft') nextIndex = (index - 1 + tabs.length) % tabs.length;
-      if (event.key === 'Home') nextIndex = 0;
-      if (event.key === 'End') nextIndex = tabs.length - 1;
-      if (nextIndex === null) return;
-      event.preventDefault();
-      tabs[nextIndex].focus();
-      setMode(tabs[nextIndex].dataset.controlMode);
+  function bindTabs(group, select) {
+    group.forEach((tab, index) => {
+      tab.addEventListener('click', () => select(tab));
+      tab.addEventListener('keydown', (event) => {
+        let nextIndex = null;
+        if (event.key === 'ArrowRight') nextIndex = (index + 1) % group.length;
+        if (event.key === 'ArrowLeft') nextIndex = (index - 1 + group.length) % group.length;
+        if (event.key === 'Home') nextIndex = 0;
+        if (event.key === 'End') nextIndex = group.length - 1;
+        if (nextIndex === null) return;
+        event.preventDefault();
+        group[nextIndex].focus();
+        select(group[nextIndex]);
+      });
     });
+  }
+
+  const sidebar = document.getElementById('control-panel');
+  const toggle = document.getElementById('sidebar-collapse');
+  function showPanel(visible) {
+    sidebar.hidden = !visible;
+    toggle.setAttribute('aria-expanded', String(visible));
+    toggle.dataset.i18nTitle = visible ? 'panel.collapse' : 'panel.expand';
+    toggle.title = window.rebotI18n.t(toggle.dataset.i18nTitle);
+  }
+  toggle.addEventListener('click', () => showPanel(sidebar.hidden));
+  bindTabs(tabs, tab => {
+    showPanel(true);
+    setMode(tab.dataset.controlMode);
+  });
+
+  const tools = sidebar.querySelectorAll('.panel-tabs [role="tab"]');
+  bindTabs(tools, selected => {
+    tools.forEach(tab => {
+      const active = tab === selected;
+      tab.setAttribute('aria-selected', String(active));
+      tab.tabIndex = active ? 0 : -1;
+      document.getElementById(tab.getAttribute('aria-controls')).hidden = !active;
+    });
+  });
+
+  const layers = document.getElementById('scene-layers');
+  document.addEventListener('pointerdown', event => {
+    if (!layers.contains(event.target)) layers.open = false;
+  });
+  layers.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || !layers.open) return;
+    layers.open = false;
+    layers.querySelector('summary').focus();
+  });
+  layers.addEventListener('focusout', event => {
+    if (event.relatedTarget && !layers.contains(event.relatedTarget)) layers.open = false;
   });
 
   window.reBotControlMode = {

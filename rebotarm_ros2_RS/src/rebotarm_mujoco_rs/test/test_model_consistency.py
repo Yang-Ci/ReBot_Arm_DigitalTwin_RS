@@ -28,6 +28,19 @@ class TestModelConsistency(unittest.TestCase):
                         xpath = f"./link[@name='{name}']/inertial/{part}"
                         self.assertEqual(reference.find(xpath).attrib, other.find(xpath).attrib)
 
+    def test_joint_axes_and_limits_match_urdf(self):
+        urdf = ET.parse(URDF)
+        model = ET.parse(MODELS / "rs_arm.xml")
+        for i in range(1, 7):
+            name = f"joint{i}"
+            with self.subTest(joint=name):
+                source = urdf.find(f"./joint[@name='{name}']")
+                joint = model.find(f".//joint[@name='{name}']")
+                limits = source.find("limit")
+                self.assertEqual(vector(joint.get("axis")), vector(source.find("axis").get("xyz")))
+                self.assertEqual(vector(joint.get("range")),
+                                 [float(limits.get(k)) for k in ("lower", "upper")])
+
     def test_inertials_and_gripper(self):
         urdf = ET.parse(URDF).getroot()
         models = ("rs_arm.xml",)

@@ -28,19 +28,17 @@ _VISUAL_OPEN_M = 0.05
 
 SLIDERS = [
     SliderSpec("joint1", "joint1 / base rotation", -2.8, 2.8, 0.0, 0.001, "rad"),
-    SliderSpec("joint2", "joint2 / shoulder pitch", -0.2, 3.14, 0.0, 0.001, "rad"),
-    SliderSpec("joint3", "joint3 / elbow pitch", -0.2, 3.14, 0.0, 0.001, "rad"),
+    SliderSpec("joint2", "joint2 / shoulder pitch", 0.0, 3.14, 0.0, 0.001, "rad"),
+    SliderSpec("joint3", "joint3 / elbow pitch", 0.0, 3.14, 0.0, 0.001, "rad"),
     SliderSpec("joint4", "joint4 / wrist roll", -1.57, 1.57, 0.0, 0.001, "rad"),
     SliderSpec("joint5", "joint5 / wrist pitch", -1.57, 1.57, 0.0, 0.001, "rad"),
     SliderSpec("joint6", "joint6 / wrist yaw", -3.14, 3.14, 0.0, 0.001, "rad"),
     SliderSpec("gripper_joint1", "gripper open/close", 0.0, _VISUAL_OPEN_M, 0.0, 0.0005, "m"),
 ]
 
-_ARM__VISUAL_OPEN_M = 0.05
-
-
-SLIDERS = [s for s in SLIDERS if s.name.startswith("joint")]
+_ARM_SLIDERS = SLIDERS[:-1]
 _GRIPPER_SLIDER = SLIDERS[-1]
+
 
 class JointSliderGui(Node):
     def __init__(self) -> None:
@@ -190,7 +188,7 @@ class JointSliderGui(Node):
         ttk.Button(controls, text="Grip Close", command=lambda: self.set_gripper(0.0)).grid(
             row=0, column=1, padx=8
         )
-        ttk.Button(controls, text="Grip Half", command=lambda: self.set_gripper(0.0225)).grid(
+        ttk.Button(controls, text="Grip Half", command=lambda: self.set_gripper(_VISUAL_OPEN_M / 2)).grid(
             row=0, column=2, padx=8
         )
         ttk.Button(controls, text="Grip Open", command=lambda: self.set_gripper(_VISUAL_OPEN_M)).grid(

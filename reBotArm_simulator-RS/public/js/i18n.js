@@ -15,9 +15,7 @@
     'wrist.loading': { zh: '正在加载 {model} 相机与支架…', en: 'Loading {model} camera and mount…' },
     'wrist.ready': { zh: '{model} 相机与支架已安装', en: '{model} camera and mount installed' },
     'wrist.failed': { zh: '{model} 加载失败，保留原装配，请重新选择重试。', en: '{model} failed to load. Previous assembly retained; select again to retry.' },
-    'app.eyebrow': { zh: '欢迎来到reBot Arm B601-RS的世界', en: 'Welcome to reBot Arm B601-RS' },
-    'app.title': { zh: 'ROS2 ReBot Arm B601-RS机械臂仿真器', en: 'ROS2 ReBot Arm B601-RS Arm Simulator' },
-    'app.ready': { zh: '已就绪', en: 'Ready' },
+    'app.ready': { zh: '模型就绪', en: 'Model ready' },
     'app.failed': { zh: '加载失败', en: 'Load failed' },
     'app.loading': { zh: '加载中', en: 'Loading' },
     'app.tcp': { zh: 'TCP', en: 'TCP' },
@@ -30,21 +28,36 @@
     'app.axisX': { zh: 'ROS +X 前方', en: 'ROS +X Forward' },
     'app.axisY': { zh: 'ROS +Y 左侧', en: 'ROS +Y Left' },
     'app.axisZ': { zh: 'ROS +Z 向上', en: 'ROS +Z Up' },
-    'panel.eyebrow': { zh: '控制台', en: 'Console' },
-    'panel.title': { zh: '仿真控制台', en: 'Sim Console' },
+    'panel.title': { zh: '控制台', en: 'Console' },
+    'panel.mode': { zh: '控制模式', en: 'Control mode' },
+    'panel.control': { zh: '控制', en: 'Control' },
+    'panel.teach': { zh: '示教', en: 'Teach' },
+    'panel.vision': { zh: '视觉', en: 'Vision' },
+    'panel.tools': { zh: '工具', en: 'Tools' },
+    'panel.arm': { zh: '机械臂控制', en: 'Arm control' },
     'panel.help': { zh: '功能帮助', en: 'Help' },
     'panel.collapse': { zh: '折叠侧边栏', en: 'Collapse sidebar' },
     'panel.reset': { zh: '重置视角', en: 'Reset view' },
     'panel.langTitle': { zh: '语言 / Language', en: '语言 / Language' },
     'ros.eyebrow': { zh: 'ROS2 桥接', en: 'ROS2 Bridge' },
-    'ros.title': { zh: 'RS 控制连接', en: 'RS Control Connection' },
+    'ros.title': { zh: '连接设置', en: 'Connection' },
+    'ros.hardwareTitle': { zh: '真机连接', en: 'Hardware connection' },
+    'ros.hardware': { zh: '真机', en: 'Arm' },
+    'ros.webLocked': { zh: '真机网页控制已锁定', en: 'Web control of the real arm is locked' },
+    'ros.webAllowed': { zh: '已允许网页控制真机', en: 'Web control of the real arm is allowed' },
+    'ros.simTitle': { zh: '仿真连接', en: 'Simulation connection' },
+    'ros.feedback': { zh: '重力补偿与反馈', en: 'Gravity & feedback' },
     'ros.ws': { zh: 'WebSocket', en: 'WebSocket' },
     'ros.connect': { zh: '连接 ROS', en: 'Connect ROS' },
     'ros.disconnect': { zh: '断开', en: 'Disconnect' },
     'ros.safeDisconnect': { zh: '断开时自动安全回零并失能', en: 'Auto safe-home & disable on disconnect' },
     'ros.safeHomeCloseFirst': { zh: '安全回零前先闭合夹爪', en: 'Close gripper before safe home' },
-    'ros.mirror': { zh: '镜像目标关节状态到网页', en: 'Mirror target joint state to web' },
-    'ros.controlEnable': { zh: '允许网页向真实机械臂发控制', en: 'Allow web to send commands to the arm' },
+    'ros.mirrorSim': { zh: '镜像 MuJoCo 仿真状态', en: 'Mirror MuJoCo state' },
+    'ros.mirrorHardware': { zh: '镜像真机关节状态', en: 'Mirror real joint states' },
+    'ros.controlEnable': { zh: '允许网页控制 RS 真机', en: 'Allow control of the real arm' },
+    'ros.waitDriver': { zh: '等待识别 RS 仿真驱动', en: 'Waiting for RS simulation driver' },
+    'ros.simAuto': { zh: '已自动允许网页控制仿真', en: 'Simulation control enabled automatically' },
+    'ros.mismatch': { zh: '驱动与目标不匹配，已禁止控制', en: 'Driver mismatch. Control blocked.' },
     'ros.enable': { zh: '使能', en: 'Enable' },
     'ros.disable': { zh: '失能', en: 'Disable' },
     'ros.safeHome': { zh: '安全回零', en: 'Safe Home' },
@@ -67,6 +80,8 @@
     'llm.eyebrow': { zh: 'AI 助手', en: 'AI Assistant' },
     'llm.title': { zh: 'LLM 文本控制', en: 'LLM Text Control' },
     'llm.notStarted': { zh: '未启动', en: 'Not started' },
+    'llm.configError': { zh: '加载配置失败', en: 'Could not load the configuration.' },
+    'llm.connected': { zh: 'text-agent 已连接，可以开始对话。', en: 'Connected to text-agent. You can start chatting.' },
     'llm.placeholder': { zh: '输入指令，如：打开夹爪、移动到...', en: 'Enter a command, e.g. open gripper, move to...' },
     'llm.send': { zh: '发送', en: 'Send' },
     'llm.start': { zh: '连接 AI 助手', en: 'Connect AI Assistant' },
@@ -92,6 +107,7 @@
     'camera.expand': { zh: '放大预览', en: 'Expand' },
     'camera.close': { zh: '返回控制台', en: 'Back to console' },
     'camera.showWindow': { zh: '显示相机窗口', en: 'Show camera window' },
+    'camera.hide': { zh: '隐藏相机窗口', en: 'Hide camera window' },
     'camera.preview': { zh: '相机预览', en: 'Camera preview' },
     'camera.refresh': { zh: '刷新话题', en: 'Refresh topics' },
     'camera.paused': { zh: '已暂停', en: 'Paused' },
@@ -148,7 +164,7 @@
     'help.s5.ik': { zh: '<b>IK 运动</b>：先解算逆运动学，再按照上面的时长执行平滑轨迹。需勾选控制锁 + 使能。预期：机械臂在指定时间内运动到目标位置，日志显示执行结果。', en: '<b>IK Move</b>: Solves inverse kinematics, then runs a smooth trajectory over the duration above. Requires control lock + enable. Expected: arm reaches the target in the set time, log shows the result.' },
     'help.s5.send': { zh: '<b>发送 Pose</b>：规划平滑轨迹（min-jerk）后运动到目标位姿，时长可控。需勾选控制锁 + 使能。预期：机械臂沿平滑轨迹运动到目标，3D 模型同步。', en: '<b>Send Pose</b>: Plans a smooth min-jerk trajectory to the target pose with controllable duration. Requires control lock + enable. Expected: arm follows the smooth trajectory to the target, 3D model stays in sync.' },
     'help.s6.title': { zh: '六、关节滑块', en: '6. Joint Sliders' },
-    'help.s6.body': { zh: '拖动 joint1~joint6 滑块控制单个关节角度（弧度）。勾选控制锁后控制真机，未勾选只动 3D 模型。滑块有节流（约 50ms），避免总线过载。建议从末端关节（joint5/joint6）开始小幅度测试。', en: 'Drag joint1–joint6 sliders to set a single joint angle (radians). With the control lock checked it controls the real arm; otherwise only the 3D model moves. Sliders are throttled (~50ms) to avoid bus overload. Start with small moves on the distal joints (joint5/joint6).' },
+    'help.s6.body': { zh: '悬停或点按视图两侧的关节，展开滑块并查看引导线。J1–J6 显示角度，J7 显示夹爪总开口。可用方向键微调，按 Esc 收起。连接真机并允许网页控制后，拖动滑块会向真机发送指令。', en: 'Hover over or tap a joint beside the model to see its slider and guide. J1–J6 use degrees. J7 shows total opening in mm. Use arrow keys to adjust or Esc to close. When connected and authorized, moving a slider sends commands to the real arm.' },
     'help.s7.title': { zh: '七、诊断与日志', en: '7. Diagnostics & Log' },
     'help.s7.diag': { zh: '<b>检测 ROS</b>：扫描当前 ROS 环境的 topic 和 service，检查关键接口是否可用。', en: '<b>Detect ROS</b>: Scans the current ROS topics and services and checks whether key interfaces are available.' },
     'help.s7.log': { zh: '<b>ROS 实时日志</b>：显示所有 ROS 操作的请求和响应，包括成功/失败/警告。排查问题时先看这里。', en: '<b>ROS Live Log</b>: Shows every ROS request and response — success / failure / warning. Look here first when troubleshooting.' },
@@ -161,16 +177,20 @@
     'help.warn.5': { zh: '5. 重力补偿启动后手臂会主动保持姿态，先测重补再测滑块更安全。', en: '5. With gravity comp. on the arm actively holds its pose; test comp. before sliders for safety.' },
     'help.close': { zh: '关闭', en: 'Close' },
     'preset.title': { zh: '姿态预设', en: 'Pose Presets' },
-    'joint.title': { zh: '关节角度', en: 'Joint Angles' },
-    'layer.title': { zh: '空间图层', en: 'Spatial Layers' },
-    'layer.envelope': { zh: '显示估算可达包络', en: 'Show estimated reach envelope' },
-    'layer.ghost': { zh: '显示目标残影', en: 'Show target ghost' },
-    'layer.mujocoScene': { zh: '显示 MuJoCo 抓取场景', en: 'Show MuJoCo grasp scene' },
+    'joint.title': { zh: '关节控制', en: 'Joint controls' },
+    'joint.target': { zh: '目标', en: 'Target' },
+    'joint.guides': { zh: '引导线', en: 'Guides' },
+    'joint.guidesHint': { zh: '显示或隐藏全部关节引导线', en: 'Show or hide all joint guides' },
+    'layer.title': { zh: '图层', en: 'Layers' },
+    'layer.envelope': { zh: '可达包络', en: 'Reach envelope' },
+    'layer.ghost': { zh: '目标残影', en: 'Target ghost' },
+    'layer.mujocoScene': { zh: 'MuJoCo 抓取场景', en: 'MuJoCo grasp scene' },
     'adv.title': { zh: '高级控制', en: 'Advanced' },
     'adv.play': { zh: '循环播放取放路径', en: 'Loop pick-place path' },
     'adv.plan': { zh: '从零点执行当前姿态', en: 'Execute current pose from zero' },
     'adv.drag': { zh: '启用 TCP 拖拽', en: 'Enable TCP drag' },
     'adv.stop': { zh: '停止播放/退出拖拽', en: 'Stop / exit drag' },
+    'adv.stopShort': { zh: '停止', en: 'Stop' },
     'teach.title': { zh: 'TCP 示教', en: 'TCP Teach' },
     'teach.record': { zh: '网页拖拽录制', en: 'Web drag record' },
     'teach.hardwareRecord': { zh: '推动真机示教', en: 'Push real arm' },
@@ -196,7 +216,9 @@
     'metrics.frame': { zh: '坐标', en: 'Frame' },
     'metrics.frameVal': { zh: 'X 前 / Y 左 / Z 上', en: 'X fwd / Y left / Z up' },
     'load.error': { zh: '模型加载失败，请检查网络后刷新。', en: 'Model failed to load. Check the connection and refresh.' },
-    'load.text': { zh: '正在加载 Rebot_ARM-B601-RS 机械臂模型...', en: 'Loading Rebot_ARM-B601-RS arm model...' },
+    'load.webgl': { zh: '无法启动 3D 视图。请启用浏览器硬件加速后刷新，或换用支持 WebGL 的浏览器。', en: 'The 3D view needs WebGL. Enable hardware acceleration and reload, or try a WebGL-compatible browser.' },
+    'load.text': { zh: '正在加载 B601-RS 模型…', en: 'Loading B601-RS model…' },
+    'load.progress': { zh: '正在加载模型 {percent}%', en: 'Loading model {percent}%' },
     'st.bridgeOnline': { zh: '桥接在线', en: 'Bridge online' },
     'st.online': { zh: '在线', en: 'Online' },
     'st.connecting': { zh: '连接中', en: 'Connecting' },
@@ -409,7 +431,7 @@
     'sim.unreachable': { zh: '目标不可达：{label}', en: 'Target unreachable: {label}' },
     'sim.clickPoint': { zh: '点击点', en: 'click point' },
     'sim.planTarget': { zh: '{label} -> TCP 上方 {mm}mm', en: '{label} -> above TCP {mm}mm' },
-    'sim.reachText': { zh: '平面 {planar} / 估算 {workspace} 毫米 · 3D {spatial} 毫米', en: 'Planar {planar} / Est. {workspace} mm · 3D {spatial} mm' },
+    'sim.reachText': { zh: '平面 {planar} / {workspace} mm · 空间 {spatial} mm', en: 'Planar {planar} / {workspace} mm · 3D {spatial} mm' },
     'sim.mmShort': { zh: '{val}毫米', en: '{val}mm' },
     'sim.redBlock': { zh: '红色方块', en: 'Red block' },
     'sim.blueBlock': { zh: '蓝色方块', en: 'Blue block' },
@@ -455,6 +477,7 @@
     'mb.gripperWidth': { zh: '开合宽度', en: 'Gap Width' },
     'mb.logTitle': { zh: 'MotorBridge 日志', en: 'MotorBridge Log' },
     'mb.modeDirect': { zh: 'MotorBridge 直连', en: 'MotorBridge Direct' },
+    'mb.notice': { zh: '直连 CAN 会绕过 ROS 安全层。请先验证 RS 参数和物理急停。', en: 'Direct CAN access bypasses ROS safeguards. Verify the RS parameters and physical emergency stop first.' },
     'pwa.detecting': { zh: '正在检测安装状态', en: 'Detecting install status' },
 
   };
@@ -495,6 +518,10 @@
       const val = lookup(el.getAttribute('data-i18n-title'));
       if (val != null) el.setAttribute('title', val);
     });
+    scope.querySelectorAll('[data-i18n-aria]').forEach((el) => {
+      const val = lookup(el.dataset.i18nAria);
+      if (val != null) el.setAttribute('aria-label', val);
+    });
     document.documentElement.lang = currentLang === 'en' ? 'en' : 'zh-CN';
   }
   function setLang(lang) {
@@ -516,6 +543,7 @@
       const lang = getLang();
       toggle.querySelectorAll('.lang-btn').forEach((btn) => {
         btn.classList.toggle('active', btn.dataset.lang === lang);
+        btn.setAttribute('aria-pressed', String(btn.dataset.lang === lang));
       });
     }
     toggle.addEventListener('click', (e) => {

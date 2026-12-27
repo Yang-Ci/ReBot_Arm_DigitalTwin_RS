@@ -10,3 +10,4 @@ rebotarm_ros2_RS/.venv/
 reBotArm_simulator-RS/.certs/
 reBotArm_simulator-RS/.env
 .vite/
+/calibration/rs_gripper/

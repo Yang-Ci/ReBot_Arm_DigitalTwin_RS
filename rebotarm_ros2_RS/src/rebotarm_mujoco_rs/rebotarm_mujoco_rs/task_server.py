@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
 from pathlib import Path
 import csv
 import math
@@ -20,28 +19,14 @@ from rclpy.qos import QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from rebotarm_msgs.action import MoveToPose
 from rebotarm_msgs.msg import JointPosVelCmd
 from rebotarm_msgs.srv import MoveToPoseIK
-from scipy.optimize import least_squares
-from scipy.spatial.transform import Rotation
+from rebotarmcontroller.trajectory_feedback import trajectory_feedback
+from rebotarmcontroller.trajectory_profiles import retime_cubic_hermite, timed_references
 from sensor_msgs.msg import JointState
 from std_srvs.srv import Trigger
 from trajectory_msgs.msg import JointTrajectoryPoint
 
+from .kinematics import ARM_JOINTS as _ARM_JOINTS, ArmKinematics
 from .mujoco_sync import find_default_model
-
-
-_ARM_JOINTS = tuple(f"joint{index}" for index in range(1, 7))
-
-
-@dataclass(frozen=True)
-class ArmJoint:
-    name: str
-    qpos_addr: int
-    dof_addr: int
-    lower: float
-    upper: float
-
-    def clamp(self, value: float) -> float:
-        return float(np.clip(value, self.lower, self.upper))
 
 
 class RsTaskServer(Node):
@@ -102,24 +87,15 @@ class RsTaskServer(Node):
             else find_default_model()
         )
         self.model = mujoco.MjModel.from_xml_path(str(self.model_path))
-        self.data = mujoco.MjData(self.model)
-        mujoco.mj_forward(self.model, self.data)
-        self.base_qpos = self.data.qpos.copy()
-        self.joints = self._build_joints()
-        self.lower = np.array([joint.lower for joint in self.joints], dtype=np.float64)
-        self.upper = np.array([joint.upper for joint in self.joints], dtype=np.float64)
-
-        tcp_body_name = str(self.get_parameter("tcp_body").value)
-        self.tcp_body_id = mujoco.mj_name2id(
-            self.model, mujoco.mjtObj.mjOBJ_BODY, tcp_body_name
+        self.kinematics = ArmKinematics(
+            self.model,
+            str(self.get_parameter("tcp_body").value),
+            self.get_parameter("tcp_offset").value,
+            tolerance=self.ik_tolerance,
+            orientation_tolerance=self.ik_orientation_tolerance,
+            orientation_weight=self.ik_orientation_weight,
+            max_nfev=self.ik_max_nfev,
         )
-        if self.tcp_body_id < 0:
-            raise RuntimeError(f"MuJoCo body {tcp_body_name!r} was not found")
-        self.tcp_offset = np.asarray(
-            self.get_parameter("tcp_offset").value, dtype=np.float64
-        )
-        if self.tcp_offset.shape != (3,):
-            raise ValueError("tcp_offset must contain three values")
 
         reliable = QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE)
         self.command_pubs = {
@@ -135,10 +111,9 @@ class RsTaskServer(Node):
         )
 
         self._state_lock = threading.RLock()
-        self._ik_lock = threading.Lock()
         self._current_q = np.zeros(6, dtype=np.float64)
         self._last_target = np.zeros(3, dtype=np.float64)
-        self._cancel = threading.Event()
+        self._record_cancel = threading.Event()
         self._recording = False
         self._record_started = 0.0
         self._record_samples: list[dict[str, float]] = []
@@ -207,25 +182,11 @@ class RsTaskServer(Node):
         self.get_logger().info(
             "RS task server ready: "
             f"namespace=/{self.namespace}, model={self.model_path}, "
-            f"tcp_offset={self.tcp_offset.tolist()}"
+            f"tcp_offset={self.kinematics.offset.tolist()}"
         )
 
-    def _build_joints(self) -> list[ArmJoint]:
-        result = []
-        for name in _ARM_JOINTS:
-            joint_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_JOINT, name)
-            if joint_id < 0:
-                raise RuntimeError(f"MuJoCo joint {name!r} was not found")
-            result.append(
-                ArmJoint(
-                    name=name,
-                    qpos_addr=int(self.model.jnt_qposadr[joint_id]),
-                    dof_addr=int(self.model.jnt_dofadr[joint_id]),
-                    lower=float(self.model.jnt_range[joint_id, 0]),
-                    upper=float(self.model.jnt_range[joint_id, 1]),
-                )
-            )
-        return result
+    def _clamp_joint(self, index, value):
+        return float(np.clip(value, self.kinematics.lower[index], self.kinematics.upper[index]))
 
     def _joint_state_callback(self, msg: JointState) -> None:
         values = dict(zip(msg.name, msg.position))
@@ -233,30 +194,24 @@ class RsTaskServer(Node):
             for index, name in enumerate(_ARM_JOINTS):
                 value = values.get(name)
                 if value is not None and math.isfinite(float(value)):
-                    self._current_q[index] = self.joints[index].clamp(float(value))
+                    self._current_q[index] = self._clamp_joint(index, float(value))
 
     @staticmethod
     def _accept_goal(_request):
         return GoalResponse.ACCEPT
 
-    def _accept_cancel(self, _goal_handle):
-        self._cancel.set()
+    @staticmethod
+    def _accept_cancel(_goal_handle):
         return CancelResponse.ACCEPT
 
     def _handle_ik(self, request, response):
         target = self._pose_xyz(request.target_pose)
         target_mat = self._pose_matrix(request.target_pose)
-        solution, pos_error, orientation_error = self._solve_ik(
+        solution, pos_error, orientation_error = self.kinematics.solve(
             target, self._current_positions(), target_mat
         )
         response.q_solution = solution.tolist()
-        response.success = bool(
-            pos_error <= self.ik_tolerance
-            and (
-                target_mat is None
-                or orientation_error <= self.ik_orientation_tolerance
-            )
-        )
+        response.success = bool(self.kinematics.reached(pos_error, orientation_error))
         response.message = (
             f"RS IK {'success' if response.success else 'best effort'}, "
             f"position={pos_error * 1000.0:.1f} mm, orientation={orientation_error:.4f}"
@@ -268,12 +223,9 @@ class RsTaskServer(Node):
         target = self._pose_xyz(request.target_pose)
         target_mat = self._pose_matrix(request.target_pose)
         start = self._current_positions()
-        solution, pos_error, orientation_error = self._solve_ik(target, start, target_mat)
+        solution, pos_error, orientation_error = self.kinematics.solve(target, start, target_mat)
         result = MoveToPose.Result()
-        if pos_error > self.ik_tolerance or (
-            target_mat is not None
-            and orientation_error > self.ik_orientation_tolerance
-        ):
+        if not self.kinematics.reached(pos_error, orientation_error):
             goal_handle.abort()
             result.success = False
             result.message = (
@@ -283,7 +235,8 @@ class RsTaskServer(Node):
             result.final_pose = self._fk_pose_msg(start)
             return result
 
-        duration = self._safe_duration(start, solution, float(request.duration))
+        # Retain the minimum duration for a single Cartesian move only.
+        duration = max(0.2, float(request.duration))
         ok = self._run_path(
             [start, solution],
             [0.0, duration],
@@ -298,7 +251,7 @@ class RsTaskServer(Node):
             return result
         goal_handle.succeed()
         result.success = True
-        result.message = f"RS Cartesian motion complete, IK error={pos_error * 1000.0:.1f} mm"
+        result.message = f"RS Cartesian references sent, IK error={pos_error * 1000.0:.1f} mm"
         return result
 
     def _execute_trajectory(self, goal_handle):
@@ -314,7 +267,9 @@ class RsTaskServer(Node):
             result.error_string = str(exc)
             return result
 
-        ok = self._run_path(positions, times, goal_handle=goal_handle)
+        ok = self._run_path(
+            positions, times, goal_handle=goal_handle, joint_names=list(trajectory.joint_names)
+        )
         if not ok:
             goal_handle.canceled()
             result.error_code = FollowJointTrajectory.Result.INVALID_GOAL
@@ -322,7 +277,7 @@ class RsTaskServer(Node):
             return result
         goal_handle.succeed()
         result.error_code = FollowJointTrajectory.Result.SUCCESSFUL
-        result.error_string = "RS trajectory complete"
+        result.error_string = "RS trajectory references sent"
         return result
 
     def _expand_trajectory(
@@ -335,21 +290,22 @@ class RsTaskServer(Node):
         if not set(names).issubset(_ARM_JOINTS):
             raise ValueError("trajectory contains unknown RS joints")
 
-        path = [self._current_positions()]
+        columns = [_ARM_JOINTS.index(name) for name in names]
+        current = self._current_positions()
+        path = [current]
         times = [0.0]
         for point in points:
             if len(point.positions) != len(names):
                 raise ValueError("trajectory positions length does not match joint_names")
-            next_q = path[-1].copy()
-            for name, value in zip(names, point.positions):
-                index = _ARM_JOINTS.index(name)
-                next_q[index] = self.joints[index].clamp(float(value))
-            requested = float(point.time_from_start.sec) + float(
-                point.time_from_start.nanosec
-            ) / 1e9
-            minimum = times[-1] + self._safe_duration(path[-1], next_q, 0.0)
+            next_q = current.copy()
+            next_q[columns] = point.positions
+            np.clip(next_q, self.kinematics.lower, self.kinematics.upper, out=next_q)
+            stamp = point.time_from_start
+            requested = float(stamp.sec) + float(stamp.nanosec) * 1e-9
+            if len(path) == 1 and requested == 0.0 and np.array_equal(current, next_q):
+                continue
             path.append(next_q)
-            times.append(max(requested, minimum))
+            times.append(requested)
         return path, times
 
     def _run_path(
@@ -359,135 +315,49 @@ class RsTaskServer(Node):
         *,
         goal_handle=None,
         move_feedback: bool = False,
+        joint_names: list[str] | None = None,
+        cancel: threading.Event | None = None,
     ) -> bool:
-        if len(path) < 2 or len(path) != len(times):
-            return True
-        self._cancel.clear()
-        period = 1.0 / self.command_hz
-        started = time.monotonic()
-        total = max(times[-1], period)
-        for segment in range(1, len(path)):
-            q0, q1 = path[segment - 1], path[segment]
-            t0, t1 = times[segment - 1], max(times[segment], times[segment - 1] + period)
-            while True:
-                if self._cancel.is_set() or (
-                    goal_handle is not None and goal_handle.is_cancel_requested
-                ):
-                    return False
-                elapsed = time.monotonic() - started
-                ratio = float(np.clip((elapsed - t0) / (t1 - t0), 0.0, 1.0))
-                smooth = ratio * ratio * (3.0 - 2.0 * ratio)
-                q = q0 + (q1 - q0) * smooth
-                self._publish_targets(q)
-                if move_feedback and goal_handle is not None:
-                    feedback = MoveToPose.Feedback()
-                    feedback.current_pose = self._fk_pose_msg(q)
-                    feedback.progress = float(np.clip(elapsed / total, 0.0, 1.0))
-                    feedback.time_elapsed = elapsed
-                    goal_handle.publish_feedback(feedback)
-                if ratio >= 1.0:
-                    break
-                time.sleep(period)
-        with self._state_lock:
-            self._current_q = path[-1].copy()
+        # Only the recording service uses the recording cancel event.
+        # Action cancellation belongs to its goal, not to all active tasks.
+        requested = times
+        times, velocities = retime_cubic_hermite(path, requested, velocity_limit=self.max_joint_speed)
+        columns = [_ARM_JOINTS.index(name) for name in joint_names] if joint_names else []
+        for elapsed, q, qd in timed_references(
+            path, times, velocities, period=1.0 / self.command_hz
+        ):
+            if cancel is not None and cancel.is_set():
+                return False
+            if goal_handle is not None and goal_handle.is_cancel_requested:
+                return False
+            self._publish_targets(q)
+            if move_feedback and goal_handle is not None:
+                feedback = MoveToPose.Feedback()
+                feedback.current_pose = self._fk_pose_msg(self._current_positions())
+                feedback.progress = elapsed / times[-1] if times[-1] else 1.0
+                feedback.time_elapsed = elapsed
+                goal_handle.publish_feedback(feedback)
+            elif columns:
+                feedback = trajectory_feedback(
+                    self.get_clock().now().to_msg(), joint_names, elapsed, times, requested,
+                    q[columns], qd[columns], self._current_positions()[columns],
+                )
+                goal_handle.publish_feedback(feedback)
+        # Only joint_states updates the measured position. Commands can lead
+        # the driver by several ticks, especially when it is rate-limited.
         return True
 
     def _publish_targets(self, q: np.ndarray) -> None:
         stamp = self.get_clock().now().to_msg()
         for index, name in enumerate(_ARM_JOINTS):
             msg = JointPosVelCmd()
-            msg.pos = self.joints[index].clamp(float(q[index]))
+            msg.pos = self._clamp_joint(index, float(q[index]))
             msg.vlim = self.max_joint_speed
             msg.stamp = stamp
             self.command_pubs[name].publish(msg)
 
-    def _solve_ik(
-        self,
-        target: np.ndarray,
-        start: np.ndarray,
-        target_mat: np.ndarray | None,
-    ) -> tuple[np.ndarray, float, float]:
-        with self._ik_lock:
-            seeds = self._ik_seeds(start, target)
-            best: tuple[float, np.ndarray, float, float] | None = None
-            for seed in seeds:
-                try:
-                    solved = least_squares(
-                        self._ik_residual,
-                        seed,
-                        args=(target, target_mat),
-                        bounds=(self.lower, self.upper),
-                        max_nfev=self.ik_max_nfev,
-                        xtol=1e-9,
-                        ftol=1e-9,
-                        gtol=1e-9,
-                    )
-                except (ValueError, np.linalg.LinAlgError):
-                    continue
-                q = np.clip(solved.x, self.lower, self.upper)
-                position, rotation = self._fk_pose(q)
-                pos_error = float(np.linalg.norm(target - position))
-                orientation_error = (
-                    0.0
-                    if target_mat is None
-                    else float(np.linalg.norm(self._orientation_error(rotation, target_mat)))
-                )
-                distance = float(np.linalg.norm((q - start) / np.maximum(self.upper - self.lower, 0.1)))
-                score = pos_error + 0.25 * orientation_error + 0.002 * distance
-                candidate = (score, q.copy(), pos_error, orientation_error)
-                if best is None or candidate[0] < best[0]:
-                    best = candidate
-                if pos_error <= self.ik_tolerance and (
-                    target_mat is None
-                    or orientation_error <= self.ik_orientation_tolerance
-                ) and distance < 0.8:
-                    break
-            if best is None:
-                return start.copy(), float("inf"), float("inf")
-            return best[1], best[2], best[3]
-
-    def _ik_seeds(self, start: np.ndarray, target: np.ndarray) -> list[np.ndarray]:
-        seeds = [
-            start.copy(),
-            np.array([0.0, 1.6, 1.2, -0.8, 0.0, 0.0]),
-            np.array([0.2, 1.2, 0.5, 0.0, 0.5, -2.5]),
-            np.array([-0.2, 1.2, 0.5, 0.0, -0.5, 2.5]),
-            np.array([0.0, 2.0, 1.7, -1.3, 0.0, 0.0]),
-        ]
-        seed_value = int(abs(float(target[0] * 997 + target[1] * 577 + target[2] * 313)) * 1e6)
-        rng = np.random.default_rng(seed_value)
-        for _ in range(3):
-            seeds.append(self.lower + rng.random(6) * (self.upper - self.lower))
-        epsilon = 1e-5
-        return [np.clip(seed, self.lower + epsilon, self.upper - epsilon) for seed in seeds]
-
-    def _ik_residual(
-        self, q: np.ndarray, target: np.ndarray, target_mat: np.ndarray | None
-    ) -> np.ndarray:
-        position, rotation = self._fk_pose(q)
-        position_error = target - position
-        if target_mat is None or self.ik_orientation_weight <= 0.0:
-            return position_error
-        return np.concatenate(
-            [
-                position_error,
-                self.ik_orientation_weight
-                * self._orientation_error(rotation, target_mat),
-            ]
-        )
-
-    def _fk_pose(self, q: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        self.data.qpos[:] = self.base_qpos
-        self.data.qvel[:] = 0.0
-        for index, joint in enumerate(self.joints):
-            self.data.qpos[joint.qpos_addr] = joint.clamp(float(q[index]))
-        mujoco.mj_forward(self.model, self.data)
-        rotation = self.data.xmat[self.tcp_body_id].reshape(3, 3).copy()
-        position = self.data.xpos[self.tcp_body_id].copy() + rotation @ self.tcp_offset
-        return position, rotation
-
     def _fk_pose_msg(self, q: np.ndarray) -> Pose:
-        position, rotation = self._fk_pose(q)
+        position, rotation = self.kinematics.forward(q)
         quat = np.zeros(4, dtype=np.float64)
         mujoco.mju_mat2Quat(quat, rotation.reshape(9))
         pose = Pose()
@@ -537,20 +407,26 @@ class RsTaskServer(Node):
         with self._state_lock:
             samples = list(self._record_samples)
             self._recording = False
-        if len(samples) < 2:
-            response.success = False
-            response.message = "Need at least two RS samples to replay"
-            return response
-        path = [np.array([sample[name] for name in _ARM_JOINTS]) for sample in samples]
-        times = [float(sample["t"]) for sample in samples]
-        threading.Thread(target=self._run_path, args=(path, times), daemon=True).start()
+            if len(samples) < 2:
+                response.success = False
+                response.message = "Need at least two RS samples to replay"
+                return response
+            # Never clear the event a previous playback thread still observes.
+            self._record_cancel.set()
+            cancel = self._record_cancel = threading.Event()
+        path = [self._current_positions()]
+        path.extend(np.array([sample[name] for name in _ARM_JOINTS]) for sample in samples)
+        times = [0.0] + [float(sample["t"]) for sample in samples]
+        threading.Thread(
+            target=self._run_path, args=(path, times), kwargs={"cancel": cancel}, daemon=True
+        ).start()
         response.success = True
         response.message = f"Replaying {len(samples)} RS samples"
         return response
 
     def _record_clear(self, _request, response):
-        self._cancel.set()
         with self._state_lock:
+            self._record_cancel.set()
             self._recording = False
             self._record_samples = []
         response.success = True
@@ -560,10 +436,6 @@ class RsTaskServer(Node):
     def _current_positions(self) -> np.ndarray:
         with self._state_lock:
             return self._current_q.copy()
-
-    def _safe_duration(self, start: np.ndarray, target: np.ndarray, requested: float) -> float:
-        required = float(np.max(np.abs(target - start))) / self.max_joint_speed
-        return max(float(requested), required, 0.2)
 
     @staticmethod
     def _pose_xyz(pose: Pose) -> np.ndarray:
@@ -584,15 +456,6 @@ class RsTaskServer(Node):
         matrix = np.zeros(9, dtype=np.float64)
         mujoco.mju_quat2Mat(matrix, quat)
         return matrix.reshape(3, 3)
-
-    @staticmethod
-    def _orientation_error(current: np.ndarray, target: np.ndarray) -> np.ndarray:
-        # The former cross-product approximation becomes exactly zero for a
-        # 180-degree error.  That made an upside-down gripper look perfect to
-        # the solver.  A rotation vector preserves both the error axis and the
-        # full angle all the way to pi radians.
-        relative = target @ current.T
-        return Rotation.from_matrix(relative).as_rotvec()
 
 
 def main(args=None) -> None:
