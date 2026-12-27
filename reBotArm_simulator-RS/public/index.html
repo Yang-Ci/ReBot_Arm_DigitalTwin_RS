@@ -3,7 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="theme-color" content="#11151a">
+  <meta name="theme-color" content="#f5f6f8">
+  <meta name="color-scheme" content="light dark">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="reBot Arm">
@@ -12,8 +13,9 @@
   <link rel="icon" type="image/png" href="./favicon.png">
   <link rel="apple-touch-icon" href="./favicon.png">
   <link rel="manifest" href="./manifest.webmanifest">
-  <link rel="stylesheet" href="./css/rebot-sim.css?v=20261227-pose1">
-  <link rel="stylesheet" href="./css/leader-teleop.css?v=20261007-leader02">
+  <script src="./js/appearance.js?v=20261227-studio1"></script>
+  <link rel="stylesheet" href="./css/rebot-sim.css?v=20261227-studio3">
+  <link rel="stylesheet" href="./css/leader-teleop.css?v=20261227-studio1">
 </head>
 <body>
   <header class="app-bar top-hud">
@@ -33,8 +35,70 @@
       <div id="load-status" role="status">
         <span class="status-dot"></span><span data-i18n="app.loading">加载中</span>
       </div>
+      <span id="ros-hardware-flag" hidden>
+        <svg class="icon" aria-hidden="true" viewBox="0 0 24 24">
+          <rect x="5" y="10" width="14" height="11" rx="2"/>
+          <path class="locked" d="M8 10V7a4 4 0 1 1 8 0v3"/>
+          <path class="unlocked" d="M8 10V7a4 4 0 1 1 8 0"/>
+        </svg>
+        <span class="locked" data-i18n="ros.hardware" data-i18n-title="ros.webLocked" data-i18n-aria="ros.webLocked">真机</span>
+        <span class="unlocked" data-i18n="ros.hardware" data-i18n-title="ros.webAllowed" data-i18n-aria="ros.webAllowed">真机</span>
+      </span>
     </div>
-    <div class="control-mode-tabs" role="tablist" data-i18n-aria="panel.mode" aria-label="控制模式">
+    <div class="view-toolbar" role="group" data-i18n-aria="panel.view" aria-label="视图" data-model-control inert>
+      <details id="scene-layers">
+        <summary>
+          <svg class="icon" aria-hidden="true" viewBox="0 0 24 24">
+            <path d="m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/>
+          </svg>
+          <span data-i18n="layer.title">图层</span>
+          <svg class="chevron icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+        </summary>
+        <div class="layers-menu">
+          <label class="switch-row" data-ros-only>
+            <input type="checkbox" id="toggle-joints" checked>
+            <span data-i18n="joint.title">关节控制</span>
+          </label>
+          <label class="switch-row">
+            <input type="checkbox" id="toggle-envelope">
+            <span data-i18n="layer.envelope">可达包络</span>
+          </label>
+          <label class="switch-row">
+            <input type="checkbox" id="toggle-ghost" checked>
+            <span data-i18n="layer.ghost">目标残影</span>
+          </label>
+          <label class="switch-row">
+            <input type="checkbox" id="toggle-mujoco-scene" checked>
+            <span data-i18n="layer.mujocoScene">MuJoCo 抓取场景</span>
+          </label>
+          <label class="field-row">
+            <span data-i18n="wrist.title">腕部相机模型</span>
+            <select id="wrist-camera-model" aria-describedby="wrist-camera-model-status" disabled>
+              <option value="none" data-i18n="wrist.optionNone">无相机</option>
+              <option value="d405">RealSense D405</option>
+              <option value="d435i">RealSense D435i</option>
+              <option value="gemini2">Orbbec Gemini 2</option>
+              <option value="uvc32">32×32 UVC</option>
+            </select>
+          </label>
+          <p class="ros-message" id="wrist-camera-model-status" role="status" aria-live="polite" data-i18n="wrist.none">未安装腕部相机</p>
+        </div>
+      </details>
+      <button type="button" id="toggle-guides" data-ros-only aria-pressed="false" data-i18n-title="joint.guidesHint">
+        <svg class="icon" aria-hidden="true" viewBox="0 0 24 24">
+          <circle cx="5" cy="17" r="2.5"/><circle cx="19" cy="7" r="2.5"/><path d="M7.5 17H10l4-10h2.5"/>
+        </svg>
+        <span data-i18n="joint.guides">引导线</span>
+      </button>
+      <button type="button" id="reset-camera" data-i18n-title="panel.reset" title="重置视角">
+        <svg class="icon" aria-hidden="true" viewBox="0 0 24 24">
+          <path d="M4 10a8.3 8.3 0 1 1 1 7M4 4v6h6"/>
+        </svg>
+        <span data-i18n="panel.reset">重置视角</span>
+      </button>
+    </div>
+    <!-- Keep the direct-control panel available to the implementation, off the navigation surface. -->
+    <div class="control-mode-tabs" hidden role="tablist" data-i18n-aria="panel.mode" aria-label="控制模式">
       <button type="button" id="control-mode-ros" class="control-mode-tab is-active" data-control-mode="ros"
               role="tab" aria-selected="true" aria-controls="ros-mode-panel">
         <svg class="icon" aria-hidden="true" viewBox="0 0 24 24">
@@ -42,15 +106,6 @@
           <path d="m8 10.5 7-4m-7 7 7 4"/>
         </svg>
         ROSBridge
-        <span id="ros-hardware-flag" hidden>
-          <svg class="icon" aria-hidden="true" viewBox="0 0 24 24">
-            <rect x="5" y="10" width="14" height="11" rx="2"/>
-            <path class="locked" d="M8 10V7a4 4 0 1 1 8 0v3"/>
-            <path class="unlocked" d="M8 10V7a4 4 0 1 1 8 0"/>
-          </svg>
-          <span class="locked" data-i18n="ros.hardware" data-i18n-title="ros.webLocked" data-i18n-aria="ros.webLocked">真机</span>
-          <span class="unlocked" data-i18n="ros.hardware" data-i18n-title="ros.webAllowed" data-i18n-aria="ros.webAllowed">真机</span>
-        </span>
       </button>
       <button type="button" id="control-mode-motorbridge" class="control-mode-tab" data-control-mode="motorbridge"
               role="tab" aria-selected="false" aria-controls="motorbridge-mode-panel" tabindex="-1">
@@ -65,13 +120,23 @@
         <button type="button" data-lang="zh" class="lang-btn active" lang="zh-CN">中</button>
         <button type="button" data-lang="en" class="lang-btn" lang="en">EN</button>
       </div>
-      <button class="icon-btn" id="ros-help-top" type="button" data-i18n-title="panel.help" title="功能帮助">
+      <button class="icon-btn" id="appearance-toggle" type="button"
+              aria-label="切换到深色模式" title="切换到深色模式">
+        <svg class="icon moon" aria-hidden="true" viewBox="0 0 24 24">
+          <path d="M20.8 14.1A9.2 9.2 0 0 1 9.9 3.2a9 9 0 1 0 10.9 10.9Z"/>
+        </svg>
+        <svg class="icon sun" aria-hidden="true" viewBox="0 0 24 24">
+          <circle cx="12" cy="12" r="4.2"/>
+          <path d="M12 2v2.2M12 19.8V22M2 12h2.2m15.6 0H22M5 5l1.55 1.55m10.9 10.9L19 19M5 19l1.55-1.55m10.9-10.9L19 5"/>
+        </svg>
+      </button>
+      <button class="icon-btn" id="ros-help-top" type="button" data-i18n-title="panel.help" data-i18n-aria="panel.help" title="功能帮助">
         <svg class="icon" aria-hidden="true" viewBox="0 0 24 24">
           <circle cx="12" cy="12" r="9"/><path d="M9.4 9a2.7 2.7 0 1 1 4.2 2.3A3 3 0 0 0 12 14m0 2.8v.1"/>
         </svg>
       </button>
       <button class="icon-btn" id="sidebar-collapse" type="button" data-i18n-title="panel.collapse"
-              title="折叠侧边栏" aria-controls="control-panel" aria-expanded="true">
+              data-i18n-aria="panel.collapse" title="折叠侧边栏" aria-controls="control-panel" aria-expanded="true">
         <svg class="icon" aria-hidden="true" viewBox="0 0 24 24">
           <rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M15 4v16"/><path class="collapse-arrow" d="m8 9 3 3-3 3"/>
         </svg>
@@ -80,117 +145,79 @@
   </header>
 
   <main class="app-shell">
-    <section class="viewport" id="viewport">
-      <div id="scene-host" class="scene-host"></div>
-      <div id="drag-marker" class="drag-marker" data-ros-only>
-        <svg id="tcp-gizmo" aria-hidden="true" width="1" height="1"></svg>
-        <span class="tcp-origin" data-i18n-title="app.dragTcp" title="拖动中心自由移动"></span>
-      </div>
-      <div id="joint-controls" class="joint-callouts" data-ros-only data-model-control inert
-           role="group" data-i18n-aria="joint.title" aria-label="关节控制"></div>
+    <div class="work-area">
+      <section class="viewport" id="viewport">
+        <div id="scene-host" class="scene-host"></div>
+        <div id="drag-marker" class="drag-marker" data-ros-only>
+          <svg id="tcp-gizmo" aria-hidden="true" width="1" height="1"></svg>
+          <span class="tcp-origin" data-i18n-title="app.dragTcp" title="拖动中心自由移动"></span>
+        </div>
+        <div id="joint-controls" class="joint-callouts" data-ros-only data-model-control inert
+             role="group" data-i18n-aria="joint.title" aria-label="关节控制"></div>
 
-      <div class="view-toolbar" data-model-control inert>
-        <details id="scene-layers">
-          <summary>
-            <svg class="icon" aria-hidden="true" viewBox="0 0 24 24">
-              <path d="m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/>
-            </svg>
-            <span data-i18n="layer.title">图层</span>
-            <svg class="chevron icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
-          </summary>
-          <div class="layers-menu">
-            <label class="switch-row" data-ros-only>
-              <input type="checkbox" id="toggle-joints" checked>
-              <span data-i18n="joint.title">关节控制</span>
-            </label>
-            <label class="switch-row">
-              <input type="checkbox" id="toggle-envelope">
-              <span data-i18n="layer.envelope">可达包络</span>
-            </label>
-            <label class="switch-row">
-              <input type="checkbox" id="toggle-ghost" checked>
-              <span data-i18n="layer.ghost">目标残影</span>
-            </label>
-            <label class="switch-row">
-              <input type="checkbox" id="toggle-mujoco-scene" checked>
-              <span data-i18n="layer.mujocoScene">MuJoCo 抓取场景</span>
-            </label>
-            <label class="field-row">
-              <span data-i18n="wrist.title">腕部相机模型</span>
-              <select id="wrist-camera-model" aria-describedby="wrist-camera-model-status" disabled>
-                <option value="none" data-i18n="wrist.optionNone">无相机</option>
-                <option value="d405">RealSense D405</option>
-                <option value="d435i">RealSense D435i</option>
-                <option value="gemini2">Orbbec Gemini 2</option>
-                <option value="uvc32">32×32 UVC</option>
-              </select>
-            </label>
-            <p class="ros-message" id="wrist-camera-model-status" role="status" aria-live="polite" data-i18n="wrist.none">未安装腕部相机</p>
+        <div class="drag-hud" id="drag-hud" data-ros-only>
+          <span id="drag-action"></span>
+          <strong id="drag-status">未启用</strong>
+        </div>
+
+        <div class="motion-toolbar" data-model-control data-ros-only inert>
+          <div id="tcp-frame" role="group" data-i18n-aria="sim.frame" aria-label="坐标系" hidden>
+            <button type="button" data-tcp-frame="base" aria-pressed="true"
+                    data-i18n="sim.baseFrame" data-i18n-title="sim.baseHint">基座</button>
+            <button type="button" data-tcp-frame="tool" aria-pressed="false"
+                    data-i18n="sim.toolFrame" data-i18n-title="sim.toolHint">工具</button>
           </div>
-        </details>
-        <button type="button" id="toggle-guides" data-ros-only aria-pressed="false" data-i18n-title="joint.guidesHint">
-          <svg class="icon" aria-hidden="true" viewBox="0 0 24 24">
-            <circle cx="5" cy="17" r="2.5"/><circle cx="19" cy="7" r="2.5"/><path d="M7.5 17H10l4-10h2.5"/>
-          </svg>
-          <span data-i18n="joint.guides">引导线</span>
-        </button>
-        <button type="button" id="reset-camera" data-i18n-title="panel.reset" title="重置视角">
-          <svg class="icon" aria-hidden="true" viewBox="0 0 24 24">
-            <path d="M4 10a8.3 8.3 0 1 1 1 7M4 4v6h6"/>
-          </svg>
-          <span data-i18n="panel.reset">重置视角</span>
-        </button>
-      </div>
-      <div class="drag-hud" id="drag-hud" data-ros-only>
-        <span id="drag-action"></span>
-        <strong id="drag-status">未启用</strong>
-      </div>
+          <button type="button" id="stop-path" data-i18n-title="adv.stop" hidden>
+            <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor" stroke="none"/></svg>
+            <span data-i18n="adv.stopShort">停止</span>
+          </button>
+        </div>
 
-      <div class="pose-hud">
-        <div class="tcp-readout">
-          <span>TCP</span>
-          <strong id="tcp-position">
-            <span><b class="axis-x" data-i18n-title="app.axisX">X</b> <span id="tcp-x">—</span></span>
-            <span><b class="axis-y" data-i18n-title="app.axisY">Y</b> <span id="tcp-y">—</span></span>
-            <span><b class="axis-z" data-i18n-title="app.axisZ">Z</b> <span id="tcp-z">—</span></span>
-          </strong>
-          <span>mm</span>
+        <div class="loading-mask" id="loading-mask" role="status">
+          <div class="loader"></div>
+          <p id="loading-text" data-i18n="load.text">正在加载 B601-RS 模型…</p>
         </div>
-        <div class="tcp-attitude" data-i18n-title="sim.rpyTitle">
-          <span>RPY</span>
-          <span><b class="axis-x">R</b> <span id="tcp-roll">—</span></span>
-          <span><b class="axis-y">P</b> <span id="tcp-pitch">—</span></span>
-          <span><b class="axis-z">Y</b> <span id="tcp-yaw">—</span></span>
+      </section>
+
+      <div class="control-deck">
+        <div class="pose-hud">
+          <div class="tcp-readout">
+            <span>TCP</span>
+            <strong id="tcp-position">
+              <span><b class="axis-x" data-i18n-title="app.axisX">X</b> <span id="tcp-x">—</span></span>
+              <span><b class="axis-y" data-i18n-title="app.axisY">Y</b> <span id="tcp-y">—</span></span>
+              <span><b class="axis-z" data-i18n-title="app.axisZ">Z</b> <span id="tcp-z">—</span></span>
+            </strong>
+            <span>mm</span>
+          </div>
+          <div class="tcp-attitude" data-i18n-title="sim.rpyTitle">
+            <span>RPY</span>
+            <span><b class="axis-x">R</b> <span id="tcp-roll">—</span></span>
+            <span><b class="axis-y">P</b> <span id="tcp-pitch">—</span></span>
+            <span><b class="axis-z">Y</b> <span id="tcp-yaw">—</span></span>
+          </div>
+          <div class="reach-readout">
+            <span data-i18n="app.reach">可达参考</span>
+            <strong id="reach-state">—</strong>
+          </div>
         </div>
-        <div class="reach-readout">
-          <span data-i18n="app.reach">可达参考</span>
-          <strong id="reach-state">—</strong>
-        </div>
-      </div>
-      <div class="motion-toolbar" data-model-control data-ros-only inert>
-        <div id="tcp-frame" role="group" data-i18n-aria="sim.frame" aria-label="坐标系" hidden>
-          <button type="button" data-tcp-frame="base" aria-pressed="true"
-                  data-i18n="sim.baseFrame" data-i18n-title="sim.baseHint">基座</button>
-          <button type="button" data-tcp-frame="tool" aria-pressed="false"
-                  data-i18n="sim.toolFrame" data-i18n-title="sim.toolHint">工具</button>
-        </div>
-        <button type="button" id="toggle-drag" aria-pressed="false">
+        <div id="preset-buttons" role="group" data-i18n-aria="preset.title" aria-label="姿态预设"
+             data-ros-only data-model-control inert></div>
+        <button type="button" id="custom-poses" data-ros-only data-model-control inert
+                aria-haspopup="dialog" aria-controls="pose-library" data-i18n-title="poses.library">
+          <svg class="icon" aria-hidden="true" viewBox="0 0 24 24">
+            <rect x="3" y="3" width="18" height="18" rx="5"/><path d="M12 8v8M8 12h8"/>
+          </svg>
+          <span data-i18n="poses.custom">自定义</span>
+        </button>
+        <button type="button" id="toggle-drag" data-ros-only data-model-control inert aria-pressed="false">
           <svg class="icon" aria-hidden="true" viewBox="0 0 24 24">
             <path d="M12 2v20M2 12h20M9 5l3-3 3 3m-6 14 3 3 3-3M5 9l-3 3 3 3m14-6 3 3-3 3"/>
           </svg>
           <span data-i18n="sim.tcpDrag">TCP 拖拽</span>
         </button>
-        <button type="button" id="stop-path" data-i18n-title="adv.stop" hidden>
-          <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor" stroke="none"/></svg>
-          <span data-i18n="adv.stopShort">停止</span>
-        </button>
       </div>
-
-      <div class="loading-mask" id="loading-mask" role="status">
-        <div class="loader"></div>
-        <p id="loading-text" data-i18n="load.text">正在加载 B601-RS 模型…</p>
-      </div>
-    </section>
+    </div>
 
     <aside id="camera-window" aria-labelledby="camera-grip" hidden>
       <div class="camera-toolbar">
@@ -204,7 +231,7 @@
         </div>
         <button type="button" id="camera-home" data-i18n="camera.home">停靠</button>
         <button type="button" id="camera-popout" aria-haspopup="dialog" data-i18n="camera.settings">放大 / 选源</button>
-        <button type="button" id="camera-hide" data-i18n-title="camera.hide" title="隐藏相机窗口">
+        <button type="button" id="camera-hide" data-i18n-title="camera.hide" data-i18n-aria="camera.hide" title="隐藏相机窗口">
           <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>
         </button>
       </div>
@@ -348,26 +375,34 @@
         <div id="pane-control" class="panel-pane" role="tabpanel" aria-labelledby="tab-control">
           <div class="section ros-section">
             <div class="section-head">
-              <h3 id="ros-target-title" data-i18n="ros.title">连接设置</h3>
-              <span class="mini-pill" id="ros-status">离线</span>
+              <h3 data-i18n="ros.title">ROS 连接</h3>
+              <span class="mini-pill" id="ros-status" role="status">离线</span>
             </div>
-            <label class="field-row">
-              <span data-i18n="ros.target">控制目标</span>
-              <select id="ros-target">
-                <option value="hardware" data-i18n="ros.targetHardware">RS 真机（/rebot_arm_rs）</option>
-                <option value="simulation" data-i18n="ros.targetSimulation">RS 仿真（/rebot_arm_rs_sim）</option>
-              </select>
-            </label>
-            <label class="field-row">
-              <span data-i18n="ros.ws">WebSocket</span>
-              <input id="ros-url" type="text" placeholder="ws://localhost:9090" spellcheck="false">
-            </label>
-            <div class="button-grid connection-actions">
-              <button type="button" id="ros-connect" class="primary-btn">
-                <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m14 8 4-4a3 3 0 1 1 4 4l-5 5a3 3 0 0 1-4 0M10 16l-4 4a3 3 0 0 1-4-4l5-5a3 3 0 0 1 4 0M8 16l8-8"/></svg>
-                <span data-i18n="ros.connect">连接 ROS</span>
-              </button>
-              <button type="button" id="ros-disconnect" disabled data-i18n="ros.disconnect">断开</button>
+            <div class="connection-settings">
+              <fieldset id="ros-target" data-i18n-aria="ros.target" aria-label="控制目标">
+                <label data-i18n-title="ros.targetSimulation">
+                  <input type="radio" name="ros-target" value="simulation" data-i18n-aria="ros.targetSimulation" autocomplete="off" checked>
+                  <span>
+                    <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5M12 12v10"/></svg>
+                    <span data-i18n="ros.simulationShort">RS 仿真</span>
+                  </span>
+                </label>
+                <label data-i18n-title="ros.targetHardware">
+                  <input type="radio" name="ros-target" value="hardware" data-i18n-aria="ros.targetHardware" autocomplete="off">
+                  <span>
+                    <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="3"/><rect x="9" y="9" width="6" height="6" rx="1"/><path d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3M19 9h3m-3 6h3"/></svg>
+                    <span data-i18n="ros.hardwareShort">RS 真机</span>
+                  </span>
+                </label>
+              </fieldset>
+              <label class="ros-address" data-i18n-title="ros.ws">
+                <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.1M7 16.5h.1"/></svg>
+                <input id="ros-url" type="text" inputmode="url" placeholder="ws://localhost:9090" spellcheck="false"
+                       autocapitalize="none" autocomplete="off" aria-label="WebSocket" data-i18n-aria="ros.ws" aria-describedby="ros-url-error">
+              </label>
+              <button type="button" id="ros-connect" class="primary-btn" data-i18n="ros.connectShort" data-i18n-aria="ros.connect">连接</button>
+              <button type="button" id="ros-disconnect" hidden disabled data-i18n="ros.disconnect">断开</button>
+              <small id="ros-url-error" role="alert" hidden></small>
             </div>
             <label class="switch-row">
               <input type="checkbox" id="ros-safe-disconnect">
@@ -414,10 +449,6 @@
                 <span data-i18n="ros.closeGripper">夹爪闭合</span>
               </button>
             </div>
-          </div>
-          <div class="section">
-            <h3 data-i18n="preset.title">姿态预设</h3>
-            <div class="button-grid triple" id="preset-buttons"></div>
           </div>
           <div class="section safety-section" id="ros-safety-section" hidden>
             <h3 data-i18n="safety.title">安全限制</h3>
@@ -641,6 +672,44 @@ export DEEPSEEK_API_KEY='替换成你的 Key'
     </aside>
   </main>
 
+  <dialog id="pose-library" aria-labelledby="pose-title">
+    <div class="section-head">
+      <h2 id="pose-title" data-i18n="poses.library">自定义姿态</h2>
+      <button id="pose-close" type="button" class="icon-btn" data-i18n-aria="poses.close" data-i18n-title="poses.close">
+        <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg>
+      </button>
+    </div>
+    <div id="pose-browser" hidden>
+      <ul id="saved-poses"></ul>
+      <button type="button" id="pose-add" class="primary-btn">
+        <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 4v16M4 12h16"/></svg>
+        <span data-i18n="poses.add">新建姿态</span>
+      </button>
+    </div>
+    <form id="pose-editor" novalidate hidden>
+      <label for="pose-name" data-i18n="poses.name">姿态名称</label>
+      <input type="text" id="pose-name" maxlength="24" autocomplete="off" required>
+      <div class="section-head">
+        <span data-i18n="poses.joints">关节角度与夹爪开口</span>
+        <button type="button" id="pose-capture" data-i18n="poses.capture">读取当前姿态</button>
+      </div>
+      <div id="pose-values"></div>
+      <div class="pose-actions">
+        <button type="button" id="pose-delete" data-i18n="poses.delete" hidden>删除</button>
+        <button type="button" id="pose-cancel" data-i18n="poses.cancel">取消</button>
+        <button type="submit" id="pose-save" class="primary-btn" data-i18n="poses.save">保存</button>
+      </div>
+    </form>
+    <div id="pose-confirm" hidden>
+      <p id="pose-confirm-text"></p>
+      <div class="pose-actions">
+        <button type="button" id="pose-keep" data-i18n="poses.cancel">取消</button>
+        <button type="button" id="pose-remove" data-i18n="poses.delete">删除</button>
+      </div>
+    </div>
+    <p id="pose-message" role="status" aria-live="polite"></p>
+  </dialog>
+
   <dialog id="camera-dialog" aria-labelledby="camera-dialog-title">
     <div class="section-head">
       <h2 id="camera-dialog-title" data-i18n="camera.preview">相机预览</h2>
@@ -656,13 +725,14 @@ export DEEPSEEK_API_KEY='替换成你的 Key'
 
     <h4 data-i18n="help.s1.title">一、连接与模式</h4>
     <div>
-      <p data-i18n-html="help.s1.connect"><b>连接 ROS</b>：输入 rosbridge 的 WebSocket 地址（如 <code>ws://localhost:9090</code>），点击连接。连接后自动订阅关节状态、夹爪状态和机械臂状态。</p>
+      <p data-i18n-html="help.s1.connect">在 <b>ROS 连接</b>中选择「RS 仿真」或「RS 真机」，核对 WebSocket 地址后点击「连接」。切换目标前先断开。</p>
       <p data-i18n-html="help.s1.disconnect"><b>断开</b>：断开与 rosbridge 的连接，停止所有订阅和发布。</p>
       <p data-i18n-html="help.s1.control"><b>控制锁</b>：勾选后允许网页向 ROS 发送控制命令。未勾选时拖滑块只动 3D 模型，不发 ROS 命令。连接到真机控制器时命令会驱动真实硬件，请谨慎操作。</p>
     </div>
 
     <h4 data-i18n="help.s2.title">二、机械臂控制</h4>
     <div>
+      <p data-i18n-html="help.s2.presets">点击底栏<b>自定义</b>可保存当前关节角和夹爪开口。点击姿态名称可编辑或删除，点击「调用」才会执行。</p>
       <p data-i18n-html="help.s2.enable"><b>使能</b>：给所有电机通电，机械臂进入可接受命令状态。每次重启控制器后需重新使能。预期：日志显示「enabled」，状态栏显示「已使能」。</p>
       <p data-i18n-html="help.s2.disable"><b>失能</b>：先检查六轴是否在零位附近且已停稳；否则自动安全回零，确认到位后才失能。回零失败时保持使能。</p>
       <p data-i18n-html="help.s2.home"><b>安全回零</b>：六轴以受限速度回到 0°。勾选「安全回零前先闭合夹爪」时，J7 先以 3 rad/s 为速度上限闭合，到位后六轴再回零。取消勾选时保持夹爪开口。</p>
@@ -717,11 +787,11 @@ export DEEPSEEK_API_KEY='替换成你的 Key'
   </dialog>
 
   <script src="./js/pwa.js?v=20261103-deepseek01"></script>
-  <script src="./js/i18n.js?v=20261227-zero1"></script>
+  <script src="./js/i18n.js?v=20261227-studio3"></script>
   <script src="./js/ros/rebot-ros-client.js?v=20261227-rs2"></script>
-  <script src="./js/control-mode.js?v=20261227-console1"></script>
+  <script src="./js/control-mode.js?v=20261227-studio1"></script>
   <script src="./js/camera-window.js?v=20261227-console1"></script>
-  <script src="./js/ros/rebot-ros-ui.js?v=20261227-zero1"></script>
+  <script src="./js/ros/rebot-ros-ui.js?v=20261227-studio3"></script>
   <template id="console-scripts">
     <script src="./lib/three-r128.min.js"></script>
     <script src="./lib/STLLoader-umd.js"></script>
@@ -730,8 +800,9 @@ export DEEPSEEK_API_KEY='替换成你的 Key'
     <script src="./js/wrist-camera.js?v=20261227-tcp1"></script>
     <script src="./js/tcp-kinematics.js?v=20261227-pose1"></script>
     <script src="./js/tcp-gizmo.js?v=20261227-pose1"></script>
-    <script src="./js/joint-callouts.js?v=20261227-console2"></script>
-    <script src="./js/rebot-sim.js?v=20261227-zero1"></script>
+    <script src="./js/joint-callouts.js?v=20261227-studio1"></script>
+    <script src="./js/pose-library.js?v=20261227-studio3"></script>
+    <script src="./js/rebot-sim.js?v=20261227-studio3"></script>
     <script src="./js/ros/leader-model.js?v=20261007-leader02"></script>
     <script src="./js/ros/rebot-leader-ui.js?v=20261007-leader02"></script>
     <script src="./js/motorbridge/rebot-motorbridge-client.js?v=20260812-rs-ctrl32"></script>

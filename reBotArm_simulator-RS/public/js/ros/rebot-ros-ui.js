@@ -8,7 +8,7 @@
   function loadTargetKey() {
     try {
       const value = localStorage.getItem(TARGET_STORAGE_KEY);
-      return ROS_TARGETS[value] ? value : 'simulation';
+      return Object.hasOwn(ROS_TARGETS, value) ? value : 'simulation';
     } catch (_) {
       return 'simulation';
     }
@@ -18,6 +18,7 @@
   const TARGET = ROS_TARGETS[TARGET_KEY];
   const NS = TARGET.namespace;
   const URL_STORAGE_KEY = 'rebotarm.ros.url';
+  const SWITCH_URL_KEY = 'rebotarm.rs.ros.switchUrl';
   function loadSavedUrl() { try { return localStorage.getItem(URL_STORAGE_KEY) || ''; } catch (_) { return ''; } }
   function saveUrl(url) { try { localStorage.setItem(URL_STORAGE_KEY, url); } catch (_) {} }
   const OPEN_GRIPPER_M = 0.10;
@@ -86,8 +87,8 @@
 
   const els = {
     target: document.getElementById('ros-target'),
-    targetTitle: document.getElementById('ros-target-title'),
     url: document.getElementById('ros-url'),
+    urlError: document.getElementById('ros-url-error'),
     connect: document.getElementById('ros-connect'),
     disconnect: document.getElementById('ros-disconnect'),
     safeDisconnect: document.getElementById('ros-safe-disconnect'),
@@ -141,17 +142,33 @@
  if (!window.ReBotRosClient || !els.connect) return;
 
   if (els.target) {
-    els.target.value = TARGET_KEY;
-    els.target.addEventListener('change', () => {
-      const next = els.target.value;
-      if (!ROS_TARGETS[next] || next === TARGET_KEY) return;
+    function showActiveTarget() {
+      for (const radio of els.target.querySelectorAll('input')) radio.checked = radio.value === TARGET_KEY;
+    }
+    showActiveTarget();
+    els.target.addEventListener('change', event => {
+      const next = event.target.value;
+      if (!Object.hasOwn(ROS_TARGETS, next) || next === TARGET_KEY) return;
       if (client.connected || (client.socket && client.socket.readyState === WebSocket.CONNECTING)) {
-        els.target.value = TARGET_KEY;
+        showActiveTarget();
         setMessage(t('msg.switchTargetFirst'));
         writeLog('连接期间禁止切换真机/仿真目标', 'warn');
         return;
       }
-      try { localStorage.setItem(TARGET_STORAGE_KEY, next); } catch (_) {}
+      try {
+        localStorage.setItem(TARGET_STORAGE_KEY, next);
+      } catch {
+        showActiveTarget();
+        setMessage(t('ros.targetStorage'));
+        return;
+      }
+      // The client, topic names and subscriptions are bound to one target per page.
+      // Keep an unsent edit in this tab only, separate from the saved endpoint.
+      if (!openCameras) {
+        try { sessionStorage.setItem(SWITCH_URL_KEY, els.url.value); } catch {}
+      }
+      els.target.disabled = true;
+      els.connect.disabled = true;
       if (openCameras) window.history.replaceState(null, '', window.location.pathname);
       window.location.reload();
     });
@@ -161,7 +178,6 @@
     element.dataset.i18n = key;
     element.textContent = t(key);
   }
-  setTranslatedLabel(els.targetTitle, TARGET_KEY === 'hardware' ? 'ros.hardwareTitle' : 'ros.simTitle');
   if (els.safeHomeCloseFirstRow) els.safeHomeCloseFirstRow.hidden = TARGET_KEY !== 'hardware';
   if (els.safetySection) els.safetySection.hidden = TARGET_KEY !== 'hardware';
   if (els.teachHardwareRecord) els.teachHardwareRecord.hidden = TARGET_KEY !== 'hardware';
@@ -175,6 +191,12 @@
     const scheme = window.location.protocol === 'https:' ? 'wss' : 'ws';
     const sameHost = `${scheme}://${window.location.hostname || 'localhost'}:9090`;
     els.url.value = openCameras ? sameHost : (loadSavedUrl() || sameHost);
+    if (!openCameras) {
+      try {
+        els.url.value = sessionStorage.getItem(SWITCH_URL_KEY) ?? els.url.value;
+        sessionStorage.removeItem(SWITCH_URL_KEY);
+      } catch {}
+    }
     els.url.placeholder = sameHost;
   }
   const client = new window.ReBotRosClient({ namespace: NS, url: els.url ? els.url.value : '' });
@@ -660,6 +682,17 @@
     return { announce, sync, reset, update, lastFrame, setSources };
   }
 
+  function updateConnectionControls(state) {
+    const online = state === 'open' || client.connected;
+    const busy = online || state === 'connecting';
+    els.target.disabled = busy;
+    els.url.readOnly = busy;
+    els.connect.hidden = online;
+    els.connect.disabled = busy;
+    els.disconnect.hidden = !online;
+    els.disconnect.disabled = !online;
+  }
+
   client.addEventListener('status', (event) => {
     const detail = event.detail || {};
     if (detail.state === 'closed') {
@@ -671,8 +704,7 @@
     if (detail.state === 'open') syncCameraPreview();
    setStatus(detail.state, detail.message);
     updateSimulationPresetFeedbackMode();
-    els.connect.disabled = detail.state === 'connecting' || detail.state === 'open';
-    els.disconnect.disabled = detail.state === 'connecting' || detail.state === 'closed' || detail.state === 'error';
+    updateConnectionControls(detail.state);
    if (detail.state !== 'connecting') {
       writeLog(detail.message || detail.state, detail.state === 'error' ? 'error' : detail.state === 'open' ? 'ok' : 'info');
     }
@@ -692,14 +724,47 @@
    }
   });
 
-  els.connect.addEventListener('click', () => {
-   const nextUrl = els.url.value.trim();
-   if (!canConnectWebSocketUrl(nextUrl)) return;
-    saveUrl(nextUrl);
-   client.autoReconnect = true;
-    client.connect(nextUrl);
- });
- els.disconnect.addEventListener('click', disconnectRos);
+  function addressError(key) {
+    setTranslatedLabel(els.urlError, key);
+    els.urlError.hidden = false;
+    els.url.setAttribute('aria-invalid', 'true');
+    els.url.focus();
+  }
+  function clearAddressError() {
+    els.urlError.hidden = true;
+    els.urlError.textContent = '';
+    delete els.urlError.dataset.i18n;
+    els.url.removeAttribute('aria-invalid');
+  }
+  els.url.addEventListener('input', clearAddressError);
+  els.url.addEventListener('keydown', event => {
+    if (event.key === 'Enter' && !event.isComposing && !els.url.readOnly) {
+      event.preventDefault();
+      els.connect.click();
+    }
+  });
+  // The two actions share a location. Never treat the second click of a
+  // double-click as a request to perform the opposite action.
+  els.connect.addEventListener('click', event => {
+    if (event.detail > 1) return;
+    const nextUrl = els.url.value.trim();
+    if (!canConnectWebSocketUrl(nextUrl)) return;
+    clearAddressError();
+    try {
+      client.autoReconnect = true;
+      client.connect(nextUrl);
+      saveUrl(nextUrl);
+    } catch {
+      // The browser may reject a socket synchronously after "connecting".
+      client.autoReconnect = false;
+      updateConnectionControls('error');
+      setStatus('error', t('msg.wsOpenFailed'));
+      addressError('msg.wsOpenFailed');
+    }
+  });
+  els.disconnect.addEventListener('click', event => {
+    if (event.detail <= 1) return disconnectRos();
+  });
  window.addEventListener('pagehide', () => {
    stopCameraPreview();
    client.autoReconnect = false;
@@ -2428,9 +2493,7 @@
     els.gripperMode.textContent = gripperAssistActive
       ? t('ros.gripperModeAssist')
       : t('ros.gripperModeHolding');
-    els.gripperMode.style.color = gripperAssistActive
-      ? '#ffd27a'
-      : '#ffe0b0';
+    els.gripperMode.style.color = gripperAssistActive ? 'var(--amber)' : 'var(--secondary)';
   }
 
   async function runDiagnostics() {
@@ -2791,10 +2854,14 @@
   }
 
   function canConnectWebSocketUrl(url) {
-    if (window.location.protocol === 'https:' && /^ws:\/\//i.test(url)) {
-      const message = t('msg.httpsWsBlocked');
-      setStatus('error', message);
-      writeLog(message, 'error');
+    let endpoint;
+    try { endpoint = new URL(url); } catch {}
+    if (!endpoint || !['ws:', 'wss:', 'http:', 'https:'].includes(endpoint.protocol) || url.includes('#')) {
+      addressError('msg.invalidWsUrl');
+      return false;
+    }
+    if (window.location.protocol === 'https:' && ['ws:', 'http:'].includes(endpoint.protocol)) {
+      addressError('msg.httpsWsBlocked');
       return false;
     }
     return true;
@@ -4132,7 +4199,7 @@
     if (!count) return;
     const rms = Math.sqrt(sumSq / count);
     els.feedbackError.textContent = t('fb.errorMax', { max: (maxError * 180 / Math.PI).toFixed(2), joint: worstJoint || '', rms: (rms * 180 / Math.PI).toFixed(2) });
-    els.feedbackError.style.color = maxError < 0.035 ? '#d7fff4' : (maxError < 0.12 ? '#ffe0b0' : '#ffd1c9');
+    els.feedbackError.style.color = maxError < 0.035 ? 'var(--green)' : (maxError < 0.12 ? 'var(--amber)' : 'var(--red)');
   }
 
   function updateGravityStatus(active, detail, source) {
@@ -4153,7 +4220,7 @@
     if (detail && detail !== 'GRAVITY_COMP') {
       els.gravityStatus.textContent += ` / ${detail}`;
     }
-    els.gravityStatus.style.color = nextActive ? '#d7fff4' : '#ffe0b0';
+    els.gravityStatus.style.color = nextActive ? 'var(--green)' : 'var(--amber)';
   }
 
   function maybeSendGripper(position) {

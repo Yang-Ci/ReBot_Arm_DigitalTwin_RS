@@ -14,6 +14,7 @@ function toolbar() {
   const document = { activeElement: null };
   const els = {
     stopPath: { hidden: true },
+    customPoses: { disabled: false },
     tcpFrame: { hidden: true },
     toggleDrag: { focus() { document.activeElement = this; } }
   };
@@ -73,9 +74,11 @@ test('Stop follows each local task and stays visible through overlapping ROS mot
     s[key] = value;
     s.updateStopButton();
     assert.equal(s.els.stopPath.hidden, false, key);
+    assert.equal(s.els.customPoses.disabled, true, key);
     s[key] = null;
     s.updateStopButton();
     assert.equal(s.els.stopPath.hidden, true, key);
+    assert.equal(s.els.customPoses.disabled, false, key);
   }
   s.playPath();
   s.updateStopButton();

@@ -1,6 +1,7 @@
 (function () {
   const MODES = ['motorbridge', 'ros'];
   const STORAGE_KEY = 'rebot-rs-control-mode-v2';
+  const modePicker = document.querySelector('.control-mode-tabs');
   const tabs = Array.from(document.querySelectorAll('[data-control-mode]'));
   const panels = Array.from(document.querySelectorAll('[data-control-mode-panel]'));
   const listeners = new Set();
@@ -10,6 +11,8 @@
   let activeMode = readStoredMode();
 
   function readStoredMode() {
+    // A saved direct session must not reopen while the mode picker is hidden.
+    if (modePicker.hidden) return 'ros';
     try {
       const stored = window.localStorage.getItem(STORAGE_KEY);
       return MODES.includes(stored) ? stored : 'ros';
@@ -47,7 +50,7 @@
     }
 
     try {
-      window.localStorage.setItem(STORAGE_KEY, nextMode);
+      if (!modePicker.hidden) window.localStorage.setItem(STORAGE_KEY, nextMode);
     } catch (error) {
       // Private browsing or a locked-down WebView may reject storage.
     }
@@ -60,6 +63,7 @@
   }
 
   function setMode(mode) {
+    if (modePicker.hidden && mode !== 'ros') return;
     if (!MODES.includes(mode) || mode === activeMode) return;
     applyMode(mode);
   }
@@ -86,8 +90,9 @@
   function showPanel(visible) {
     sidebar.hidden = !visible;
     toggle.setAttribute('aria-expanded', String(visible));
-    toggle.dataset.i18nTitle = visible ? 'panel.collapse' : 'panel.expand';
+    toggle.dataset.i18nTitle = toggle.dataset.i18nAria = visible ? 'panel.collapse' : 'panel.expand';
     toggle.title = window.rebotI18n.t(toggle.dataset.i18nTitle);
+    toggle.setAttribute('aria-label', toggle.title);
   }
   toggle.addEventListener('click', () => showPanel(sidebar.hidden));
   bindTabs(tabs, tab => {

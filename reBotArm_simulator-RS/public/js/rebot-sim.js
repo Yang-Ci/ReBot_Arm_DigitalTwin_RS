@@ -176,6 +176,7 @@
     teachExportText: document.getElementById('teach-export-text'),
     joints: document.getElementById('joint-controls'),
     presets: document.getElementById('preset-buttons'),
+    customPoses: document.getElementById('custom-poses'),
     planTrajectory: document.getElementById('plan-trajectory'),
     stopPath: document.getElementById('stop-path'),
     toggleDrag: document.getElementById('toggle-drag')
@@ -213,11 +214,17 @@
     Object.entries(presets).forEach(([key, preset]) => {
       const button = document.createElement('button');
       button.type = 'button';
+      button.dataset.preset = key;
       button.textContent = t(preset.label);
-      button.addEventListener('click', () => applyPreset(key, false, { source: 'preset' }));
+      button.addEventListener('click', () => applyPreset(key));
       els.presets.appendChild(button);
     });
 
+    if (window.createPoseLibrary) {
+      window.createPoseLibrary(els.customPoses, jointDefs, () => ({ ...currentAngles }), moveToPreset);
+    } else {
+      els.customPoses.hidden = true;
+    }
     jointControls = window.createJointCallouts(els.joints, jointDefs, editJoint);
   }
 
@@ -341,10 +348,20 @@
         varying vec2 ground;
         void main() {
           float fade = 1.0 - smoothstep(0.32, 1.52, length(ground - vec2(0.15, 0.0)));
-          gl_FragColor = vec4(0.36, 0.47, 0.58, 0.31 * fade);
+          gl_FragColor = vec4(0.46, 0.51, 0.60, 0.19 * fade);
         }`
     });
     scene.add(grid);
+
+    // Ground the base on the transparent stage using the existing key-light map.
+    const ground = new THREE.Mesh(
+      new THREE.PlaneGeometry(3.6, 3.6),
+      new THREE.ShadowMaterial({ color: 0x182235, opacity: 0.13, depthWrite: false })
+    );
+    ground.rotation.x = -Math.PI / 2;
+    ground.position.y = -0.001;
+    ground.receiveShadow = true;
+    scene.add(ground);
 
     mujocoSceneGroup = new THREE.Group();
     mujocoSceneGroup.name = 'mujoco-task-scene';
@@ -352,7 +369,7 @@
     const table = new THREE.Mesh(
       new THREE.BoxGeometry(TABLE_WIDTH, TABLE_THICKNESS, TABLE_DEPTH),
       new THREE.MeshStandardMaterial({
-        color: 0x575e5c,
+        color: 0x697181,
         map: createTableTexture(),
         roughness: 0.66,
         metalness: 0.08
@@ -820,34 +837,35 @@
     els.showGhost.addEventListener('change', updateGhostVisibility);
   }
 
-  function applyPreset(key, immediate) {
+  function applyPreset(key) {
     const preset = presets[key];
     if (!preset) return;
-    cancelTcpDrag();
     const next = {};
     jointDefs.forEach((joint, index) => {
       const raw = preset.angles[index] || 0;
       next[joint.name] = clamp(joint.unit === 'm' ? raw / 1000 : raw * DEG, joint.min, joint.max);
     });
-    const transitionDuration = immediate ? 1 : presetTransitionDurationMs(next);
+    moveToPreset(next, t(preset.label));
+  }
+
+  // Built-in and user poses share one motion path, in radians and metres.
+  function moveToPreset(next, label) {
+    cancelTcpDrag();
+    const transitionDuration = presetTransitionDurationMs(next);
     // When connected feedback drives the robot, show the preset as a target
     // and let measured joint positions move the solid model.
-    if (!immediate && (hardwareFeedbackDriven || simulationPresetFeedbackDriven)) {
+    if (hardwareFeedbackDriven || simulationPresetFeedbackDriven) {
       teachingPlayback = null;
       moveStart = 0;
       targetAngles = { ...next };
       updateGhostTarget(next);
       setGhostDisplay(true);
-      emitJointBatch(next, 'preset', t(preset.label), {
+      emitJointBatch(next, 'preset', label, {
         durationMs: transitionDuration
       });
       return;
     }
-    moveToAngles(next, transitionDuration, {
-      source: immediate ? 'init' : 'preset',
-      label: t(preset.label),
-      emitBatch: !immediate
-    });
+    moveToAngles(next, transitionDuration, { source: 'preset', label, emitBatch: true });
   }
 
   function presetTransitionDurationMs(next) {
@@ -2123,6 +2141,8 @@
   function updateStopButton() {
     const active = hasActiveMotion();
     if (els.planTrajectory && els.planTrajectory.disabled !== active) els.planTrajectory.disabled = active;
+    // Keep the Stop control reachable while a task runs.
+    if (els.customPoses && els.customPoses.disabled !== active) els.customPoses.disabled = active;
     const hidden = !active;
     if (els.stopPath.hidden === hidden) return;
     if (hidden && document.activeElement === els.stopPath) {
@@ -2315,8 +2335,9 @@
   function resize() {
     dragBounds = null;
     camera.aspect = getAspect();
-    // Maintain horizontal framing on portrait phones and narrow split views.
-    camera.fov = 2 * Math.atan(Math.tan(23 * DEG) * Math.max(1, 1.22 / camera.aspect)) * RAD;
+    // The bottom controls take vertical space on wide screens. Keep the same
+    // horizontal clearance for the joint readouts in narrow views.
+    camera.fov = 2 * Math.atan(Math.tan(23 * DEG) * Math.max(0.90, 1.22 / camera.aspect)) * RAD;
     camera.updateProjectionMatrix();
     renderer.setSize(els.host.clientWidth, els.host.clientHeight);
     invalidateScene();
@@ -2325,7 +2346,8 @@
   function resetCamera() {
     if (!camera) return;
     invalidateScene();
-    camera.position.set(-0.68, 0.67, 0.86);
+    // Look across the bins toward the base, with the gripper facing the viewer.
+    camera.position.set(1.30, 0.635, -0.524);
     camera.lookAt(viewCenter);
     if (controls) {
       controls.target.copy(viewCenter);
@@ -2608,7 +2630,8 @@
       renderer.getSize(viewSize);
       const { x: width, y: height } = viewSize;
       if (!height || !width) return;
-      const toolbar = width < 800 ? (width <= 630 && height > 440 ? 100 : 58) : 8;
+      // View tools live in the app bar. Only the narrow drag hint sits above the TCP.
+      const toolbar = width <= 534 ? 52 : 8;
       const focal = height * 0.5 * cam.projectionMatrix.elements[5];
       const top = Math.max(0, height / 2 - tcpGizmo.extent(viewSize) - toolbar) / focal;
       const bottom = (height / 2 - Math.min(70, height * 0.18)) / focal;

@@ -2,7 +2,6 @@
   'use strict';
 
   const t = window.rebotI18n.t;
-  const colors = ['#68cef7', '#62dbb3', '#f4ce76', '#f7a571', '#f398b9', '#93afff', '#c9a4fa'];
   const svgNS = 'http://www.w3.org/2000/svg';
 
   // Each joint owns a single native range. Both the ROS fallback and the
@@ -49,7 +48,8 @@
       const card = document.createElement('div');
       card.className = 'joint-control';
       card.dataset.joint = joint.name;
-      card.style.setProperty('--joint-color', colors[index]);
+      const color = 'var(--joint-' + (index + 1) + ')';
+      card.style.setProperty('--joint-color', color);
       card.innerHTML = '<button type="button" class="joint-head" aria-expanded="false">' +
         '<span class="joint-name"></span><span class="joint-description"></span>' +
         '<strong class="joint-value"></strong></button>' +
@@ -69,7 +69,7 @@
       const line = document.createElementNS(svgNS, 'line');
       const dot = document.createElementNS(svgNS, 'circle');
       dot.setAttribute('r', '3.5');
-      trace.style.color = colors[index];
+      trace.style.color = color;
       trace.setAttribute('visibility', 'hidden');
       trace.append(line, dot);
       lines.append(trace);

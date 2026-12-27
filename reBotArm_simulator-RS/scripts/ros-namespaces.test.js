@@ -25,10 +25,15 @@ function consoleFixture(target, withPlacementHooks = false, search = '') {
       append(child) { this.children.push(child); },
       replaceChildren(...children) { this.children = children; },
       showModal() { this.open = true; },
-      prepend() {}, getAttribute() { return null; }
+      prepend() {}, focus() {}, getAttribute() { return null; },
+      setAttribute(name, value) { this[name] = value; },
+      removeAttribute(name) { delete this[name]; }
     });
     return elements.get(id);
   }
+  const radios = ['simulation', 'hardware'].map(value => ({ value, checked: false }));
+  element('ros-target').querySelectorAll = () => radios;
+  const storage = new Map([['rebotarm.rs.ros.target', target]]);
   const displayed = [];
   const presetFeedbackModes = [], gripperAnimations = [];
   let clock = 1000;
@@ -53,7 +58,7 @@ function consoleFixture(target, withPlacementHooks = false, search = '') {
     close() { this.readyState = 3; this.dispatchEvent(new Event('close')); }
   }
   const window = {
-    location: { protocol: 'http:', hostname: 'ros-host', search }, addEventListener() {},
+    location: { protocol: 'http:', hostname: 'ros-host', search, reload() { this.reloaded = true; } }, addEventListener() {},
     IntersectionObserver: class {
       constructor(callback) { this.callback = callback; }
       observe(canvas) { previewObservers.set(canvas, this.callback); }
@@ -70,10 +75,10 @@ function consoleFixture(target, withPlacementHooks = false, search = '') {
     }
   };
   const context = vm.createContext({
-    window, EventTarget, Event, CustomEvent: BrowserCustomEvent, console,
+    window, URL, EventTarget, Event, CustomEvent: BrowserCustomEvent, console,
     document: { getElementById: element, createElement: tag => element(tag + elements.size),
       querySelector() { return null; }, querySelectorAll() { return []; } },
-    localStorage: { getItem(key) { return key === 'rebotarm.rs.ros.target' ? target : null; } },
+    localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) },
     performance: { now() { return clock; } },
     setTimeout, clearTimeout, requestAnimationFrame() { return 1; }, cancelAnimationFrame() {},
     WebSocket: TestSocket
@@ -116,12 +121,84 @@ function consoleFixture(target, withPlacementHooks = false, search = '') {
       element(id).checked = checked;
       listeners.get(`${id}:change`)();
     },
-    element, placement: window.__placementTest,
-    click(id) { return listeners.get(`${id}:click`)(); },
+    element, storage, radios, placement: window.__placementTest,
+    selectTarget(value) {
+      for (const radio of radios) radio.checked = radio.value === value;
+      listeners.get('ros-target:change')({ target: radios.find(radio => radio.checked) });
+    },
+    click(id, detail = 1) { return listeners.get(`${id}:click`)({ detail }); },
     setVisual(angles) { visualAngles = { ...angles }; },
     frame(ms) { clock += ms; const queued = [...frames.values()]; frames.clear(); queued.forEach(callback => callback(clock)); },
     advance(ms) { clock += ms; } };
 }
+
+test('an invalid address never reuses an earlier endpoint or locks the form', () => {
+  const ui = consoleFixture('simulation');
+  const address = ui.element('ros-url');
+  for (const url of ['', '  ', 'ws://localhost:99999', 'ws://host/#fragment']) {
+    address.value = url;
+    ui.click('ros-connect');
+    assert.equal(ui.element('ros-url-error').hidden, false);
+    assert.equal(address['aria-invalid'], 'true');
+    assert.ok(!address.readOnly);
+    assert.equal(ui.sockets.length, 0);
+  }
+  address.value = 'ws://robot:9090';
+  ui.client.connect = () => {
+    ui.client._emitStatus('connecting', 'connecting');
+    throw new Error('WebSocket unavailable');
+  };
+  ui.click('ros-connect');
+  assert.equal(ui.element('ros-connect').disabled, false);
+  assert.equal(ui.element('ros-target').disabled, false);
+  assert.equal(address.readOnly, false);
+  assert.equal(ui.element('ros-url-error').textContent, 'msg.wsOpenFailed');
+});
+
+test('a double-click on the shared connection button never triggers the opposite action', async () => {
+  const ui = consoleFixture('simulation');
+  ui.click('ros-connect');
+  ui.sockets[0].open();
+  await ui.click('ros-disconnect', 2);
+  assert.equal(ui.client.connected, true);
+  await ui.click('ros-disconnect', 1);
+  ui.click('ros-connect', 2);
+  assert.equal(ui.client.connected, false);
+  assert.equal(ui.sockets.length, 1);
+});
+
+test('target selection persists only the chosen namespace and never opens a socket', () => {
+  const ui = consoleFixture('simulation');
+  assert.deepEqual(ui.radios.map(r => r.checked), [true, false]);
+  ui.selectTarget('hardware');
+  assert.equal(ui.storage.get('rebotarm.rs.ros.target'), 'hardware');
+  assert.equal(ui.window.location.reloaded, true);
+  assert.equal(ui.element('ros-connect').disabled, true);
+  assert.equal(ui.sockets.length, 0);
+});
+
+test('ROS target and address stay locked until disconnected, even during a pending connection', () => {
+  const ui = consoleFixture('hardware');
+  const { element, client, sockets } = ui;
+  client.connect('ws://ros-host:9090');
+  for (const online of [false, true]) {
+    if (online) sockets[0].open();
+    assert.equal(element('ros-target').disabled, true);
+    assert.equal(element('ros-url').readOnly, true);
+    assert.equal(element('ros-connect').hidden, online);
+    assert.equal(element('ros-disconnect').hidden, !online);
+    ui.selectTarget('simulation');
+    assert.deepEqual(ui.radios.map(r => r.checked), [false, true]);
+    assert.equal(ui.storage.get('rebotarm.rs.ros.target'), 'hardware');
+    assert.equal(client.namespace, 'rebot_arm_rs');
+    assert.ok(!ui.window.location.reloaded);
+  }
+  client.disconnect();
+  assert.equal(element('ros-target').disabled, false);
+  assert.equal(element('ros-url').readOnly, false);
+  assert.equal(element('ros-connect').hidden, false);
+  assert.equal(element('ros-disconnect').hidden, true);
+});
 
 test('simulation enable and feedback stay on the control socket while preview is stalled', async () => {
   const { client, sockets, showPreview, window } = consoleFixture('simulation');
