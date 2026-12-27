@@ -42,7 +42,10 @@ class TestModelConsistency(unittest.TestCase):
         for part in step["contacts"]:
             self.assertEqual(counts[part["mesh"]], part["triangles"])
         contacts = [geom for geom in model.iter("geom") if geom.get("group") == "3"]
-        self.assertEqual(len(contacts), 516)
+        cameras = json.loads((ROOT / "config/wrist_cameras.json").read_text(encoding="utf8"))
+        expected = [p["mesh"] for p in step["contacts"]]
+        expected.extend(name for camera in cameras.values() for name in camera["contacts"])
+        self.assertCountEqual([geom.get("name") for geom in contacts], expected)
         self.assertEqual({geom.get("mesh") for geom in contacts}, set(counts))
 
     def test_joint_axes_and_limits_match_urdf(self):

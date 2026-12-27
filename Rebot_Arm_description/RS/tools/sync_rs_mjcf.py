@@ -10,19 +10,16 @@ INERTIA_ORDER = ("ixx", "iyy", "izz", "ixy", "ixz", "iyz")
 
 
 def pose(joint):
-    """URDF fixed-axis XYZ roll, pitch, yaw to MuJoCo wxyz at the original precision."""
+    """Keep the source translation and convert fixed-axis XYZ angles to MuJoCo wxyz."""
     x, y, z = (float(value) / 2 for value in joint["rpy"].split())
     cx, cy, cz = cos(x), cos(y), cos(z)
     sx, sy, sz = sin(x), sin(y), sin(z)
     quat = (cx*cy*cz + sx*sy*sz, sx*cy*cz - cx*sy*sz,
             cx*sy*cz + sx*cy*sz, cx*cy*sz - sx*sy*cz)
 
-    def format_vector(values):
-        return " ".join(f"{float(x):.7f}".rstrip("0").rstrip(".") for x in values)
-
-    attrs = {"pos": format_vector(joint["xyz"].split())}
+    attrs = {"pos": joint["xyz"]}
     if any((x, y, z)):
-        attrs["quat"] = format_vector(quat)
+        attrs["quat"] = " ".join(f"{v:.16g}" if abs(v) > 1e-16 else "0" for v in quat)
     return attrs
 
 

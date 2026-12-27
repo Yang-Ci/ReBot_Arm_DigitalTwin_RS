@@ -1,5 +1,7 @@
 """Shared B601-RS data for the CAD pipeline and both XML exporters (standard library)."""
 from collections import defaultdict
+import csv
+from decimal import Decimal
 import json
 from pathlib import Path
 from xml.etree import ElementTree as ET
@@ -55,6 +57,48 @@ def import_mechanism(source):
     return {"name": robot.attrib["name"], "links": links}
 
 
+def retain_step_frames(links, calibrated):
+    """Preserve the corrected joint frames when importing a legacy SW export."""
+    with URDF.with_suffix(".csv").open(encoding="utf-8-sig", newline="") as stream:
+        rows = {row["Link Name"]: row for row in csv.DictReader(stream)}
+
+    def vector(value):
+        return tuple(map(Decimal, value.split()))
+
+    def restore(name, field):
+        # Only replace an unmodified export field. In particular, a measured
+        # change to xyz does not preclude correcting a rounded right angle.
+        row, joint = rows[name], links[name]["joint"]
+        if joint["parent"] != row["Parent"] or joint["name"] != row["Joint Name"]:
+            return False
+        columns = "XYZ" if field == "xyz" else ("Roll", "Pitch", "Yaw")
+        if vector(joint[field]) != tuple(Decimal(row["Joint Origin " + k]) for k in columns):
+            return False
+        joint[field] = calibrated[name]["joint"][field]
+        return True
+
+    link1 = links["link1"]
+    j2 = links["link2"]["joint"]
+    old = vector(link1["joint"]["xyz"])
+    if restore("link1", "xyz"):
+        # COM and J2 are both expressed in link1. Changing its origin must
+        # preserve their world positions, including any new J2 measurement.
+        offset = [a - b for a, b in zip(old, vector(link1["joint"]["xyz"]))]
+
+        def translated(value):
+            return " ".join(str(x + d) for x, d in zip(vector(value), offset))
+
+        link1["com"] = translated(link1["com"])
+        if not restore("link2", "xyz") and j2["parent"] == "link1":
+            j2["xyz"] = translated(j2["xyz"])
+    elif old == vector(calibrated["link1"]["joint"]["xyz"]):
+        restore("link2", "xyz")
+
+    restore("link4", "xyz")
+    for name in ("link2", "link5", "link6", "gripper_end"):
+        restore(name, "rpy")
+
+
 def description(source=None):
     data = read_json(DESCRIPTION)
     if source is not None:
@@ -62,6 +106,7 @@ def description(source=None):
         # Keep the SDK coordinate order even if the CAD exporter reorders links.
         if imported["links"].keys() == data["links"].keys():
             imported["links"] = {name: imported["links"][name] for name in data["links"]}
+            retain_step_frames(imported["links"], data["links"])
         data.update(imported)
     return data
 

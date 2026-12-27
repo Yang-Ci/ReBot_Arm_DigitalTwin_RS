@@ -235,15 +235,17 @@ ROS 2 节点发现范围默认是 `LOCALHOST`。只有其他电脑上的 ROS 节
 
 真机默认以 20 Hz 刷新测量缓存、60 Hz 发布 ROS 状态、125 Hz 发送 MIT 命令。进入重力补偿时增益平滑过渡，J7 默认低阻随动，退出后保持位置。配置和默认增益见 [rebotarm_hardware.yaml](rebotarm_ros2_RS/src/rebotarm_bringup/config/rebotarm_hardware.yaml)。
 
-关节与惯量来自 [B601-RS 实测 URDF](https://github.com/Yang-Ci/Rebot_Arm_description/blob/f0243460beaf7a76298ef412d61f00a3df15d520/RS/urdf/ReBot_Arm_RS.urdf)，总质量 **6.5503 kg**，每侧手指 **55.9 g**，单指行程 **0–50 mm**。
+质量、惯量和关节限位来自 [B601-RS 实测 URDF](https://github.com/Yang-Ci/Rebot_Arm_description/blob/f0243460beaf7a76298ef412d61f00a3df15d520/RS/urdf/ReBot_Arm_RS.urdf)，总质量 **6.5503 kg**，每侧手指 **55.9 g**，单指行程 **0–50 mm**。
 
 URDF、网页、RViz 和 MuJoCo 共用[官方 STEP 装配树生成的 42 个显示网格](DEVELOPER_GUIDE_ZH.md#零件分色与装饰片)，保留黑色底板、8 片银色装饰片和夹爪的独立运动件。[查看渲染图](docs/images/rs-step.png)。
 
-MuJoCo 依据 RS STEP 生成 311 个底座与连杆碰撞分片，保留底板安装槽、腕部支架间隙和电机台阶。[查看碰撞模型前后对比与姿态扫描结果](DEVELOPER_GUIDE_ZH.md#整臂碰撞与机构复核)。
+MuJoCo 依据 RS STEP 生成 379 个底座与连杆碰撞分片，保留底板安装槽、J3 卡箍圆角、腕部支架间隙和电机台阶。[查看碰撞模型前后对比与姿态扫描结果](DEVELOPER_GUIDE_ZH.md#整臂碰撞与机构复核)。
 
-J7 当前按 **0–100 mm 总开口对应 0–5 rad 电机角度** 换算。实际净开口待量产机复核，详见[夹爪开口与电机角度核对单](docs/RS_GRIPPER_MAPPING_ZH.md)。
+J1 至 J6 已按官方 STEP 的电机轴线对齐。旧模型的 J1 偏心约 1.045 mm，升级后建议复核按基座坐标保存的抓取点和手眼标定。[查看轴心校正与复测结果](docs/RS_GRIPPER_MAPPING_ZH.md#j1-旋转轴心偏差)。
 
-夹爪由一个电机驱动两根反向齿条。下图隐藏外壳，用黑点标出小齿轮的转角。MuJoCo 的掌座、两指、齿条和四块硅胶垫共使用 109 个 RS 碰撞分片。[查看碰撞图和传动参数](DEVELOPER_GUIDE_ZH.md#rs-夹爪传动与碰撞)。
+J7 当前按 **0–100 mm 总开口对应 0–5 rad 电机角度** 换算。实际净开口待量产机复核，详见[夹爪开口与电机角度核对单](docs/RS_GRIPPER_MAPPING_ZH.md#j7-夹爪开口与电机角度)。
+
+夹爪由一个电机驱动两根反向齿条。下图隐藏外壳，用黑点标出小齿轮的转角。MuJoCo 的掌座、两指、齿条和四块硅胶垫共使用 113 个 RS 碰撞分片。[查看碰撞图和传动参数](DEVELOPER_GUIDE_ZH.md#rs-夹爪传动与碰撞)。
 
 ![RS 小齿轮驱动两根齿条反向运动](docs/images/rs-pinion.gif)
 

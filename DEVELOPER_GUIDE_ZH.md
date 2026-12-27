@@ -373,7 +373,7 @@ flowchart TD
     M -->|零位坐标| L[连杆局部三角面]
     A --> L
     L --> V[42 个分色 STL]
-    L --> H[420 个凸包]
+    L --> H[492 个凸包]
     A --> G[齿距、啮合相位和传动比]
     M --> D[共享模型数据]
     G --> D
@@ -391,10 +391,10 @@ flowchart TD
 | 输入 | [官方 B601-RS v1.0 STEP](https://github.com/Seeed-Projects/reBot-DevArm/blob/ca8fa17e5e8b2581dcf0c4d31f8ef95064e66f13/hardware/reBot_B601_RS/reBot_B601_RS_v1.0_20260625.step) 的文件名与 SHA-256 记录在 [rs_step.json](Rebot_Arm_description/RS/config/rs_step.json)。`instances` 统计零件实例，`solids` 统计各网格包含的实体，同一零件可以包含多个实体。 |
 | 读取装配 | [rs_step.py](Rebot_Arm_description/RS/tools/rs_step.py) 递归累积 XCAF 实例变换，同一零件定义只剖分一次。电机盲孔若缺失锥底三角面，用 CAD 锥顶和已有孔缘补面。 |
 | 归属与上色 | [rs_geometry.py](Rebot_Arm_description/RS/tools/rs_geometry.py) 将 STEP 的 X、Y、Z 映射到 ROS 的 −X、Z、Y，再按 URDF 零位转入局部坐标。STEP 只含通用金属色，`FINISH`、装配分组和零件名决定材质归属，`rs_model.json` 中的 `materials` 提供 RGBA 与 MuJoCo 表面参数。对有多个实体的饰板和滑块，按封闭体积区分主体和嵌件。 |
-| 复核 | 263 个实例生成 42 个显示网格和 420 个碰撞网格，其中底座与六段连杆占 311 个，夹爪占 109 个。底板 `1-BASE-PLATE` 为黑色，8 片 `2-CD` 使用独立银色并保留车纹。远处的细纹可能出现摩尔纹。两块根级腕板归入 `link4`。 |
+| 复核 | 263 个实例生成 42 个显示网格和 492 个碰撞网格，其中底座与六段连杆占 379 个，夹爪占 113 个。底板 `1-BASE-PLATE` 为黑色，8 片 `2-CD` 使用独立银色并保留车纹。远处的细纹可能出现摩尔纹。两块根级腕板归入 `link4`。 |
 | 输出 | [统一入口](Rebot_Arm_description/RS/tools/build_rs_finishes.py) 同步 `step_*.stl`、碰撞 XML、STEP 清单和两种模型描述。[相机转换](Rebot_Arm_description/RS/tools/build_wrist_cameras.py) 单独写入 [wrist](Rebot_Arm_description/RS/mjcf/wrist/) 引用文件、相机碰撞和切换配置。 |
 
-在仓库根目录运行。下面的版本组合在 Python 3.13 下验证过。下载同一提交的整机文件，将 `STEP` 指向本地路径。替换 CAD 后，先核对装配树名称、零位和夹爪运动，再更新测试里的预期数量。更换清单后重启网页服务。
+在仓库根目录运行。下面的版本组合在 Python 3.13 下验证过。下载同一提交的整机文件，将 `STEP` 指向本地路径。替换 CAD 后，核对装配树名称、零位轴线、夹爪运动及碰撞分片。更换清单后重启网页服务。
 
 ```bash
 python3 -m pip install cadquery-ocp-novtk==8.0.1.1.0 numpy scipy
@@ -416,18 +416,18 @@ python3 -m unittest discover -s Rebot_Arm_description/RS/tests -p "test_model_*.
 
 **碰撞细节**
 
-肩部支架的沉头槽、J2 侧板开孔、前臂折弯和腕部定子孔都按实际轮廓分片。插头可进入定子孔，夹爪掌座可接近肩部轴承座。J2 两侧各四颗螺钉和 J5 输出法兰的六颗螺钉单独参与接触。底座外壁的凸台与加强筋、J1 主轴台阶和腕板内侧轴座分别切分。没有增加整对连杆的屏蔽。
+肩部支架的沉头槽、J2 侧板开孔、前臂折弯和腕部定子孔都按实际轮廓分片。插头可进入定子孔，夹爪掌座可接近肩部轴承座。J2 两侧各四颗螺钉和 J5 输出法兰的六颗螺钉单独参与接触。底座外壁的凸台与加强筋、J1 主轴台阶和腕板内侧轴座分别切分。J1 定子板下段轴孔按 36 个扇区切分，电机输出端的中心孔沿网格内缘分片。J1 左侧板的六颗外露螺钉可以与相机支架接触。J2 至 J4 插头的台阶和腕部电机端面的三处凹槽均单独处理，避免凸包跨过间隙。没有增加整对连杆的屏蔽。
 
 ![紫色为 D405 机身及支架的碰撞体，青蓝色为夹指，橙色为硅胶垫](docs/images/rs-wrist-contacts.png)
 
-腕部相机的碰撞体由 [相机生成脚本](Rebot_Arm_description/RS/tools/build_wrist_cameras.py) 从对应 URDF 的安装网格和机身网格生成。支架按夹座、斜臂、托架和两侧导轨分片，D405 夹座按弧形底面和侧耳分层。UVC32 的板、镜筒与玻璃独立建模。按 `C` 切换时只有所选型号参与碰撞。相机没有额外质量或惯量，UVC32 板卡沿用示意模型。
+腕部相机的碰撞体由 [相机生成脚本](Rebot_Arm_description/RS/tools/build_wrist_cameras.py) 从对应 URDF 的安装网格和机身网格生成。支架按夹座、斜臂、托架和两侧导轨分片，D405 夹座按弧形底面和侧耳分层。D435i 和 Gemini 2 的共用夹座在台阶处分层。UVC32 的板、镜筒与玻璃独立建模。按 `C` 切换时只有所选型号参与碰撞。相机没有额外质量或惯量，UVC32 板卡沿用示意模型。
 
 | 腕部装配 | 启用的碰撞体 | 与运动夹指组件的最小距离 |
 |---|---:|---:|
-| D405 | 21 | 4.33 mm |
-| D435i | 29 | 4.40 mm |
-| Gemini 2 | 29 | 4.40 mm |
-| UVC32 | 17 | 4.39 mm |
+| D405 | 25 | 4.33 mm |
+| D435i | 38 | 4.40 mm |
+| Gemini 2 | 38 | 4.40 mm |
+| UVC32 | 19 | 4.39 mm |
 
 距离按两指总开口 0 至 100 mm、每 1 mm 一次，用 `mj_geomDistance` 直接求取，包含夹指安装板。另用场景中的方块逐个接触相机凸包，检查切换后隐藏型号是否仍会产生接触。
 
@@ -440,6 +440,8 @@ python3 -m pip install mujoco numpy python-fcl
 python3 Rebot_Arm_description/RS/tools/check_rs_contacts.py --seed 523 --samples 7500 --tools
 python3 Rebot_Arm_description/RS/tools/check_rs_contacts.py --seed 991 --samples 2500 --tools
 python3 Rebot_Arm_description/RS/tools/check_rs_contacts.py --seed 2026 --samples 2500 --tools
+python3 Rebot_Arm_description/RS/tools/check_rs_contacts.py --seed 601 --samples 10000 --tools
+python3 Rebot_Arm_description/RS/tools/check_rs_contacts.py --seed 1227016 --samples 10000 --tools
 ```
 
 | 原两批 5,000 组姿态的 75,000 次连杆对检查 | 首次拆分前 | 首次拆分后 | 当前模型 |
@@ -448,15 +450,17 @@ python3 Rebot_Arm_description/RS/tools/check_rs_contacts.py --seed 2026 --sample
 | MuJoCo 报接触，三角面未相交 | 168 | 5 | 0 |
 | `link2/link5` 检出的 184 次表面相交 | 0 | 184 | 184 |
 
-| 三批共 12,500 组姿态 | 对比次数 | 两边均检出 | 多报 | 漏检 |
+| 四批共 22,500 组姿态 | 对比次数 | 两边均检出 | 多报 | 漏检 |
 |---|---:|---:|---:|---:|
-| 底座及六段连杆 | 187,500 | 3,467 | 0 | 0 |
-| 掌座和双指对机械臂 | 250,000 | 1,929 | 0 | 0 |
-| 四款相机对机械臂 | 300,000 | 2,436 | 0 | 0 |
+| 底座及六段连杆 | 337,500 | 6,432 | 0 | 0 |
+| 掌座和双指对机械臂 | 450,000 | 3,455 | 0 | 0 |
+| 四款相机对机械臂 | 540,000 | 4,451 | 0 | 0 |
 
-三批姿态均用于修正和回归，结果只反映这些静态样本。三角面检查不覆盖完全包容、连续运动、环境碰撞或制造误差。扫描姿态可能穿过机械臂或桌面，不能用作真机目标。
+前四批共比较 1,327,500 次。第五批使用种子 `1227016`，另取 10,000 组姿态复核 [J3 卡箍](docs/RS_GRIPPER_MAPPING_ZH.md#底板与-j3-卡箍的临界接触)。按 STEP 圆角细分耳片后，原来影响整臂判断的一处提前接触已消除。第五批 590,000 次对比中，两种方法均检出 6,832 次，仅凸包检出 11 次，仅三角面相交 0 次。剩余差异涉及的 10 个姿态都还有其他部件相交。
 
-**J1 轴心待复核。** 在底座坐标系中，STEP 电机和转子的圆柱轴线通过平面坐标 (0, 0) mm，RS URDF 的 J1 原点平面坐标为 (−0.3428, −0.9868) mm，相差约 1.045 mm。当前保留 URDF 关节链，以保持 ROS 与 MuJoCo 正运动学一致。后续应核对基座坐标基准和安装图，再决定是否联动修正 J1、J2 与安装变换。
+五批样本都用于模型调整或回归，结果只反映这些静态样本。三角面检查不覆盖完全包容、连续运动、环境碰撞或制造误差。扫描姿态可能穿过机械臂或桌面，不能用作真机目标。
+
+**六轴校正与碰撞复核**　J1 已移到底板孔组中心，J2 原点、`link1` 质心和网格局部坐标随之换算。J2 至 J6 的轴线按 STEP 复核，URDF 与 MJCF 共用[同一套关节参数](Rebot_Arm_description/RS/config/rs_model.json)。上表记录校正并细分碰撞体后的结果。[轴线测试](Rebot_Arm_description/RS/tests/test_joint_frames.py)还会检查转子是否绕电机中心旋转。旧版偏心对 TCP 和接触判断的影响见[模型与真机问题核对单](docs/RS_GRIPPER_MAPPING_ZH.md#j1-旋转轴心偏差)。
 
 #### DM 与 RS 的夹爪坐标
 
@@ -471,7 +475,7 @@ python3 Rebot_Arm_description/RS/tools/check_rs_contacts.py --seed 2026 --sample
 
 共享 URDF 以 `gripper_joint1` 为主动关节，`pinion_joint` 用 `mimic` 驱动小齿轮和转子。它们的惯量已计入掌部。MeshCat 开启 Pinocchio 的 `mimic` 解析。控制 SDK 在构建动力学模型时锁定这个无独立惯量的显示关节，保留 8 维关节向量，兼容 Pinocchio 4.1 的正动力学与重力导数计算。
 
-当前控制接口继续按 **100 mm 总开口对应 J7 电机 5 rad** 换算。下表将电机命令与 STEP 从动齿轮的仿真转角分列，差异见[夹爪开口与电机角度核对单](docs/RS_GRIPPER_MAPPING_ZH.md)。
+当前控制接口继续按 **100 mm 总开口对应 J7 电机 5 rad** 换算。下表将电机命令与 STEP 从动齿轮的仿真转角分列，差异见[夹爪开口与电机角度核对单](docs/RS_GRIPPER_MAPPING_ZH.md#j7-夹爪开口与电机角度)。
 
 | 两指总开口 | 单指位移 | J7 电机命令 | STEP 小齿轮相对闭合位转角 |
 |---:|---:|---:|---:|
@@ -485,7 +489,7 @@ MuJoCo 保留 7 路驱动。物理模式通过 `rack_pinion` 关联 `joint_left`
 
 ![掌座为灰色，左右指为青色与蓝色，硅胶接触面为橙色](docs/images/rs-gripper-contacts.png)
 
-掌座包含 25 个凸包，左右夹指各有 42 个。橙色硅胶垫单独接触物体。闭合时，STEP 硅胶每侧越过中面约 0.077 mm，显示网格保留原形，刚性碰撞面止于中面。两根齿条各按 27 个齿顶的相邻中点切分，保留齿间间隙。内部传动采用理想联动。沿齿宽中间截面每 0.1 mm 检查一次，校正后每侧齿面的最大重叠面积约 0.009 mm²。该模型适合验证开合、抓取与释放，无法预测齿面载荷或磨损。
+掌座包含 27 个凸包，后盖的窄边单独切分。左右夹指各有 43 个凸包。橙色硅胶垫单独接触物体。闭合时，STEP 硅胶每侧越过中面约 0.077 mm，显示网格保留原形，刚性碰撞面止于中面。每根齿条把背板与 27 个齿分开，再沿相邻齿顶的中点切分，保留齿间间隙。内部传动采用理想联动。沿齿宽中间截面每 0.1 mm 检查一次，校正后每侧齿面的最大重叠面积约 0.009 mm²。该模型适合验证开合、抓取与释放，无法预测齿面载荷或磨损。
 
 [回归测试](rebotarm_ros2_RS/src/rebotarm_mujoco_rs/test/test_step_gripper.py) 检查零位、轴向、齿距、行程、动态跟踪和 45 mm 方块抓放。安装 MuJoCo、NumPy、SciPy 和 pytest 后，在仓库根目录运行以下命令。
 

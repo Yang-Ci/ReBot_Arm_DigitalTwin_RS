@@ -42,6 +42,26 @@ def numbers(values):
     return " ".join(f"{value:.12g}" for value in values)
 
 
+def clamp_pieces(layer, variant, lo, hi, width):
+    """Keep the two ears separate below the shoulder of each camera mount."""
+    wide = variant in ("d435i", "gemini2")
+    steps = [26, 30, 34] if variant == "d405" else [38] if wide else []
+    heights = [lo, *steps, hi]
+    for k, (a, b) in enumerate(zip(heights, heights[1:])):
+        section = slab(layer, 2, a, b)
+        if a >= 30:  # solid shoulder above the two ears
+            for j, sign in enumerate((-1, 1)):
+                yield f"mount_shoulder_{k}_{j}", cut(section, 1, 0., sign)
+            continue
+        for side, tag in ((-1, "back"), (1, "front")):
+            ear = cut(section, 0, -96., side)
+            # The wide bracket's concave rear seat crosses the centre line.
+            # Follow its crown with 1 mm strips instead of filling the arc.
+            edges = [-width, -2, -1, 1, 2, width] if wide and side < 0 else [-width, 0, width]
+            for j, (left, right) in enumerate(zip(edges, edges[1:])):
+                yield f"mount_{tag}_{k}_{j}", slab(ear, 1, left, right)
+
+
 def contact_pieces(surfaces, variant):
     """Split the clamp, angled support and camera cradle in the palm frame (mm)."""
     mount, = surfaces.pop("mount")
@@ -53,15 +73,13 @@ def contact_pieces(surfaces, variant):
         edges = [-width, 0, width]
         if width > 40:  # the wide RealSense/Gemini cradle has two projecting ears
             edges = [-width, -40, -20, 0, 20, 40, width]
+        if i == 0:
+            yield from clamp_pieces(layer, variant, lo, hi, width)
+            continue
         for j, (left, right) in enumerate(zip(edges, edges[1:])):
             piece = slab(layer, 1, left, right)
             label = f"mount_{i}_{j}"
-            if i == 0 and variant == "d405":
-                # The clamp follows a curved seat with two narrow side ears.
-                heights = [lo, 26, 30, 34, hi]
-                for k, (a, b) in enumerate(zip(heights, heights[1:])):
-                    yield label if not k else f"{label}_seat_{k}", slab(piece, 2, a, b)
-            elif lo == 95 and (left >= 40 or right <= -40):
+            if lo >= 91 and (left >= 40 or right <= -40):
                 # Separate the two inclined rails on each side of the wide
                 # cradle. A single hull closes the slot between the rails.
                 piece[:, :, 0] -= .6 * piece[:, :, 2]

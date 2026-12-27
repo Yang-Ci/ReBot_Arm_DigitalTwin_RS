@@ -2,9 +2,13 @@
 
 ## B601-RS arm and gripper geometry
 
-[rs_model.json](config/rs_model.json) stores the joint frames, limits and inertial data
+[rs_model.json](config/rs_model.json) stores the joint limits and inertial data
 imported from the [measured RS URDF](https://github.com/Yang-Ci/Rebot_Arm_description/blob/f0243460beaf7a76298ef412d61f00a3df15d520/RS/urdf/ReBot_Arm_RS.urdf)
-alongside the shared finish palette. Both arm exporters use this configuration.
+alongside the shared finish palette. Both exporters use the same [STEP-aligned
+joint frames](../../docs/RS_GRIPPER_MAPPING_ZH.md#j1-旋转轴心偏差). The J1 origin is
+on the motor axis. The centre of mass of `link1` and the J2 origin are expressed
+in this corrected frame. The original [SolidWorks CSV](urdf/ReBot_Arm_RS.csv)
+identifies the legacy transforms when importing an upstream URDF.
 
 The `step_*` visual meshes and the arm and gripper contact hulls are derived from
 [Seeed's B601-RS v1.0 assembly](https://github.com/Seeed-Projects/reBot-DevArm/blob/ca8fa17e5e8b2581dcf0c4d31f8ef95064e66f13/hardware/reBot_B601_RS/reBot_B601_RS_v1.0_20260625.step).

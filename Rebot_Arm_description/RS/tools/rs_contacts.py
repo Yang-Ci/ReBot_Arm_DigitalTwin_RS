@@ -45,13 +45,17 @@ def hull(triangles):
     return faces
 
 
-def ring_sectors(triangles, center, count):
+def xz_rotation(angle):
+    c, s = np.cos(angle), np.sin(angle)
+    return np.array([[c, 0, -s], [0, 1, 0], [s, 0, c]])
+
+
+def ring_sectors(triangles, center, count, *, phase=0.):
     """Clip around a Y-axis bore, preserving its inner rim in the convex pieces."""
     step = 2 * np.pi / count
     for i in range(count):
-        angle = i * step
-        c, s = np.cos(angle), np.sin(angle)
-        rotation = np.array([[c, 0, -s], [0, 1, 0], [s, 0, c]])
+        angle = phase + i * step
+        rotation = xz_rotation(angle)
         local = cut((triangles - center) @ rotation, 2, 0., 1)
         # Shear the second radial edge onto Z = 0 for half-space clipping.
         slope = np.tan(step)
@@ -63,11 +67,14 @@ def ring_sectors(triangles, center, count):
 
 def arm_pieces(link, parts):
     """Keep separate rails, motor housings, stops and sockets in their own hulls."""
+    # On J2, J3 and J4 the leftmost XT30 faces towards negative STEP X.
+    socket = min((p for p in parts if p.name == "9-XT30_2_2-V1"),
+                 key=lambda p: p.center[0], default=None)
     counts = Counter()
     for part in parts:
-        # Model the projecting hub bolts, the six screws in open cheek slots
-        # and J2 screw heads. Other fasteners remain inside the housing.
-        bolt = link == "link1" and part.name == "7-HM4-16" and part.center[1] < 75.
+        # The six M4x16 screws through the left cheek project 2 mm beyond
+        # the bearing boss. Include them along with the vertical hub bolts.
+        bolt = link == "link1" and part.name == "7-HM4-16"
         bolt |= link == "link1" and part.name == "7-HM4-8" and abs(part.center[2]) > 33
         bolt |= link == "link2" and part.name in {"7-HM3-8", "7-HM3-30"} and part.center[0] < 0
         # Six exposed screw heads on the J5 output flange.
@@ -112,11 +119,25 @@ def arm_pieces(link, parts):
                     tab = cut(cut(tabs, 0, 0., x), 2, 0., z)
                     yield f"{label}_tab_{int(x > 0)}_{int(z > 0)}", part, tab
             continue
+        if part.name == "9-M-RS06" and link == "base_link":
+            # The output face above the case has an open, chamfered 14 mm bore.
+            # Follow the STEP rim, one wedge per edge, to retain the inner lip.
+            yield label, part, cut(t, 1, 67., -1)
+            cap = cut(t, 1, 67.00001, 1)
+            rim = np.unique(cap[cap[:, :, 1] == cap[:, :, 1].max()], axis=0)
+            rim = rim[np.hypot(rim[:, 0], rim[:, 2]) < 8.]
+            phase = np.arctan2(rim[0, 2], rim[0, 0])
+            for i, sector in enumerate(ring_sectors(cap, np.zeros(3), len(rim), phase=phase)):
+                yield f"{label}_rim_{i}", part, sector
+            continue
         if part.name == "2-RSM1-STATOR-2":
-            # Separate the 25 mm counterbore from the smaller hole below it.
-            for section, count, faces in (("", 24, cut(t, 1, 72., -1)),
+            # Centre the lower sectors on the plate symmetry axes. A 10-degree arc
+            # at R20.5 has 0.078 mm sagitta, within the STEP meshing tolerance.
+            for section, count, faces in (("", 36, cut(t, 1, 72., -1)),
                                           ("_lip", 24, cut(t, 1, 72.00001, 1))):
-                for i, sector in enumerate(ring_sectors(faces, [0., 0., 0.], count)):
+                phase = 0. if section else -np.pi / count
+                sectors = ring_sectors(faces, np.zeros(3), count, phase=phase)
+                for i, sector in enumerate(sectors):
                     yield label + section + (f"_{i}" if i else ""), part, sector
             continue
         if part.name.startswith("2-RSM2-STATOR-") and part.center[0] < 0:
@@ -136,7 +157,14 @@ def arm_pieces(link, parts):
         if part.name == "2-RSM5-STATOR":
             # The tip of the J2 connector can enter the 37 mm stator bore.
             for i, sector in enumerate(ring_sectors(t, [-99., 0., 0.], 24)):
-                yield label if not i else f"{label}_{i}", part, sector
+                name = label if not i else f"{label}_{i}"
+                if i in (0, 23):
+                    # The two centre sectors span both sides of the open web.
+                    # Split between the cheeks at X = -69 and -40 mm.
+                    yield name, part, cut(sector, 0, -54.5, -1)
+                    yield name + "_web", part, cut(sector, 0, -54.5, 1)
+                else:
+                    yield name, part, sector
             continue
         if part.name in ("2-RSM-ROTOR-L", "2-RSM-ROTOR-R"):
             # Split the bearing boss from the flat inner face of each cheek.
@@ -144,8 +172,10 @@ def arm_pieces(link, parts):
             cheek = cut(t, 2, side * 33.25, side)
             # Keep the wide foot out of the tapered section below the bearing.
             yield label, part, cut(cheek, 1, 110., 1)
-            yield label + "_foot", part, slab(cheek, 1, 80., 110.)
-            foot = cut(cheek, 1, 80., -1)
+            yield label + "_foot", part, slab(cheek, 1, 85., 110.)
+            # Follow the open slots to the rounded ends of the screw slots.
+            yield label + "_ledge", part, slab(cheek, 1, 83., 85.)
+            foot = cut(cheek, 1, 83., -1)
             yield label + "_web", part, cut(foot, 2, side * 35.25, -side)
             outer = cut(foot, 2, side * 35.25001, side)
             # Three open screw slots centred at -30, 0 and 30 mm.
@@ -160,10 +190,22 @@ def arm_pieces(link, parts):
                 yield label if not i else f"{label}_{i}", part, slab(t, 0, lo, hi)
             continue
         if part.name == "1-O-CLIP" and link == "link3":
-            # The clamp tabs stand out from the circular band on both sides.
-            yield label, part, slab(t, 0, -39.248, 15.248)
-            yield label + "_left", part, cut(t, 0, -39.248, -1)
-            yield label + "_right", part, cut(t, 0, 15.248, 1)
+            # The R1 fillet between the circular band and each flat tab is
+            # concave. A single hull across it touches the base plate early.
+            x = part.center[0]
+            radius, half_width, fillet = 31.5, 14.5, 1.
+            angle = np.arccos((half_width + fillet) / (radius + fillet))
+            tab = (radius + fillet) * np.sin(angle)
+            # Keep the existing band boundary. Split each root at the two
+            # tangencies and the midpoint of the STEP fillet arc.
+            offsets = (27.248, radius * np.sin(angle), tab - fillet * np.sin(angle / 2), tab)
+            yield label, part, slab(t, 0, x - offsets[0], x + offsets[0])
+            for sign, side in ((-1, "left"), (1, "right")):
+                name = f"{label}_{side}"
+                planes = [x + sign * u for u in offsets]
+                yield name, part, cut(t, 0, planes[-1], sign)
+                for suffix, a, b in zip(("shoulder", "fillet_0", "fillet_1"), planes, planes[1:]):
+                    yield f"{name}_{suffix}", part, slab(t, 0, min(a, b), max(a, b))
             continue
         if part.name == "2-RSM1-ROTOR-1":
             # The round shoulder is only 0.5 mm tall. Keep it separate from
@@ -190,17 +232,30 @@ def arm_pieces(link, parts):
         elif part.name in {"2-LINK-4_5-L", "2-LINK-4_5-R"}:
             # Separate the inner pivot boss from the flat wrist cheek.
             side = np.sign(part.center[2])
-            yield label, part, cut(t, 2, side * 33.25, side)
+            # The wrist flange flares out past the narrow web at the bolt line.
+            cheek = cut(t, 2, side * 33.25, side)
+            yield label, part, cut(cheek, 0, -57., 1)
+            yield label + "_flange", part, cut(cheek, 0, -57., -1)
             yield label + "_hub", part, cut(t, 2, side * 33.24999, -side)
             continue
-        elif part.name == "9-XT30_2_2-V1" and link == "link2" and part.center[0] < 0:
+        elif part is socket and link in ("link2", "link3", "link4"):
             # The narrow plug projects 3.2 mm beyond its mounting ears.
-            axis, plane = 0, t[:, :, 0].min() + 3.2
+            plane = t[:, :, 0].min() + 3.2
+            yield label, part, cut(t, 0, plane, 1)
+            yield label + "_end", part, cut(t, 0, plane - 1e-5, -1)
         elif part.name == "9-M-RS00" and link == "link5":
-            axis, plane = 0, t[:, :, 0].min() + 1.
+            # Three equally spaced recesses on the RS00 output face. Split
+            # across each pocket centre and at the inner edge of the spokes.
+            plane = t[:, :, 0].min() + 1.
+            yield label, part, cut(t, 0, plane, 1)
+            end = cut(t, 0, plane - 1e-5, -1)[:, :, [1, 0, 2]]
+            center = np.array([part.center[1], 0., 0.])
+            for i, sector in enumerate(ring_sectors(end, center, 6, phase=-np.pi / 6)):
+                angle = np.pi / 6 + (i // 2) * 2 * np.pi / 3
+                rot = xz_rotation(angle)
+                local = (sector - center) @ rot
+                for sign, name in ((-1, "hub"), (1, "end")):
+                    piece = cut(local, 0, 8., sign) @ rot.T + center
+                    yield f"{label}_{name}_{i}", part, piece[:, :, [1, 0, 2]]
         else:
             yield label, part, t
-            continue
-        # Assign any face lying on the split plane only to the wider section.
-        yield label, part, cut(t, axis, plane, 1)
-        yield label + "_end", part, cut(t, axis, plane - 1e-5, -1)

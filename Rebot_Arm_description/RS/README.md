@@ -37,6 +37,7 @@ RS/
 flowchart TD
   K[官方 URDF] -->|导入关节与惯量| P[rs_model.json · 机构与配色]
   S[官方 STEP 装配树] --> G[按连杆处理零件与碰撞面]
+  S -.->|核对六轴原点与方向| P
   P -->|闭合零位| G
   G --> D[rs_step.json · 网格与传动]
   P --> R[共享模型数据]
@@ -51,7 +52,7 @@ flowchart TD
   B --> T[MuJoCo · 整臂与抓取场景]
 ```
 
-两个导出器各自读取共享模型数据。URDF 对外部接触保留 40 个精细表面，MJCF 保留底座、连杆和夹爪的 420 个独立凸包。两端的碰撞几何都来自同一次 STEP 装配处理。腕部相机额外提供 96 个可切换的碰撞体。
+两个导出器各自读取共享模型数据。URDF 对外部接触保留 40 个精细表面，MJCF 保留底座、连杆和夹爪的 492 个独立凸包。两端的碰撞几何都来自同一次 STEP 装配处理。腕部相机额外提供 120 个可切换的碰撞体。
 
 | 要修改的内容 | 入口 |
 | --- | --- |
@@ -80,15 +81,17 @@ flowchart TD
 
 **URDF** 用 42 个网格显示整臂，其中 40 个同时用于表面碰撞。小齿轮和转子位于掌内，只参与显示。这样能保留槽口和夹指细节，代价是 MoveIt 需要处理约 130 万个三角面。原始 CSV 作为上游导出记录保留，运行时不读取其中的文件名和质量。
 
-**MuJoCo** 通过 MJCF `<include>` 读取三个碰撞文件。每个凸包独立参与检测，D435i 和 Gemini 2 共用 28 个支架网格。四款相机按所选型号切换。
+**MuJoCo** 通过 MJCF `<include>` 读取三个碰撞文件。每个凸包独立参与检测，D435i 和 Gemini 2 共用 37 个支架网格。四款相机按所选型号切换。
 
 | 部分 | 碰撞几何体数 | 独立网格数 | 文件 |
 | --- | ---: | ---: | --- |
-| 底座与六段连杆 | 311 | 311 | [arm.xml](meshes/collision/arm.xml) |
-| 掌部、齿条与两侧夹指 | 109 | 109 | [gripper.xml](meshes/collision/gripper.xml) |
-| 四款相机与支架 | 96 | 68 | [cameras.xml](meshes/collision/cameras.xml) |
+| 底座与六段连杆 | 379 | 379 | [arm.xml](meshes/collision/arm.xml) |
+| 掌部、齿条与两侧夹指 | 113 | 113 | [gripper.xml](meshes/collision/gripper.xml) |
+| 四款相机与支架 | 120 | 83 | [cameras.xml](meshes/collision/cameras.xml) |
 
-小齿轮通过 URDF `mimic` 跟随左指，MuJoCo 使用同一传动比。网页和 MeshCat 均可看到转动。SDK 动力学保留六轴和两指共 8 个独立坐标。控制端仍按总开口 100 mm 对应电机 5 rad 处理，[几何转角与电机角的区别](../../docs/RS_GRIPPER_MAPPING_ZH.md)待真机确认。
+底板与 J3 卡箍接近时，耳片和根部圆角分别参与碰撞检测。[临界姿态测试](tests/test_arm_contacts.py)同时检查保留间隙和转入接触两种情况，详见[卡箍复核记录](../../docs/RS_GRIPPER_MAPPING_ZH.md#底板与-j3-卡箍的临界接触)。
+
+小齿轮通过 URDF `mimic` 跟随左指，MuJoCo 使用同一传动比。网页和 MeshCat 均可看到转动。SDK 动力学保留六轴和两指共 8 个独立坐标。控制端仍按总开口 100 mm 对应电机 5 rad 处理，[几何转角与电机角的区别](../../docs/RS_GRIPPER_MAPPING_ZH.md#j7-夹爪开口与电机角度)待真机确认。
 
 ## 更新和验证
 
@@ -103,10 +106,14 @@ python3 "$RS/tools/build_rs_finishes.py" --check
 | --- | --- |
 | 调整配色、质量或关节限位 | 编辑 [rs_model.json](config/rs_model.json)，执行 `python3 "$RS/tools/build_rs_finishes.py"` |
 | 只导出一种格式 | 执行 `python3 "$RS/tools/sync_rs_urdf.py"` 或 `python3 "$RS/tools/sync_rs_mjcf.py"` |
-| 更新装配、连杆零位、夹爪传动或分片 | 用官方 STEP 和上游 URDF 重建，见下方命令 |
+| 更新装配、关节坐标系、夹爪传动或分片 | 用官方 STEP 重建局部网格和两种模型。需要同步上游参数时再加 `--urdf` |
 | 修改相机机身、支架或光学位置 | 按[相机说明](cameras/README.md)更新装配，执行 `python3 "$RS/tools/build_wrist_cameras.py"` |
 
-完整重建示例使用[开发指南中的 CAD 依赖](../../DEVELOPER_GUIDE_ZH.md#零件分色与装饰片)。仅更新 STEP 时可以省略 `--urdf`，脚本会保留现有的实测参数与调色板。
+轴线以[官方 STEP 的电机圆柱面](../../docs/RS_GRIPPER_MAPPING_ZH.md#j1-旋转轴心偏差)为基准。J1 通过底板孔组中心，`link1` 的局部质心和 J2 的原点已同步换算。J4 保留装配尺寸的小数位，J2、J5、J6 和 TCP 的直角变换使用双精度。改动关节坐标系后要重建局部网格，避免网格和转轴错位。
+
+仅更新 STEP 时可省略 `--urdf`，沿用 [rs_model.json](config/rs_model.json) 中的参数。导入上游 URDF 时，脚本用[原始 CSV](urdf/ReBot_Arm_RS.csv) 识别旧版关节原点和姿态，对仍为旧值的字段沿用本仓库的轴线校正，并将 `link1` 的质心及在旧坐标系中测得的 J2 原点换算到新坐标系。其他更新过的字段、质量和限位按输入导入。CSV 只在导入时使用。
+
+完整重建示例使用[开发指南中的 CAD 依赖](../../DEVELOPER_GUIDE_ZH.md#零件分色与装饰片)。
 
 ```bash
 STEP=/path/to/reBot_B601_RS_v1.0_20260625.step
@@ -118,4 +125,4 @@ python3 -m pytest -q "$RS/tests"
 
 模型测试使用 NumPy、MuJoCo 和 pytest。SDK 直接读取相对路径，ROS 2 使用 `./scripts/setup_rs_workspace.sh` 重新安装后从 `package://rebotarm_description/` 加载模型。
 
-[查看碰撞仿真对比](../../DEVELOPER_GUIDE_ZH.md#整臂碰撞与机构复核) · [夹爪电机角与开口的待确认项](../../docs/RS_GRIPPER_MAPPING_ZH.md)
+[查看碰撞仿真对比](../../DEVELOPER_GUIDE_ZH.md#整臂碰撞与机构复核) · [六轴对齐、J7 开口与相机配置核对单](../../docs/RS_GRIPPER_MAPPING_ZH.md)

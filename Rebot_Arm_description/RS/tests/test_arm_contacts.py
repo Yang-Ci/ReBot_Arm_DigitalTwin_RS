@@ -132,3 +132,60 @@ def test_palm_meets_j2_screw_but_rack_valleys_stay_open(model):
     hits = contacts([.88343782, .46943795, .29246919, -1.46909105, .65523745, -1.54488963], .04100234)
     assert not any(any(n.startswith("link2_") for n in pair) and
                    any(n.startswith("wrist_d405_") for n in pair) for pair in hits)
+
+
+def test_base_clearance_with_calibrated_axes(model):
+    # These folded poses have a positive FCL surface gap after centring J1.
+    # Check each pair directly, including both users of the shared camera mount.
+    samples = [
+        (("wrist_d435i_", "wrist_gemini2_"), [.94475840, 1.76970423, .02821968, .11822940, -.71939194, -1.89910025]),
+        (("link5_",), [-2.57297337, 2.67744474, .12320856, -1.41691485, -1.14990146, 1.87944436]),
+        (("link4_",), [.98214276, 2.46790437, .30503839, -.47664987, -.50403272, 1.94072734]),
+        (("gripper_end_",), [2.59122777, 1.08530871, .33731748, -1.38960654, .51150657, -2.19838826]),
+        (("link4_",), [-2.14040102, 2.77264203, .45184718, -.83492247, -.20847417, -.75928213]),
+        # Seed 601: two motor faces, a projecting plug and the curved camera seat.
+        (("link5_",), [1.80418559, 1.96034222, .22680935, -.15194319, -.04508093, .38665596]),
+        (("link5_",), [-2.72835761, 2.82017226, .09473597, -1.2582074, -.96280379, -.16946561]),
+        (("link3_",), [-.95474649, 2.34045484, .04026012, .16195429, -1.36653037, -1.05845733]),
+        (("wrist_d435i_", "wrist_gemini2_"), [.59207804, 2.96096274, .55165152, -1.05395615, -1.18885034, -1.06176069]),
+    ]
+    data = mj.MjData(model)
+    hulls = np.flatnonzero(model.geom_group == 3)
+    base = [i for i in hulls if model.geom_bodyid[i] == model.body("base_link").id]
+    for names, pose in samples:
+        data.qpos[:6] = pose
+        mj.mj_fwdPosition(model, data)
+        for prefix in names:
+            moving = [i for i in hulls if model.geom(i).name.startswith(prefix)]
+            gap = min(mj.mj_geomDistance(model, data, a, b, .01, None) for a in base for b in moving)
+            assert gap > 0, (prefix, pose, gap)
+
+
+def test_j3_clamp_clears_base_then_makes_contact(model):
+    # FCL seed 1227016, zero-based sample 5812. The plate edge clears
+    # the straight tab by 0.15455 mm, then meets it 1 mrad farther in.
+    data = mj.MjData(model)
+    data.qpos[:6] = [-1.46710370, 2.79060649, .44840991, .65848390, 1.17363306, .92080188]
+    mj.mj_fwdPosition(model, data)
+    plate = {i for i in range(model.ngeom) if model.geom(i).name.startswith("base_link_1_base_plate_")}
+    clamp = {i for i in range(model.ngeom) if model.geom(i).name.startswith("link3_1_o_clip_")}
+    gap = min(mj.mj_geomDistance(model, data, a, b, .005, None) for a in plate for b in clamp)
+    assert gap * 1000 == pytest.approx(.15455, abs=.01)
+    assert frozenset(("base_link", "link3")) not in pairs(model, data)
+
+    data.joint("joint3").qpos[0] -= .001
+    mj.mj_fwdPosition(model, data)
+    assert any(c.dist < 0 and plate.intersection(c.geom) and clamp.intersection(c.geom)
+               for c in data.contact)
+
+
+def test_uvc_mount_reaches_exposed_j1_screw(model):
+    # Static surface intersection from seed 601. The adjacent cheek itself
+    # is more than 1 mm away. Query the UVC mount even when D405 is selected.
+    data = mj.MjData(model)
+    data.qpos[:6] = [-.00660917, 3.13012545, .49552090, -1.18402650, -.11462705, 3.04026430]
+    mj.mj_fwdPosition(model, data)
+    hulls = np.flatnonzero(model.geom_group == 3)
+    screws = [i for i in hulls if model.geom(i).name.startswith("link1_7_hm4_16_")]
+    mount = [i for i in hulls if model.geom(i).name.startswith("wrist_uvc32_mount_")]
+    assert min(mj.mj_geomDistance(model, data, a, b, .01, None) for a in screws for b in mount) < 0

@@ -81,7 +81,7 @@
   </link>
   <link name="link1">
     <inertial>
-      <origin xyz="0.00817652280320541 0.00122584211922395 0.0331419658967293" rpy="0 0 0" />
+      <origin xyz="0.00783369280320541 0.00023901211922395 0.0331419658967293" rpy="0 0 0" />
       <mass value="0.4658" />
       <inertia ixx="0.00025207" ixy="0.00000000" ixz="-0.00002832" iyy="0.00015464" iyz="0.00000000" izz="0.00023416" />
     </inertial>
@@ -120,7 +120,7 @@
     </collision>
   </link>
   <joint name="joint1" type="revolute">
-    <origin xyz="-0.00034283 -0.00098683 0.075" rpy="0 0 0" />
+    <origin xyz="0 0 0.075" rpy="0 0 0" />
     <parent link="base_link" />
     <child link="link1" />
     <axis xyz="0 0 -1" />
@@ -189,7 +189,7 @@
     </collision>
   </link>
   <joint name="joint2" type="revolute">
-    <origin xyz="0.020343 0.027237 0.07" rpy="-1.5708 0 0" />
+    <origin xyz="0.02 0.02625 0.07" rpy="-1.5707963267948966 0 0" />
     <parent link="link1" />
     <child link="link2" />
     <axis xyz="0 0 1" />
@@ -327,7 +327,7 @@
     </collision>
   </link>
   <joint name="joint4" type="revolute">
-    <origin xyz="0.228 -0.072746 0.0045" rpy="0 0 0" />
+    <origin xyz="0.228 -0.0727461339178548 0.0045" rpy="0 0 0" />
     <parent link="link3" />
     <child link="link4" />
     <axis xyz="0 0 -1" />
@@ -385,7 +385,7 @@
     </collision>
   </link>
   <joint name="joint5" type="revolute">
-    <origin xyz="0.087 -0.048 -0.03075" rpy="-1.5708 0 0" />
+    <origin xyz="0.087 -0.048 -0.03075" rpy="-1.5707963267948966 0 0" />
     <parent link="link4" />
     <child link="link5" />
     <axis xyz="0 0 -1" />
@@ -410,7 +410,7 @@
     </collision>
   </link>
   <joint name="joint6" type="revolute">
-    <origin xyz="0.0365 0 0.048" rpy="0 1.5708 0" />
+    <origin xyz="0.0365 0 0.048" rpy="0 1.5707963267948966 0" />
     <parent link="link5" />
     <child link="link6" />
     <axis xyz="0 0 -1" />
@@ -457,7 +457,7 @@
     </collision>
   </link>
   <joint name="j_gripper_end" type="fixed">
-    <origin xyz="0 0 0.16621" rpy="3.1416 -1.5708 0" />
+    <origin xyz="0 0 0.16621" rpy="3.141592653589793 -1.5707963267948966 0" />
     <parent link="link6" />
     <child link="gripper_end" />
     <axis xyz="0 0 0" />
@@ -617,7 +617,7 @@
   <joint name="pinion_joint" type="revolute">
     <parent link="gripper_end" />
     <child link="gripper_pinion" />
-    <origin xyz="-0.09071017 -2.609e-07 -5.73e-07" />
+    <origin xyz="-0.09071 0.0 0.0" />
     <axis xyz="-1 0 0" />
     <limit effort="0" lower="0" upper="5.90553206725" velocity="1181.10641345" />
     <mimic joint="gripper_joint1" multiplier="118.110641345" offset="0" />

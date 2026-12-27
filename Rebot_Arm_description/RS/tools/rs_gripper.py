@@ -87,8 +87,13 @@ def finger_pieces(parts):
             tips = clusters(z[height < height.min() + .05], 1.)
             valleys = (tips[:-1] + tips[1:]) * .5
             edges = np.r_[z.min(), valleys, z.max()]
+            # Split at the root fillet. A single hull containing the full
+            # backing and one tooth extends past both sloping flanks.
+            root = side * (height.min() + 2.25)
+            yield "rack_back", part, cut(t, 1, root, side)
+            teeth = cut(t, 1, root, -side)
             for i, (lo, hi) in enumerate(zip(edges, edges[1:])):
-                yield f"rack_{i}", part, slab(t, 2, lo, hi)
+                yield f"rack_{i}", part, slab(teeth, 2, lo, hi)
         elif part.name == "6-SLIDER":
             yield "slider", part, t
 
@@ -105,7 +110,21 @@ def palm_pieces(parts):
                 # The central flare narrows to the 9 mm span at +/-40 mm.
                 cuts = [-edge, -85, -40, -32, -15, 15, 32, 40, 85, edge]
             for i, (lo, hi) in enumerate(zip(cuts, cuts[1:])):
-                yield f"{label}_{i}", part, slab(t, 2, lo, hi)
+                # The vertical walls of the centre boss belong to the boss
+                # only. Including them on the thin rails fills the reliefs.
+                if label == "base":
+                    if hi == -15:
+                        hi -= 1e-5
+                    if lo == 15:
+                        lo += 1e-5
+                piece = slab(t, 2, lo, hi)
+                name = f"{label}_{i}"
+                if label == "cover" and i in (2, 4):
+                    # Separate the narrow back from the flared front at its shoulder.
+                    yield name, part, cut(piece, 0, -209.6, 1)
+                    yield name + "_back", part, cut(piece, 0, -209.60001, -1)
+                else:
+                    yield name, part, piece
         elif part.name == "1-O-CLIP":
             # Keep the two clamping ears outside the circular band separate.
             yield "collar", part, slab(t, 1, 190.498, 244.994)

@@ -1,4 +1,5 @@
 """Regression tests for the two independent RS model exporters."""
+import csv
 import json
 from pathlib import Path
 import shutil
@@ -19,7 +20,7 @@ class TestModelExport(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         for file in ("config/rs_model.json", "config/rs_step.json", "tools/rs_model.py",
-                     "tools/sync_rs_urdf.py", "tools/sync_rs_mjcf.py", "tools/build_rs_finishes.py"):
+                     "urdf/ReBot_Arm_RS.csv", "tools/sync_rs_urdf.py", "tools/sync_rs_mjcf.py", "tools/build_rs_finishes.py"):
             target = self.root / file
             target.parent.mkdir(exist_ok=True)
             shutil.copyfile(ROOT / file, target)
@@ -60,6 +61,41 @@ class TestModelExport(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(file.name, result.stdout)
         self.assertEqual(file.read_bytes(), b"local edit")
+
+    def test_legacy_import_preserves_step_alignment_and_new_measurements(self):
+        # Reconstruct the original SolidWorks frames using the public CSV.
+        source = ET.parse(ROOT / URDF)
+        with (ROOT / URDF.with_suffix(".csv")).open(encoding="utf-8-sig", newline="") as f:
+            rows = {r["Link Name"]: r for r in csv.DictReader(f)}
+        for name in ("link1", "link2", "link3", "link4", "link5", "link6", "gripper_end"):
+            row = rows[name]
+            origin = source.find(f"joint[@name='{row['Joint Name']}']/origin")
+            for field, keys in (("xyz", "XYZ"), ("rpy", ("Roll", "Pitch", "Yaw"))):
+                origin.set(field, " ".join(row["Joint Origin " + k] for k in keys))
+        com = source.find("link[@name='link1']/inertial/origin")
+        com.set("xyz", "0.00817652280320541 0.00122584211922395 0.0331419658967293")
+        file = self.root / "legacy.urdf"
+        source.write(file, encoding="utf8")
+        self.export("build_rs_finishes.py", "--urdf", file)
+        self.export("build_rs_finishes.py", "--urdf", self.root / URDF, "--check")
+        for path in (URDF, MJCF, Path("config/rs_model.json")):
+            self.assertEqual((self.root / path).read_text(encoding="utf8"),
+                             (ROOT / path).read_text(encoding="utf8"))
+
+        # Later upstream measurements must survive the conversion.
+        com.set("xyz", "0.008 0.002 0.033")
+        source.find("joint[@name='joint2']/origin").set("xyz", "0.0204 0.0272 0.071")
+        source.find("joint[@name='joint4']/origin").set("xyz", "0.228 -0.07275 0.0045")
+        source.write(file, encoding="utf8")
+        self.export("build_rs_finishes.py", "--urdf", file)
+        updated = ET.parse(self.root / URDF)
+        self.assertEqual(updated.find("link[@name='link1']/inertial/origin").get("xyz"),
+                         "0.00765717 0.00101317 0.033")
+        self.assertEqual(updated.find("joint[@name='joint2']/origin").get("xyz"),
+                         "0.02005717 0.02621317 0.071")
+        self.export("build_rs_finishes.py", "--urdf", self.root / URDF, "--check")
+        self.assertEqual(updated.find("joint[@name='joint4']/origin").get("xyz"),
+                         "0.228 -0.07275 0.0045")
 
     def test_inertial_rotation_is_applied_once(self):
         upstream = ET.parse(ROOT / URDF)
