@@ -68,10 +68,11 @@
   }
 
   class WristCamera {
-    constructor(select, status, styleRobot) {
+    constructor(select, status, styleRobot, onChange) {
       this.select = select;
       this.status = status;
       this.styleRobot = styleRobot;
+      this.onChange = onChange;
       this.active = 'none';
       this.revision = 0;
       this.statusKey = 'wrist.none';
@@ -133,6 +134,7 @@
         if (next) this.wrist.add(next);
         if (nextGhost) this.ghostWrist.add(nextGhost);
         this.active = model;
+        this.onChange?.();
         try { localStorage.setItem(STORAGE_KEY, model); } catch (_) {}
         this.setStatus(model === 'none' ? 'wrist.none' : 'wrist.ready', model);
         return true;

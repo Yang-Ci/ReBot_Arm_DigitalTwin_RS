@@ -1,0 +1,92 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+const vm = require('node:vm');
+
+const root = path.join(__dirname, '../public');
+const source = fs.readFileSync(path.join(root, 'js/rebot-sim.js'), 'utf8');
+
+// Exercise the toolbar without loading the WebGL scene.
+function toolbar() {
+  const document = { activeElement: null };
+  const els = {
+    stopPath: { hidden: true },
+    tcpFrame: { hidden: true },
+    toggleDrag: { focus() { document.activeElement = this; } }
+  };
+  const state = {
+    document, els, rosMotionActive: false, animation: null, teachingPlayback: null,
+    moveStart: 0, moveSource: undefined, gripperMotion: null, dragMode: false,
+    cancelTcpDrag() {}, setGhostDisplay() {}, updateTeachingStatus() {}
+  };
+  vm.runInNewContext(source.slice(source.indexOf('  function playPath()'),
+    source.indexOf('  function updatePath(')), state);
+  return state;
+}
+
+test('TCP drag keeps its label and exposes the on/off state to the toolbar', () => {
+  const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+  const button = html.match(/<button\b[^>]*id="toggle-drag"[^>]*>[\s\S]*?<\/button>/)[0];
+  assert.match(button, /aria-pressed="false"/);
+  assert.match(button, /data-i18n="sim\.tcpDrag">TCP 拖拽<\/span>/);
+
+  const s = toolbar();
+  const attributes = new Map();
+  s.els.toggleDrag.setAttribute = (name, value) => attributes.set(name, value);
+  Object.assign(s, {
+    robot: null, getTcpPosition: () => null, t: key => key,
+    setDragStatus() {}, invalidateScene() {}
+  });
+  vm.runInNewContext(source.slice(source.indexOf('  function toggleDragMode()'),
+    source.indexOf('  function startTcpDrag(')), s);
+  for (const enabled of [true, false]) {
+    s.toggleDragMode();
+    s.updateStopButton();
+    assert.equal(s.dragMode, enabled);
+    assert.equal(attributes.get('aria-pressed'), String(enabled));
+    assert.equal(s.els.tcpFrame.hidden, !enabled);
+    assert.equal(s.els.stopPath.hidden, true);
+  }
+});
+
+test('Stop is hidden on load, during manual TCP drag, teaching capture and feedback', () => {
+  const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+  assert.match(html, /<button\b[^>]*id="stop-path"[^>]*\bhidden\b/);
+  const s = toolbar();
+  for (const state of [
+    {}, { dragMode: true }, { draggingTcp: true, teachingRecording: true },
+    { moveStart: 1, moveSource: 'ros', gripperMotion: { source: 'ros' } },
+    { moveSource: 'motorbridge' }
+  ]) {
+    Object.assign(s, state);
+    s.updateStopButton();
+    assert.equal(s.els.stopPath.hidden, true);
+  }
+});
+
+test('Stop follows each local task and stays visible through overlapping ROS motion', () => {
+  const s = toolbar();
+  for (const [key, value] of [['moveStart', 1], ['teachingPlayback', {}], ['gripperMotion', { source: 'ui' }]]) {
+    s[key] = value;
+    s.updateStopButton();
+    assert.equal(s.els.stopPath.hidden, false, key);
+    s[key] = null;
+    s.updateStopButton();
+    assert.equal(s.els.stopPath.hidden, true, key);
+  }
+  s.playPath();
+  s.updateStopButton();
+  assert.equal(s.els.stopPath.hidden, false);
+  s.rosMotionActive = true;
+  s.stopPath();
+  s.updateStopButton();
+  assert.equal(s.els.stopPath.hidden, false);
+  s.rosMotionActive = false;
+  s.document.activeElement = s.els.stopPath;
+  s.updateStopButton();
+  assert.equal(s.els.stopPath.hidden, true);
+  assert.equal(s.document.activeElement, s.els.toggleDrag);
+});

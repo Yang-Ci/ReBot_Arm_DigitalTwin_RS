@@ -55,7 +55,15 @@ def _resolve_urdf(urdf_path: str | None = None) -> Tuple[str, str]:
 
 def load_robot_model(urdf_path: str | None = None) -> pin.Model:
     path, _ = _resolve_urdf(urdf_path)
-    return pin.buildModelFromUrdf(path)
+    model = pin.buildModelFromUrdf(path)
+    # The RS pinion is a massless visual follower. Pinocchio 4.1 does not
+    # support mimic joints in ABA or gravity derivatives. Its inertia is
+    # already in the palm, so keep only the original independent coordinates.
+    if model.existJointName("pinion_joint") and model.existFrame("gripper_pinion"):
+        gear = model.getJointId("pinion_joint")
+        if model.inertias[gear].mass == 0:
+            model = pin.buildReducedModel(model, [gear], pin.neutral(model))
+    return model
 
 
 def get_end_effector_frame() -> str:
@@ -68,14 +76,14 @@ def get_joint_count() -> int:
 
 
 def get_joint_names(model: pin.Model) -> List[str]:
-    return [n for n, j in zip(model.names[1:], model.joints[1:]) if j.idx_q >= 0]
+    return [n for n, j in zip(model.names[1:], model.joints[1:]) if j.nq > 0]
 
 
 def get_joint_limits(model: pin.Model) -> List[Tuple[float, float]]:
     limits = []
     for name in get_joint_names(model):
-        jid = model.getJointId(name)
-        lo, hi = float(model.lowerPositionLimit[jid]), float(model.upperPositionLimit[jid])
+        idx = model.joints[model.getJointId(name)].idx_q
+        lo, hi = float(model.lowerPositionLimit[idx]), float(model.upperPositionLimit[idx])
         limits.append((-np.inf, np.inf) if np.isinf(lo) and np.isinf(hi) else (lo, hi))
     return limits
 

@@ -3,12 +3,13 @@
 <package format="3">
   <name>rebotarm_bringup</name>
   <version>0.3.0</version>
-  <description>Launch, configuration, and description files for reBotArm.</description>
+  <description>Launch, configuration and RViz files for reBotArm.</description>
   <maintainer email="support@example.com">reBotArm Maintainers</maintainer>
   <license>Apache-2.0</license>
 
   <buildtool_depend>ament_python</buildtool_depend>
 
+  <exec_depend>rebotarm_description</exec_depend>
   <exec_depend>launch</exec_depend>
   <exec_depend>launch_ros</exec_depend>
   <exec_depend>rebotarmcontroller</exec_depend>

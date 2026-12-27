@@ -9,10 +9,12 @@ from scipy.spatial.transform import Rotation
 
 from rebotarm_mujoco_rs.kinematics import ArmKinematics
 
+RS = Path(__file__).resolve().parents[4] / "Rebot_Arm_description/RS"
+
 
 @pytest.fixture(scope="module")
 def arm():
-    path = Path(__file__).resolve().parents[1] / "models/rs_grasp_scene.xml"
+    path = RS / "mjcf/rs_grasp_scene.xml"
     model = mujoco.MjModel.from_xml_path(str(path))
     return ArmKinematics(
         model, "gripper_end", [-0.04, 0, 0], tolerance=0.006,
@@ -69,8 +71,7 @@ def test_half_turn_is_not_mistaken_for_a_matched_pose(arm):
 
 
 def test_tcp_matches_bringup_urdf_at_zero_limits_and_random_poses(arm):
-    src = Path(__file__).resolve().parents[2]
-    urdf = ET.parse(src / "rebotarm_bringup/description/urdf/ReBot_Arm_RS.urdf")
+    urdf = ET.parse(RS / "urdf/ReBot_Arm_RS.urdf")
     joints = [urdf.find(f"./joint[@name='joint{i}']") for i in range(1, 7)]
     joints.append(urdf.find("./joint[@name='j_gripper_end']"))
     chain = []
@@ -91,3 +92,29 @@ def test_tcp_matches_bringup_urdf_at_zero_limits_and_random_poses(arm):
         # The MJCF stores rounded quaternions and link origins.
         np.testing.assert_allclose(tcp, position + rotation.apply(arm.offset), atol=1e-7, rtol=0)
         np.testing.assert_allclose(matrix, rotation.as_matrix(), atol=1e-7, rtol=0)
+
+def test_step_jaws_follow_rs_axes_and_racks():
+    model = mujoco.MjModel.from_xml_path(str(RS / "mjcf/rs_arm.xml"))
+    data = mujoco.MjData(model)
+    mujoco.mj_forward(model, data)
+    # Check the STEP solids in the palm frame. A swapped rack would have
+    # its short end attached to the opposite slider at the closed pose.
+    for side, sign in (("left", -1), ("right", 1)):
+        for finish, offset in (("pla_black", 0.01576), ("anodized_silver", -0.0136)):
+            mid = model.mesh(f"step_gripper_{side}_{finish}").id
+            gid, = np.flatnonzero(model.geom_dataid == mid)
+            start = model.mesh_vertadr[mid]
+            verts = model.mesh_vert[start:start + model.mesh_vertnum[mid]]
+            world = verts @ data.geom_xmat[gid].reshape(3, 3).T + data.geom_xpos[gid]
+            palm = data.body("gripper_end")
+            y = (world - palm.xpos) @ palm.xmat.reshape(3, 3)[:, 1]
+            assert (y.min() + y.max()) / 2 == pytest.approx(sign * offset, abs=0.0001)
+    before = data.geom_xpos.copy()
+    for joint in ("joint7", "joint_left", "joint_right"):
+        data.joint(joint).qpos[0] = 0.05
+    mujoco.mj_forward(model, data)
+    axis = data.body("gripper_end").xmat.reshape(3, 3)[:, 1]
+    for side, sign in (("left", -1), ("right", 1)):
+        body = model.body("gripper_" + side).id
+        delta = data.geom_xpos[model.geom_bodyid == body] - before[model.geom_bodyid == body]
+        assert np.allclose(delta, sign * 0.05 * axis, atol=1e-6)

@@ -34,7 +34,7 @@
 `reBotArm_control_py` Python 控制库封装为 ROS2 topic、service 和 action，
 作为二次开发、上层规划、可视化、重力补偿和单电机调试的统一入口。
 
-当前 RS URDF 使用实测质量和质心。模型总质量为 6.5503 kg，每侧夹爪手指为 55.9 g，滑动行程各为 0–50 mm。 [URDF 源文件](src/rebotarm_bringup/description/urdf/ReBot_Arm_RS.urdf)
+当前 RS URDF 使用实测质量和质心。模型总质量为 6.5503 kg，每侧夹爪手指为 55.9 g，滑动行程各为 0–50 mm。 [URDF 源文件](../Rebot_Arm_description/RS/urdf/ReBot_Arm_RS.urdf)
 
 当前工作空间包含五个 ROS2 包：
 
@@ -164,10 +164,10 @@ rebotarm_ros2_RS/
     │   │   ├── motor_passthrough.py
     │   │   ├── conversions.py
     │   │   └── examples/
+    ├── rebotarm_description/
     ├── rebotarm_bringup/
     │   ├── launch/
     │   ├── config/
-    │   ├── description/
     │   └── rviz/
     ├── rebotarm_moveit_config/
     │   ├── config/
@@ -667,10 +667,10 @@ sudo usermod -a -G dialout $USER
 
 ### RViz 模型不显示
 
-确认 URDF mesh 路径已经是：
+检查安装后的 URDF 中的网格路径。
 
 ```text
-package://rebotarm_bringup/description/...
+package://rebotarm_description/RS/meshes/visual/...
 ```
 
 ### FastDDS SHM 端口提示

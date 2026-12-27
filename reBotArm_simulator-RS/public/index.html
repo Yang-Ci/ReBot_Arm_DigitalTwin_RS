@@ -12,16 +12,21 @@
   <link rel="icon" type="image/png" href="./favicon.png">
   <link rel="apple-touch-icon" href="./favicon.png">
   <link rel="manifest" href="./manifest.webmanifest">
-  <link rel="stylesheet" href="./css/rebot-sim.css?v=20261227-console1">
+  <link rel="stylesheet" href="./css/rebot-sim.css?v=20261227-pose1">
   <link rel="stylesheet" href="./css/leader-teleop.css?v=20261007-leader02">
 </head>
 <body>
   <header class="app-bar top-hud">
     <div class="brand">
-      <svg class="brand-icon" viewBox="0 0 36 36" aria-hidden="true">
-        <path d="M3 31h17l-2-4H5zM8 26l2-8m5 8 1-7m-1-8 6-6m-2 10 7-6M27 9l3 5m-7-2 3 5m-2 4 1-4 5-3 4 2"/>
-        <circle cx="13" cy="15" r="5.5"/><circle cx="13" cy="15" r="1.2" fill="currentColor"/>
-        <circle cx="24" cy="6.5" r="3.5"/>
+      <svg class="brand-icon" width="40" height="40" viewBox="52 52 408 408" role="img" aria-label="Seeed Studio">
+        <!-- Both rows have very little red. Use it to hide the white paper while retaining the original RGB. -->
+        <filter id="seeed-transparent" color-interpolation-filters="sRGB">
+          <feColorMatrix values="1 0 0 0 0
+                                 0 1 0 0 0
+                                 0 0 1 0 0
+                                 -1.12 0 0 1.1 0"/>
+        </filter>
+        <image href="./favicon.png" width="512" height="512" filter="url(#seeed-transparent)"/>
       </svg>
       <h1>reBot Arm</h1>
       <span class="model-name">B601-RS</span>
@@ -77,7 +82,10 @@
   <main class="app-shell">
     <section class="viewport" id="viewport">
       <div id="scene-host" class="scene-host"></div>
-      <div id="drag-marker" data-i18n-title="app.dragTcp" class="drag-marker" title="拖拽 TCP"></div>
+      <div id="drag-marker" class="drag-marker" data-ros-only>
+        <svg id="tcp-gizmo" aria-hidden="true" width="1" height="1"></svg>
+        <span class="tcp-origin" data-i18n-title="app.dragTcp" title="拖动中心自由移动"></span>
+      </div>
       <div id="joint-controls" class="joint-callouts" data-ros-only data-model-control inert
            role="group" data-i18n-aria="joint.title" aria-label="关节控制"></div>
 
@@ -134,8 +142,8 @@
         </button>
       </div>
       <div class="drag-hud" id="drag-hud" data-ros-only>
-        <span data-i18n="app.dragTarget">拖拽目标</span>
-        <strong id="drag-status" data-i18n="app.dragDisabled">未启用</strong>
+        <span id="drag-action"></span>
+        <strong id="drag-status">未启用</strong>
       </div>
 
       <div class="pose-hud">
@@ -148,19 +156,31 @@
           </strong>
           <span>mm</span>
         </div>
+        <div class="tcp-attitude" data-i18n-title="sim.rpyTitle">
+          <span>RPY</span>
+          <span><b class="axis-x">R</b> <span id="tcp-roll">—</span></span>
+          <span><b class="axis-y">P</b> <span id="tcp-pitch">—</span></span>
+          <span><b class="axis-z">Y</b> <span id="tcp-yaw">—</span></span>
+        </div>
         <div class="reach-readout">
           <span data-i18n="app.reach">可达参考</span>
           <strong id="reach-state">—</strong>
         </div>
       </div>
       <div class="motion-toolbar" data-model-control data-ros-only inert>
+        <div id="tcp-frame" role="group" data-i18n-aria="sim.frame" aria-label="坐标系" hidden>
+          <button type="button" data-tcp-frame="base" aria-pressed="true"
+                  data-i18n="sim.baseFrame" data-i18n-title="sim.baseHint">基座</button>
+          <button type="button" data-tcp-frame="tool" aria-pressed="false"
+                  data-i18n="sim.toolFrame" data-i18n-title="sim.toolHint">工具</button>
+        </div>
         <button type="button" id="toggle-drag" aria-pressed="false">
           <svg class="icon" aria-hidden="true" viewBox="0 0 24 24">
             <path d="M12 2v20M2 12h20M9 5l3-3 3 3m-6 14 3 3 3-3M5 9l-3 3 3 3m14-6 3 3-3 3"/>
           </svg>
-          <span data-i18n="adv.drag">启用 TCP 拖拽</span>
+          <span data-i18n="sim.tcpDrag">TCP 拖拽</span>
         </button>
-        <button type="button" id="stop-path" data-i18n-title="adv.stop">
+        <button type="button" id="stop-path" data-i18n-title="adv.stop" hidden>
           <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor" stroke="none"/></svg>
           <span data-i18n="adv.stopShort">停止</span>
         </button>
@@ -696,20 +716,21 @@ export DEEPSEEK_API_KEY='替换成你的 Key'
   </dialog>
 
   <script src="./js/pwa.js?v=20261103-deepseek01"></script>
-  <script src="./js/i18n.js?v=20261227-console1"></script>
+  <script src="./js/i18n.js?v=20261227-pose1"></script>
   <script src="./js/ros/rebot-ros-client.js?v=20261227-rs2"></script>
   <script src="./js/control-mode.js?v=20261227-console1"></script>
   <script src="./js/camera-window.js?v=20261227-console1"></script>
-  <script src="./js/ros/rebot-ros-ui.js?v=20261227-console1"></script>
+  <script src="./js/ros/rebot-ros-ui.js?v=20261227-motion1"></script>
   <template id="console-scripts">
     <script src="./lib/three-r128.min.js"></script>
     <script src="./lib/STLLoader-umd.js"></script>
     <script src="./lib/ColladaLoader.js"></script>
     <script src="./lib/URDFLoader.js"></script>
-    <script src="./js/wrist-camera.js?v=20261009-rs-camera03"></script>
-    <script src="./js/tcp-kinematics.js?v=1"></script>
-    <script src="./js/joint-callouts.js?v=20261227-console1"></script>
-    <script src="./js/rebot-sim.js?v=20261227-console1"></script>
+    <script src="./js/wrist-camera.js?v=20261227-tcp1"></script>
+    <script src="./js/tcp-kinematics.js?v=20261227-pose1"></script>
+    <script src="./js/tcp-gizmo.js?v=20261227-pose1"></script>
+    <script src="./js/joint-callouts.js?v=20261227-console2"></script>
+    <script src="./js/rebot-sim.js?v=20261227-pose1"></script>
     <script src="./js/ros/leader-model.js?v=20261007-leader02"></script>
     <script src="./js/ros/rebot-leader-ui.js?v=20261007-leader02"></script>
     <script src="./js/motorbridge/rebot-motorbridge-client.js?v=20260812-rs-ctrl32"></script>

@@ -33,24 +33,12 @@ const USE_HTTPS = process.env.HTTPS === '1';
 const PORT = Number(process.env.PORT || (USE_HTTPS ? 3444 : 3002));
 const ROOT = __dirname;
 const PUBLIC_DIR = path.join(ROOT, 'public');
-const BRINGUP_DIR = path.resolve(
-  path.join(ROOT, '..', 'rebotarm_ros2_RS', 'src', 'rebotarm_bringup')
-);
 const ROBOT_VARIANT = 'b601_rs';
-const ROS_URDF_FILE = path.join(
-  BRINGUP_DIR,
-  'description',
-  'urdf',
-  'ReBot_Arm_RS.urdf'
-);
-const ROS_MESHES_DIR = path.join(BRINGUP_DIR, 'description', 'meshes_rs');
-const URDF_FILE = fs.existsSync(ROS_URDF_FILE)
-  ? ROS_URDF_FILE
-  : path.join(ROOT, 'description', 'urdf', 'ReBot_Arm_RS.urdf');
-const MESHES_DIR = fs.existsSync(ROS_MESHES_DIR)
-  ? ROS_MESHES_DIR
-  : path.join(ROOT, 'description', 'meshes_rs');
-const GRIPPER_MESHES_DIR = path.join(ROOT, 'split_meshes', 'grouped_gripper');
+const DESCRIPTION_DIR = path.resolve(ROOT, '../Rebot_Arm_description/RS');
+const CAMERA_DIR = path.join(DESCRIPTION_DIR, 'cameras');
+const URDF_FILE = path.join(DESCRIPTION_DIR, 'urdf', 'ReBot_Arm_RS.urdf');
+const MESHES_DIR = path.join(DESCRIPTION_DIR, 'meshes', 'visual');
+
 const DEFAULT_KEY_FILE = path.join(ROOT, '.certs', 'rebotarm-local-server.key');
 const DEFAULT_CERT_FILE = path.join(ROOT, '.certs', 'rebotarm-local-server.crt');
 
@@ -84,6 +72,7 @@ function sendJson(res, status, body) {
   send(res, status, JSON.stringify(body, null, 2), MIME_TYPES['.json']);
 }
 
+// Build the transfer bundle from the same URDF the browser parses.
 const getVisuals = createBundle(URDF_FILE, MESHES_DIR);
 
 function acceptsGzip(req) {
@@ -153,20 +142,14 @@ function sendFile(res, filePath) {
 
 function safePublicPath(urlPath) {
   const cleanPath = decodeURIComponent(urlPath.split('?')[0]);
-  const relative = cleanPath === '/' ? 'index.html' : cleanPath.replace(/^\/+/, '');
-  const filePath = path.resolve(path.join(PUBLIC_DIR, relative));
-  if (!filePath.startsWith(PUBLIC_DIR)) return null;
+  const prefix = '/models/wrist-cameras/';
+  const camera = cleanPath.startsWith(prefix);
+  const base = camera ? CAMERA_DIR : PUBLIC_DIR;
+  const relative = camera ? cleanPath.slice(prefix.length) :
+    (cleanPath === '/' ? 'index.html' : cleanPath.replace(/^\/+/, ''));
+  const filePath = path.resolve(base, relative);
+  if (!filePath.startsWith(base + path.sep)) return null;
   return filePath;
-}
-
-function sendMesh(res, filename) {
-  const safeName = path.basename(filename);
-  sendFile(res, path.join(MESHES_DIR, safeName));
-}
-
-function sendGripperMesh(res, filename) {
-  const safeName = path.basename(filename);
-  sendFile(res, path.join(GRIPPER_MESHES_DIR, safeName));
 }
 
 function getLanAddresses() {
@@ -244,22 +227,22 @@ function requestHandler(req, res) {
   }
 
   if (urlPath === '/api/urdf') {
-    sendFile(res, URDF_FILE);
+    // Use the same package URIs as the installed ROS description.
+    fs.readFile(URDF_FILE, 'utf8', (error, xml) => {
+      if (error) return send(res, 404, 'URDF not found');
+      send(res, 200, xml.replaceAll('../meshes/', 'package://rebotarm_description/RS/meshes/'),
+        MIME_TYPES['.xml']);
+    });
     return;
   }
 
   const meshMatch =
+    urlPath.match(/^\/api\/RS\/meshes\/visual\/(.+)$/) ||
     urlPath.match(/^\/api\/description\/b601_rs\/meshes\/(.+)$/) ||
     urlPath.match(/^\/api\/description\/meshes_rs\/(.+)$/) ||
     urlPath.match(/^\/api\/(?:description\/)?meshes\/(.+)$/);
   if (meshMatch) {
-    sendMesh(res, meshMatch[1]);
-    return;
-  }
-
-  const gripperMeshMatch = urlPath.match(/^\/api\/gripper_meshes\/(.+)$/);
-  if (gripperMeshMatch) {
-    sendGripperMesh(res, gripperMeshMatch[1]);
+    sendFile(res, path.join(MESHES_DIR, path.basename(meshMatch[1])));
     return;
   }
 
@@ -457,8 +440,8 @@ server.listen(PORT, () => {
   console.log(`  Local: ${protocol}://localhost:${PORT}`);
   lanAddresses.forEach((address) => console.log(`  LAN:   ${protocol}://${address}:${PORT}`));
   console.log(`  URDF:  ${protocol}://localhost:${PORT}/api/urdf`);
-  console.log(`  Mesh:  ${protocol}://localhost:${PORT}/api/description/meshes_rs/base_link.STL`);
-  console.log(`  Gripper meshes: ${GRIPPER_MESHES_DIR}`);
+  console.log(`  Mesh:  ${protocol}://localhost:${PORT}/api/RS/meshes/visual/step_base_link_base_black.stl`);
+
   console.log('----------------------------------------');
   console.log(`  URDF file: ${URDF_FILE}`);
   console.log(`  Mesh dir:  ${MESHES_DIR}`);

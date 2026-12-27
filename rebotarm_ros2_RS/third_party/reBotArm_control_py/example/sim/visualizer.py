@@ -52,11 +52,12 @@ class Visualizer:
         """
         urdf_path, pkg_dir = _resolve_urdf(urdf_path)
 
-        self._model = pin.buildModelFromUrdf(urdf_path)
+        self._model = pin.buildModelFromUrdf(urdf_path, mimic=True)
         self._data = self._model.createData()
 
         self._visual_model = pin.buildGeomFromUrdf(
-            self._model, urdf_path, pin.GeometryType.VISUAL, package_dirs=[pkg_dir]
+            self._model, urdf_path, pin.GeometryType.VISUAL,
+            package_dirs=[str(Path(urdf_path).resolve().parent), pkg_dir]
         )
         self._visual_data = self._visual_model.createData()
 

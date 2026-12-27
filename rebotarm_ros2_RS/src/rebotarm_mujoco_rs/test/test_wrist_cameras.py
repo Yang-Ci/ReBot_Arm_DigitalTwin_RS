@@ -8,9 +8,9 @@ from scipy.spatial.transform import Rotation
 
 from rebotarm_mujoco_rs.wrist_cameras import CAMERA_MODELS, WristCameraAssemblies
 
-PACKAGE = Path(__file__).resolve().parents[1]
-MODEL = PACKAGE / "models/rs_grasp_scene.xml"
-URDFS = PACKAGE.parents[2] / "reBotArm_simulator-RS/public/models/wrist-cameras/urdf"
+RS = Path(__file__).resolve().parents[4] / "Rebot_Arm_description/RS"
+MODEL = RS / "mjcf/rs_grasp_scene.xml"
+URDFS = RS / "cameras/urdf"
 
 
 @pytest.fixture
@@ -75,3 +75,37 @@ def test_invalid_selection_preserves_previous_camera(scene):
     for first, second in zip(before, (model.cam_pos, model.cam_quat, model.geom_group, model.mat_rgba)):
         np.testing.assert_array_equal(first, second)
     assert cameras.active == "gemini2"
+
+
+def test_camera_contacts_follow_selection_and_clear_fingers(scene):
+    model, data, cameras = scene
+    fingers = [i for i in range(model.ngeom) if model.geom(i).name.startswith(("gripper_left_", "gripper_right_"))]
+    all_hulls = set().union(*cameras.contacts.values())
+    cube = data.joint("red_cube_freejoint")
+    home = cube.qpos.copy()
+    for name in (*CAMERA_MODELS, "d405"):
+        cameras.select(name)
+        ids = cameras.contacts[name]
+        for i in all_hulls:
+            assert model.geom_contype[i] == model.geom_conaffinity[i] == int(i in ids)
+        for travel in np.linspace(0, .05, 101):
+            data.qpos[6:9] = travel
+            data.joint("pinion_joint").qpos[0] = travel * model.equality("rack_pinion").data[1]
+            mujoco.mj_fwdPosition(model, data)
+            assert all(mujoco.mj_geomDistance(model, data, i, j, .005, None) > .004
+                       for i in ids for j in fingers)
+        # Exercise actual broad-phase and contact filtering, including after a switch.
+        for i in ids:
+            # Touch the highest vertex with the cube's lower face. Placing a
+            # small hull entirely inside the cube gives a degenerate GJK probe.
+            mesh = model.mesh(model.geom_dataid[i])
+            start = mesh.vertadr[0]
+            vertices = model.mesh_vert[start:start + mesh.vertnum[0]]
+            world = vertices @ data.geom_xmat[i].reshape(3, 3).T + data.geom_xpos[i]
+            cube.qpos[:3] = world[world[:, 2].argmax()]
+            cube.qpos[2] += model.geom("red_cube_geom").size[2] - .0005
+            mujoco.mj_fwdPosition(model, data)
+            hits = {g for c in data.contact if model.geom("red_cube_geom").id in c.geom
+                    for g in c.geom if g in all_hulls}
+            assert i in hits and hits <= set(ids)
+        cube.qpos[:] = home

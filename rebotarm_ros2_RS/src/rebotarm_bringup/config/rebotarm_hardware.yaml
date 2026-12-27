@@ -11,7 +11,7 @@ models:
     sdk_config: rebotarm_rs.yaml
     overrides:
       name: reBotArm-RS
-      urdf_path: urdf/RS/urdf/ReBot_Arm_RS.urdf
+      urdf_path: ../../../Rebot_Arm_description/RS/urdf/ReBot_Arm_RS.urdf
       end_effector_frame: gripper_end
       channel: can0
       # One 1 Mbps CAN bus carries seven MIT commands and their feedback.

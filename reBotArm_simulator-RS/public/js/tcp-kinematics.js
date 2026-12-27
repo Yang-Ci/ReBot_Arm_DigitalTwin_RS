@@ -1,9 +1,13 @@
 (function () {
   'use strict';
 
-  const { Matrix4, Vector3, MathUtils: { clamp } } = THREE;
+  const { Matrix4, Quaternion, Vector3, MathUtils: { clamp } } = THREE;
   const REACHED = 0.0015;
   const MAX_JOINT_SPEED = 2.8;
+  const POSE_POSITION_EPS = 0.0005;
+  const POSE_ANGLE_EPS = Math.PI / 720;
+  const POSE_GAIN = 16;
+  const MAX_PIVOT_DRIFT = 0.001;
 
   // Compile the fixed URDF transforms once. Evaluating a trial pose then
   // touches only the arm chain, never the rendered meshes or control state.
@@ -41,37 +45,138 @@
     }
 
     // For revolute joints, d(TCP)/dq = world axis x (TCP - joint origin).
-    function jacobianAt(tip) {
+    function jacobianAt(tip, angular) {
       const radius = new Vector3();
       return joints.map(({ axis, world }) => {
         radius.setFromMatrixPosition(world).sub(tip).negate();
-        return axis.clone().transformDirection(world).cross(radius);
+        const direction = axis.clone().transformDirection(world);
+        if (angular) angular.push(direction.clone());
+        return direction.cross(radius);
       });
     }
 
-    function step(angles, target, dt) {
-      const count = Math.max(1, Math.ceil(dt / 0.016));
+    function orientation() {
+      return new Quaternion().setFromRotationMatrix(transform).normalize();
+    }
+
+    // The centre handle retains the original position-only solver. An axis
+    // or a ring supplies a target attitude as well, in the same world frame.
+    function step(angles, target, dt, attitude, fixedPivot = false) {
+      const count = Math.max(1, Math.ceil(dt / (attitude ? 0.008 : 0.016)));
       const interval = dt / count;
       const maxStep = MAX_JOINT_SPEED * interval;
       let pose = angles;
       let tip = forward(pose);
       let distance = tip.distanceTo(target);
-      for (let i = 0; i < count && distance >= REACHED && interval > 0; i += 1) {
-        const error = target.clone().sub(tip).multiplyScalar(clamp(12 * interval, 0.08, 0.65));
-        const delta = dampedStep(jacobianAt(tip), error);
+      let turn = attitude && rotationError(attitude, orientation());
+      let blocked = false;
+      const reached = () => turn ? distance < POSE_POSITION_EPS && turn.length() < POSE_ANGLE_EPS : distance < REACHED;
+      for (let i = 0; i < count && !reached() && interval > 0; i += 1) {
+        const error = target.clone().sub(tip);
+        let delta;
+        if (turn) {
+          const angular = [];
+          const linear = jacobianAt(tip, angular);
+          // Track a short arc even when the requested turn is large. Scale
+          // all six increments together up to the first rate or joint limit,
+          // so a clipped wrist does not pull the TCP off its pivot.
+          const arc = turn.clone().clampLength(0, MAX_JOINT_SPEED / POSE_GAIN);
+          delta = poseStep(joints, pose, linear, angular, error, arc);
+          let gain = POSE_GAIN * interval;
+          joints.forEach(({ name, min, max }, j) => {
+            if (!delta[j]) return;
+            const room = delta[j] > 0 ? max - pose[name] : pose[name] - min;
+            gain = Math.min(gain, Math.min(maxStep, room) / Math.abs(delta[j]));
+          });
+          for (let j = 0; j < delta.length; j++) delta[j] *= gain;
+        } else {
+          delta = dampedStep(jacobianAt(tip), error.multiplyScalar(clamp(12 * interval, 0.08, 0.65)));
+        }
         const next = {};
         joints.forEach(({ name, min, max }, index) => {
           const change = clamp(delta[index], -maxStep, maxStep);
           next[name] = clamp(pose[name] + change, min, max);
         });
+        const nextTip = forward(next);
+        const nextDistance = nextTip.distanceTo(target);
+        // A rotation at a limit may be impossible. Reject trial poses that
+        // leave the pivot tolerance before applying or publishing any angles.
+        if (fixedPivot && nextDistance > MAX_PIVOT_DRIFT && nextDistance >= distance) {
+          blocked = true;
+          break;
+        }
         pose = next;
-        tip = forward(pose);
-        distance = tip.distanceTo(target);
+        tip = nextTip;
+        distance = nextDistance;
+        if (attitude) turn = rotationError(attitude, orientation());
       }
-      return { angles: pose === angles ? null : pose, error: distance, reached: distance < REACHED };
+      return {
+        angles: pose === angles ? null : pose, error: distance,
+        angleError: turn ? turn.length() : 0, reached: reached(), blocked
+      };
     }
 
-    return { forward, jacobian: angles => jacobianAt(forward(angles)), step };
+    return {
+      forward, pose: angles => ({ position: forward(angles), orientation: orientation() }),
+      jacobian: angles => jacobianAt(forward(angles)), step
+    };
+  }
+
+  // Log of target * current^-1. q and -q describe the same rotation.
+  function rotationError(target, current) {
+    const q = target.clone().multiply(current.invert()).normalize();
+    const v = new Vector3(q.x, q.y, q.z);
+    const s = v.length();
+    if (s < 1e-12) return v.set(0, 0, 0);
+    return v.multiplyScalar(2 * Math.atan2(s, Math.abs(q.w)) * (q.w < 0 ? -1 : 1) / s);
+  }
+
+  // Weighted pose DLS. Give the TCP position priority at joint limits.
+  // A blocked joint is removed and the remaining columns are solved again.
+  function poseStep(joints, pose, linear, angular, error, turn) {
+    const n = joints.length;
+    const weight2 = 0.018 ** 2; // angular scale in metres per radian
+    const damping2 = 0.002 ** 2;
+    const active = joints.map((_, i) => i);
+    const delta = new Float64Array(n);
+    const lower = new Float64Array(n * n);
+    while (active.length) {
+      // Cholesky solve of (J^T W J + damping^2 I) dq = J^T W e.
+      for (const i of active) {
+        let rhs = linear[i].dot(error) + weight2 * angular[i].dot(turn);
+        for (const j of active) {
+          if (j > i) break;
+          let v = linear[i].dot(linear[j]) + weight2 * angular[i].dot(angular[j]);
+          for (const k of active) {
+            if (k >= j) break;
+            v -= lower[i * n + k] * lower[j * n + k];
+          }
+          if (i === j) {
+            lower[i * n + i] = Math.sqrt(v + damping2);
+            delta[i] = rhs / lower[i * n + i];
+          } else {
+            lower[i * n + j] = v / lower[j * n + j];
+            rhs -= lower[i * n + j] * delta[j];
+          }
+        }
+      }
+      for (let a = active.length - 1; a >= 0; a--) {
+        const i = active[a];
+        for (let b = a + 1; b < active.length; b++) {
+          const j = active[b];
+          delta[i] -= lower[j * n + i] * delta[j];
+        }
+        delta[i] /= lower[i * n + i];
+      }
+      const blocked = active.findIndex(i => {
+        const { name, min, max } = joints[i];
+        return (pose[name] <= min + 1e-10 && delta[i] < 0) || (pose[name] >= max - 1e-10 && delta[i] > 0);
+      });
+      if (blocked < 0) break;
+      delta[active[blocked]] = 0;
+      active.splice(blocked, 1);
+    }
+    return delta;
   }
 
   function dampedStep(columns, error) {

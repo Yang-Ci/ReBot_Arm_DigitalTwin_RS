@@ -1,10 +1,10 @@
 # rebotarm_mujoco_rs
 
 ROS 2 integration for the B601-RS MuJoCo model. The required model XML and STL
-meshes are tracked directly in `models/`, based on
+meshes are tracked in [the shared RS model](../../../Rebot_Arm_description/RS/README.md), based on
 `LAN-GER/reBot-B601-RS-for-mujoco_sim` revision
-`1249cb6efdf393ba636056fc41df30dc6ba389aa` with local gripper, material, and
-Seeed-badge updates. The upstream repository had no LICENSE file at that
+`1249cb6efdf393ba636056fc41df30dc6ba389aa` with the RS STEP arm, wrist cameras and
+rack-and-pinion gripper. URDF and MJCF share 42 arm visuals. The upstream repository had no LICENSE file at that
 revision.
 
 Only model assets are used. This package does not import the upstream
@@ -71,7 +71,7 @@ simulation without the selection window:
 ros2 param set /rebotarm_rs_mujoco wrist_camera_model uvc32
 ```
 
-Switching changes only visual camera geometry and the wrist RGB pose. It
+Switching updates camera visuals, contact hulls and the wrist RGB pose. It
 preserves joint positions, targets, grasp objects and simulation time. Both ROS
 image renderers receive the selected model through the transient-local
 `/rebot_arm_rs_sim/mujoco/wrist_camera_model` topic, including renderers started later.
@@ -79,10 +79,9 @@ Wrist image and CameraInfo topic names remain stable across selections.
 
 Use `enable_camera_selector:=false` (or `REBOTARM_CAMERA_SELECTOR=false`) to
 hide the extra selection window; the ROS parameter and C key still work.
-Headless launches do not open the selector by default. The camera models are
-visual only, with no added collision, joint or mass terms. The simulation uses
-a shared 62.82° vertical field of view; device calibration is separate.
-See [model sources and regeneration](models/THIRD_PARTY_MODELS.md).
+Headless launches do not open the selector by default. The assembly adds no mass or
+joints. All variants use a 62.82° vertical field of view pending device calibration.
+See [model sources and regeneration](../../../Rebot_Arm_description/RS/THIRD_PARTY_MODELS.md).
 
 Important topics:
 

@@ -29,7 +29,7 @@
 | [Python SDK 配置](https://github.com/Seeed-Projects/reBotArm_control_py/blob/52664c976f8e24eb2ea371c8a9c17b8389213a63/config/rebotarm_rs.yaml#L127-L139) | `POS_VEL.vlim = 5.0` 表示速度上限，单位 rad/s。 | 该字段不能证明张开位置为 5 rad。 |
 | [Seeed 产品规格](https://wiki.seeedstudio.com/rebot_arm_b601_rs_pinocchio_meshcat/) | 标称夹爪角度范围为 0–345°，约 0–6.0214 rad。 | 规格对应的版本、零位和可用工作范围是否与本机一致。 |
 | [RS 硬件 BOM](https://github.com/Seeed-Projects/reBot-DevArm/blob/ca8fa17e5e8b2581dcf0c4d31f8ef95064e66f13/hardware/reBot_B601_RS/README.md) | 小齿轮标注为模数 1、16 齿，标准配套直齿条的齿距约为 3.14159 mm。 | 量产齿轮和齿条是否采用同一齿制。 |
-| 整机 STEP 测量记录和 [独立齿条 STEP](https://github.com/Seeed-Projects/reBot-DevArm/blob/main/hardware/reBot_B601_RS/Metal_Parts/2-RACK-1M.step) | 整机与独立件量得的齿距均约 3.32484 mm。独立件检查了 27 个齿顶、26 段间距。该数值接近英制 24 DP 的 3.32485 mm。 | 目前只能提出齿制或版本差异的假设，需核查生产图纸与实物。 |
+| [整机 STEP 测量记录](../Rebot_Arm_description/RS/config/rs_step.json)和 [独立齿条 STEP](https://github.com/Seeed-Projects/reBot-DevArm/blob/main/hardware/reBot_B601_RS/Metal_Parts/2-RACK-1M.step) | 整机与独立件量得的齿距均约 3.32484 mm。独立件检查了 27 个齿顶、26 段间距。该数值接近英制 24 DP 的 3.32485 mm。 | 目前只能提出齿制或版本差异的假设，需核查生产图纸与实物。 |
 
 ## 三种换算相差多少
 
@@ -41,7 +41,7 @@
 | 按 STEP 齿条每齿前进一个齿距估算 | 16.933 mm/rad | 84.67 mm |
 | 标准模数 1、16 齿直接驱动 | 16.000 mm/rad | 80.00 mm |
 
-按 STEP 齿距推算，总开口 100 mm 时齿轮约需转动 5.9055 rad。J7 软件指令仍为 5 rad，两者的对应关系待实测确认。
+**仿真角度与电机指令分开记录。** 网页和 MuJoCo 中的 `pinion_joint` 根据 STEP 齿距随齿条转动。总开口 100 mm 时，从动齿轮相对闭合位转约 5.9055 rad，J7 软件指令仍为 5 rad。这个差值是待核对项。不得把几何估算角度直接写入真机控制端点。
 
 ## 后续核对清单
 

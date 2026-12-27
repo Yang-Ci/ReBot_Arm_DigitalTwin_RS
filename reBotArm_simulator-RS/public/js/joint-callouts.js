@@ -68,7 +68,7 @@
       const trace = document.createElementNS(svgNS, 'g');
       const line = document.createElementNS(svgNS, 'line');
       const dot = document.createElementNS(svgNS, 'circle');
-      dot.setAttribute('r', '4');
+      dot.setAttribute('r', '3.5');
       trace.style.color = colors[index];
       trace.setAttribute('visibility', 'hidden');
       trace.append(line, dot);
@@ -204,8 +204,9 @@
         if (!width || !height) return;
         for (const item of items.values()) {
           const rect = item.card.getBoundingClientRect();
-          item.line.setAttribute('x1', (item.left ? rect.right : rect.left) - bounds.left);
-          item.line.setAttribute('y1', rect.top + rect.height / 2 - bounds.top);
+          // Anchor the dash pattern to the joint as the slider expands.
+          item.line.setAttribute('x2', (item.left ? rect.right : rect.left) - bounds.left);
+          item.line.setAttribute('y2', rect.top + rect.height / 2 - bounds.top);
           item.last = '';
           item.trace.setAttribute('visibility', 'hidden');
         }
@@ -222,8 +223,8 @@
         item.last = next;
         item.trace.setAttribute('visibility', visible ? 'visible' : 'hidden');
         if (!visible) continue;
-        item.line.setAttribute('x2', x);
-        item.line.setAttribute('y2', y);
+        item.line.setAttribute('x1', x);
+        item.line.setAttribute('y1', y);
         item.dot.setAttribute('cx', x);
         item.dot.setAttribute('cy', y);
       }

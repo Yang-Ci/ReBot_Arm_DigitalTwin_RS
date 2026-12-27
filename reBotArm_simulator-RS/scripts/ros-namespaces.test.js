@@ -63,6 +63,7 @@ function consoleFixture(target, withPlacementHooks = false, search = '') {
     cancelAnimationFrame(id) { frames.delete(id); },
     reBotSim: {
       onCommand() {}, setHardwareFeedbackDriven() {}, getAngles() { return { ...visualAngles }; },
+      setRosMotionActive(active) { this.rosMotionActive = active; },
       setAngles(angles) { visualAngles = { ...visualAngles, ...angles }; displayed.push(angles); },
       setSimulationPresetFeedbackDriven(enabled) { presetFeedbackModes.push(enabled); },
       setGripperWidth(width, options) { gripperAnimations.push({ width, options }); }
@@ -85,7 +86,7 @@ function consoleFixture(target, withPlacementHooks = false, search = '') {
         window.__placementTest = {
           safelyPlaceVisionTarget, moveToPoseViaIkTrajectory, buildVisionCarryOffset, buildVisionPickPlan, buildVisionTransitRoute,
           getCurrentRosPositions, buildSmoothJointMovePoints, runTeachingReplayOnRos, runVisionMoveStep, publishTeachingReplayGripper, publishGripper, forwardJointBatch, forwardSimCommand,
-          getVlim, getSliderDampingMs, getTrajectoryDuration, gripperJointFeedback, replayTrajectoryLowLevel,
+          getVlim, getSliderDampingMs, getTrajectoryDuration, gripperJointFeedback, sendTrajectory, replayTrajectoryLowLevel,
           setMocks(m) {
             if (m.move) runVisionMoveStep = m.move;
             if (m.detect) waitForNewVisionTarget = m.detect;
@@ -836,13 +837,40 @@ test('stopping low-level playback wakes a pending sleep without sending the next
   f.client.publishJointCommand = (name, value) => sent.push([name, value]);
   f.window.setTimeout = setTimeout;
   f.window.clearTimeout = clearTimeout;
-  const replay = f.placement.replayTrajectoryLowLevel([
+  const replay = f.placement.sendTrajectory([
     { positions: [0.1], time_from_start: { sec: 0, nanosec: 0 } },
     { positions: [0.3], time_from_start: { sec: 1, nanosec: 0 } }
-  ]);
+  ], 'test path');
+  assert.equal(f.window.reBotSim.rosMotionActive, true);
   f.click('stop-path');
+  assert.equal(f.window.reBotSim.rosMotionActive, false);
   assert.equal(await replay, false);
   assert.deepEqual(sent, [['joint1', 0.1]]);
+});
+
+test('Stop stays available until the last current ROS motion finishes', async () => {
+  const f = consoleFixture('hardware', true);
+  const sim = f.window.reBotSim;
+  const pending = [];
+  f.placement.setMocks({ call: () => new Promise(resolve => pending.push(resolve)) });
+  const start = () => f.placement.sendTrajectory([{ positions: [0.1] }], 'test path');
+  assert.equal(sim.rosMotionActive, false);
+  const old = start();
+  assert.equal(sim.rosMotionActive, true);
+  f.click('stop-path');
+  assert.equal(sim.rosMotionActive, false);
+
+  const first = start();
+  const second = start();
+  pending[0]({ success: false });
+  await old;
+  assert.equal(sim.rosMotionActive, true);
+  pending[1]({ success: true });
+  await first;
+  assert.equal(sim.rosMotionActive, true);
+  pending[2]({ success: false });
+  await second;
+  assert.equal(sim.rosMotionActive, false);
 });
 
 test('delayed low-level playback skips obsolete points and keeps the true endpoint', async () => {
@@ -911,7 +939,9 @@ test('a late IK result cannot start motion after Stop', async () => {
     trajectory: async () => { sent += 1; return true; }
   });
   const pending = f.placement.moveToPoseViaIkTrajectory({ position: { x: 0.49, y: 0, z: 0.15 } }, 2, 'test');
+  assert.equal(f.window.reBotSim.rosMotionActive, true);
   f.click('stop-path');
+  assert.equal(f.window.reBotSim.rosMotionActive, false);
   finish({ success: true, q_solution: [0, 0, 0, 0, 0, 0] });
   assert.equal((await pending).success, false);
   assert.equal(sent, 0);

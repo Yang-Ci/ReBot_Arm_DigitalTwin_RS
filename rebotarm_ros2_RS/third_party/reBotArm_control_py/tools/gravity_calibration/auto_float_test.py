@@ -32,7 +32,7 @@ import numpy as np
 import pinocchio as pin
 from motorbridge import Controller, Mode
 
-VENDOR_URDF = str(Path(__file__).resolve().parents[2] / "urdf/RS/urdf/ReBot_Arm_RS.urdf")
+VENDOR_URDF = str(Path(__file__).resolve().parents[5] / "Rebot_Arm_description/RS/urdf/ReBot_Arm_RS.urdf")
 PR3_MASSES = {2: 1.552, 3: 1.252, 4: 0.46, 5: 0.20120457182895, 6: 0.1}  # link idx -> kg
 
 MECH_POS, MECH_VEL = 0x7019, 0x701A
@@ -64,7 +64,7 @@ ap.add_argument("--offset", type=float, default=0.0, help="zero offset rad added
 args = ap.parse_args()
 J = JOINTS.index(args.joint)          # q index (0-based); motor id = J+1
 
-model = pin.buildModelFromUrdf(VENDOR_URDF)
+model = pin.buildModelFromUrdf(VENDOR_URDF, mimic=True)
 if args.masses == "pr3":
     for idx, m_new in PR3_MASSES.items():
         ine = model.inertias[idx]

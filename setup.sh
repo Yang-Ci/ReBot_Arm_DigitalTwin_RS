@@ -6,7 +6,7 @@ WS_DIR="${ROOT_DIR}/rebotarm_ros2_RS"
 WEB_DIR="${ROOT_DIR}/reBotArm_simulator-RS"
 VENV_DIR="${WS_DIR}/.venv"
 SDK_DIR="${WS_DIR}/third_party/reBotArm_control_py"
-MUJOCO_MODEL_DIR="${WS_DIR}/src/rebotarm_mujoco_rs/models"
+MUJOCO_MODEL_DIR="${ROOT_DIR}/Rebot_Arm_description/RS/mjcf"
 CHECK_ONLY=0
 ASSUME_YES=0
 
@@ -285,7 +285,7 @@ else
   record_failed "vendored RS control SDK missing: ${SDK_DIR}"
 fi
 if [[ -f "${MUJOCO_MODEL_DIR}/rs_arm.xml" ]] &&
-   [[ -f "${MUJOCO_MODEL_DIR}/meshes/base_link.STL" ]]; then
+   [[ -f "${MUJOCO_MODEL_DIR}/../meshes/collision/arm.xml" ]]; then
   record_skipped "integrated RS MuJoCo model present"
 else
   record_failed "integrated RS MuJoCo model missing: ${MUJOCO_MODEL_DIR}"

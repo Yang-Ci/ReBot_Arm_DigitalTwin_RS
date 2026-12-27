@@ -7,8 +7,8 @@ const vm = require('node:vm');
 const { gunzipSync } = require('node:zlib');
 const { createBundle } = require('../mesh-bundle');
 
-const root = path.resolve(__dirname, '../../rebotarm_ros2_RS/src/rebotarm_bringup/description');
-const dir = path.join(root, 'meshes_rs');
+const root = path.resolve(__dirname, '../../Rebot_Arm_description/RS');
+const dir = path.join(root, 'meshes/visual');
 const urdf = path.join(root, 'urdf/ReBot_Arm_RS.urdf');
 const source = fs.readFileSync(path.resolve(__dirname, '../public/js/rebot-sim.js'), 'utf8');
 const unpack = vm.runInNewContext(
@@ -22,12 +22,18 @@ test('browser bundle preserves every visual triangle and shares the build across
   assert.equal(first, second);
   assert.equal(first, await getBundle());
   const decoded = gunzipSync(first.data);
-  const parts = unpack(decoded.buffer.slice(decoded.byteOffset, decoded.byteOffset + decoded.byteLength));
+  const payload = decoded.buffer.slice(decoded.byteOffset, decoded.byteOffset + decoded.byteLength);
+  const parts = unpack(payload);
+  const fallback = unpack(payload, false);
   const xml = fs.readFileSync(urdf, 'utf8').replace(/<!--[\s\S]*?-->/g, '');
   const files = new Set([...xml.replace(/<collision\b[\s\S]*?<\/collision>/g, '')
     .matchAll(/filename="[^"]*\/([^"/]+\.stl)"/ig)].map(match => match[1]));
+  const step = JSON.parse(fs.readFileSync(path.join(root, 'config/rs_step.json'), 'utf8'));
+  assert.deepEqual(files, new Set(step.visuals.map(v => v.mesh + '.stl')));
   assert.deepEqual(new Set(parts.keys()), files);
   let total = 0;
+  let indexedBytes = 0;
+  let expandedBytes = 0;
   for (const file of files) {
     const stl = fs.readFileSync(path.join(dir, file));
     total += stl.length;
@@ -35,9 +41,16 @@ test('browser bundle preserves every visual triangle and shares the build across
     const points = geo.getAttribute('position');
     const normals = geo.getAttribute('normal');
     const count = stl.readUInt32LE(80);
-    assert.equal(points.count, count * 3);
+    assert.equal(geo.index.count, count * 3);
+    assert.equal(geo.index.array.BYTES_PER_ELEMENT, points.count <= 65535 ? 2 : 4);
     assert.equal(points.count, normals.count);
-    const data = Buffer.from(points.array.buffer);
+    indexedBytes += points.array.byteLength + normals.array.byteLength + geo.index.array.byteLength;
+    const expanded = fallback.get(file);
+    assert.equal(expanded.index, null);
+    assert.equal(expanded.attributes.position.count, count * 3);
+    expandedBytes += expanded.attributes.position.array.byteLength + expanded.attributes.normal.array.byteLength;
+    const data = Buffer.from(geo.toNonIndexed().attributes.position.array.buffer);
+    assert.ok(data.equals(Buffer.from(expanded.attributes.position.array.buffer)), file);
     for (let i = 0; i < count; i++) {
       const start = 84 + 50 * i + 12;
       if (data.compare(stl, start, start + 36, i * 36, i * 36 + 36) !== 0) {
@@ -46,4 +59,5 @@ test('browser bundle preserves every visual triangle and shares the build across
     }
   }
   assert.ok(first.data.length < total / 4);
+  assert.ok(indexedBytes < expandedBytes / 2);
 });

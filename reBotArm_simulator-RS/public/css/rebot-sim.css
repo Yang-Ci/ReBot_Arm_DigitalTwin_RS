@@ -54,7 +54,7 @@ button:disabled, input:disabled, select:disabled, [inert] { opacity: .48; cursor
 :focus-visible { outline: 2px solid var(--teal); outline-offset: 2px; }
 summary { list-style: none; }
 summary::-webkit-details-marker { display: none; }
-.icon, .brand-icon {
+.icon {
   width: 17px;
   height: 17px;
   flex: none;
@@ -89,7 +89,7 @@ summary::-webkit-details-marker { display: none; }
   white-space: nowrap;
 }
 .brand { gap: 10px; margin-right: auto; }
-.brand-icon { width: 34px; height: 34px; color: var(--teal); stroke-width: 2.3; }
+.brand-icon { flex: none; }
 .model-name {
   padding: 3px 7px;
   border: 1px solid var(--outline);
@@ -199,7 +199,7 @@ body:has(#ros-control-enable:checked) #ros-hardware-flag { color: var(--red); }
 .view-toolbar summary:hover, .view-toolbar details[open] summary, .motion-toolbar button:hover { background: var(--hover); }
 .view-toolbar .chevron { width: 13px; height: 13px; color: var(--muted); }
 .view-toolbar details[open] .chevron { transform: rotate(180deg); }
-.view-toolbar button[aria-pressed="true"], #toggle-drag.active, #teach-record.active, #teach-hardware-record.active {
+.view-toolbar button[aria-pressed="true"], #teach-record.active, #teach-hardware-record.active {
   color: var(--teal);
   background: rgba(101, 223, 193, .13);
 }
@@ -215,6 +215,10 @@ body:has(#ros-control-enable:checked) #ros-hardware-flag { color: var(--red); }
 .layers-menu .field-row { border-top: 1px solid var(--line); padding-top: 12px; }
 .layers-menu #wrist-camera-model-status { margin: 6px 0 0; }
 .motion-toolbar button { font-size: 13px; min-height: 35px; }
+#tcp-frame { display: flex; gap: 2px; margin-right: 4px; padding-right: 6px; border-right: 1px solid var(--outline); }
+#tcp-frame button { padding-inline: 11px; }
+#tcp-frame button[aria-pressed="true"] { color: var(--teal); background: #2a393b; }
+#toggle-drag[aria-pressed="true"] { background: var(--teal); color: #0b2c24; }
 #stop-path { color: var(--red); }
 #stop-path:hover { background: rgba(255, 136, 133, .12); }
 .pose-hud {
@@ -237,6 +241,10 @@ body:has(#ros-control-enable:checked) #ros-hardware-flag { color: var(--red); }
 .axis-x { color: var(--red); }
 .axis-y { color: var(--green); }
 .axis-z { color: var(--blue); }
+.tcp-attitude { display: none; align-items: baseline; gap: 12px; font: 12px/1.5 var(--mono); pointer-events: auto; cursor: help; }
+.tcp-attitude > span:first-child { color: #cbd3dd; font-weight: 600; }
+.viewport:has(#toggle-drag[aria-pressed="true"]) .tcp-attitude { display: flex; }
+.viewport:has(#toggle-drag[aria-pressed="true"]) .reach-readout { display: none; }
 .reach-readout { gap: 9px; }
 .reach-readout strong { font-weight: 400; font-variant-numeric: tabular-nums; }
 .out-of-reach { color: var(--red); }
@@ -252,23 +260,63 @@ body:has(#ros-control-enable:checked) #ros-hardware-flag { color: var(--red); }
   pointer-events: none;
 }
 .drag-hud.active { display: flex; }
-.drag-hud strong { color: var(--teal); }
+.drag-hud { font-variant-numeric: tabular-nums; align-items: center; }
+.drag-hud strong { color: var(--teal); font-weight: 500; }
+#drag-action { font-weight: 600; }
+#drag-action:empty { display: none; }
+#drag-action:empty + strong { color: #cbd3dd; }
+.drag-hud.limited strong { color: var(--amber); }
 .drag-marker {
   position: absolute;
+  top: 0;
+  left: 0;
   z-index: 3;
   width: 26px;
   height: 26px;
   margin: -13px 0 0 -13px;
   display: none;
+  user-select: none;
+  touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.tcp-origin {
+  position: absolute;
+  inset: 1px;
   border: 2px solid var(--teal);
   border-radius: 50%;
-  background: radial-gradient(circle, var(--teal) 0 25%, rgba(42, 170, 139, .3) 28% 100%);
-  box-shadow: 0 0 14px rgba(51, 214, 176, .55);
+  background: radial-gradient(circle, var(--teal) 0 28%, rgba(16, 36, 38, .82) 32% 100%);
+  box-shadow: 0 0 0 1px #10161c, 0 0 12px rgba(51, 214, 176, .42);
   cursor: grab;
-  touch-action: none;
 }
 .drag-marker.active { display: block; }
-.drag-marker.dragging { cursor: grabbing; border-color: var(--amber); }
+.drag-marker.dragging, .drag-marker.dragging .tcp-origin { cursor: grabbing; }
+.drag-marker.dragging .tcp-origin { border-color: var(--amber); }
+#tcp-gizmo {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  overflow: visible;
+  pointer-events: none;
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+#tcp-gizmo .tcp-hit { stroke: transparent; stroke-width: 16px; pointer-events: stroke; cursor: grab; }
+#tcp-gizmo .tcp-arrow .tcp-hit { cursor: move; }
+.tcp-back { stroke: currentColor; stroke-width: 1.6; opacity: .48; stroke-dasharray: 3 5; }
+.tcp-front, .tcp-shaft { stroke: currentColor; stroke-width: 3; }
+.tcp-front { stroke-width: 2.8; }
+.tcp-head { fill: currentColor; }
+.tcp-arrow text { fill: currentColor; font: 700 14px/1 var(--mono); paint-order: stroke; stroke: #111820; stroke-width: 3.5px; }
+.tcp-arrow, .tcp-ring { filter: drop-shadow(0 1px 1.5px #0a1016); }
+.tcp-ring:is(.hovered, .selected) .tcp-back { opacity: 1; stroke-dasharray: none; stroke-width: 3; }
+.tcp-ring:is(.hovered, .selected) .tcp-front, .tcp-arrow:is(.hovered, .selected) .tcp-shaft { stroke-width: 4.5; }
+.tcp-radius, .tcp-grip { display: none; stroke: currentColor; stroke-width: 2px; }
+.tcp-radius { stroke-dasharray: 2 4; }
+.tcp-grip { fill: #fff; }
+.tcp-ring.selected :is(.tcp-radius, .tcp-grip) { display: block; }
+#tcp-gizmo:has(.hovered) g:not(.hovered), .drag-marker.dragging #tcp-gizmo g:not(.selected) { opacity: .36; }
+.drag-marker.dragging #tcp-gizmo .tcp-hit { pointer-events: none; }
 .loading-mask {
   position: absolute;
   z-index: 5;
@@ -305,8 +353,14 @@ body:has(#load-status.failed) .loader { display: none; }
   z-index: 2;
 }
 .joint-callouts > svg { position: absolute; width: 100%; height: 100%; }
-.joint-callouts line { stroke: currentColor; stroke-width: 1.4; opacity: .82; }
-.joint-callouts circle { fill: currentColor; stroke: #101620; stroke-width: 1.5; }
+.joint-callouts line {
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-dasharray: 5 7;
+  stroke-opacity: .82;
+}
+.joint-callouts circle { fill: currentColor; stroke: #101418; stroke-width: 1; }
 .joint-bank {
   position: absolute;
   inset: 0 var(--inset);
@@ -922,6 +976,7 @@ dialog::backdrop { background: rgba(5, 7, 10, .75); }
   .tcp-readout, #tcp-position { gap: 8px; }
   #tcp-position, #tcp-position b { font-size: 12px; }
   .drag-hud { right: 10px; top: 62px; bottom: auto; }
+  .tcp-attitude { font-size: 11px; gap: 8px; }
 }
 @container (max-width: 470px) {
   .joint-control { width: 64px; }
@@ -933,6 +988,7 @@ dialog::backdrop { background: rgba(5, 7, 10, .75); }
   .view-toolbar { right: 50%; transform: translateX(50%); white-space: nowrap; }
   .layers-menu { right: 50%; transform: translateX(50%); max-width: calc(100cqw - 20px); }
   .drag-hud { top: 66px; right: auto; left: 50%; transform: translateX(-50%); white-space: nowrap; padding: 5px 9px; }
+  #tcp-frame button { padding-inline: 8px; }
 }
 @container (max-height: 540px) {
   .joint-callouts { --gap: 6px; --row: 40px; }
@@ -996,7 +1052,7 @@ dialog::backdrop { background: rgba(5, 7, 10, .75); }
   .brand { gap: 7px; }
   .control-mode-tabs { grid-column: 1 / -1; order: 1; justify-self: stretch; }
   .control-mode-tab { flex: 1; min-height: 31px; }
-  .brand-icon { width: 29px; height: 29px; }
+  .brand-icon { width: 34px; height: 34px; }
   .lang-toggle { margin: 0; }
   .lang-btn { width: 28px; }
   h1 { font-size: 17px; }
@@ -1026,7 +1082,7 @@ dialog::backdrop { background: rgba(5, 7, 10, .75); }
   #load-status span:last-child { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
 }
 @media (max-width: 374px) {
-  .brand-icon { width: 24px; }
+  .brand-icon { width: 30px; height: 30px; }
   .app-bar { padding-inline: 7px; }
   h1 { font-size: 15px; }
   .lang-btn { width: 24px; }
@@ -1038,7 +1094,7 @@ dialog::backdrop { background: rgba(5, 7, 10, .75); }
   :root { --bar-height: 48px; }
   .app-bar { display: flex; gap: 8px; padding: 0 8px; }
   .brand, .control-mode-tab { gap: 4px; }
-  .brand-icon { width: 24px; height: 24px; }
+  .brand-icon { width: 30px; height: 30px; }
   .model-name { display: none; }
   #load-status { padding: 0; border: none; }
   .control-mode-tabs { order: 0; }

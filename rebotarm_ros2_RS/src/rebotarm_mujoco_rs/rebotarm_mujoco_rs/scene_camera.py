@@ -15,6 +15,7 @@ from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import CameraInfo, Image, JointState
 from std_msgs.msg import String
 
+from .gripper import Pinion
 from .wrist_cameras import CAMERA_MODELS, WristCameraAssemblies
 
 from .mujoco_sync import find_default_model
@@ -76,6 +77,7 @@ class RsSceneCamera(Node):
 
         self.model = mujoco.MjModel.from_xml_path(str(self.model_path))
         self.data = mujoco.MjData(self.model)
+        self.pinion = Pinion(self.model)
         self.wrist_cameras = WristCameraAssemblies(self.model, self.model_path)
         self.wrist_cameras.select(str(self.get_parameter("wrist_camera_model").value))
         self.joint_qpos = {
@@ -156,13 +158,14 @@ class RsSceneCamera(Node):
                     self.data.qpos[self.joint_qpos[name]] = float(value)
             left = values.get("gripper_joint1")
             right = values.get("gripper_joint2")
-            if left is not None:
-                self.data.qpos[self.joint_qpos["joint_left"]] = float(left)
-            if right is not None:
-                self.data.qpos[self.joint_qpos["joint_right"]] = float(right)
             if left is not None or right is not None:
-                positions = [float(value) for value in (left, right) if value is not None]
-                self.data.qpos[self.joint_qpos["joint7"]] = sum(positions) / len(positions)
+                # A partial JointState still describes a coupled pair of racks.
+                a = float(left if left is not None else right)
+                b = float(right if right is not None else left)
+                self.data.qpos[self.joint_qpos["joint_left"]] = a
+                self.data.qpos[self.joint_qpos["joint_right"]] = b
+                self.data.qpos[self.joint_qpos["joint7"]] = (a + b) / 2
+                self.pinion.sync(self.data, a)
 
     def _objects_callback(self, msg: String) -> None:
         try:

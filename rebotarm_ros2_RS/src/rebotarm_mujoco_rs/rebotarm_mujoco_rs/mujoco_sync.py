@@ -23,6 +23,7 @@ from sensor_msgs.msg import JointState
 from std_msgs.msg import Bool, String
 from std_srvs.srv import Trigger
 
+from .gripper import Pinion
 from .wrist_cameras import CAMERA_MODELS, WristCameraAssemblies
 
 
@@ -40,8 +41,8 @@ _TARGET_HIDDEN_QUAT = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float64)
 def find_default_model() -> Path:
     try:
         installed_model = (
-            Path(get_package_share_directory("rebotarm_mujoco_rs"))
-            / "models"
+            Path(get_package_share_directory("rebotarm_description"))
+            / "RS/mjcf"
             / _GRASP_SCENE_NAME
         )
         if installed_model.is_file():
@@ -50,11 +51,11 @@ def find_default_model() -> Path:
         pass
     here = Path(__file__).resolve()
     for parent in here.parents:
-        grasp_scene = parent / "models" / _GRASP_SCENE_NAME
+        grasp_scene = parent / "Rebot_Arm_description/RS/mjcf" / _GRASP_SCENE_NAME
         if grasp_scene.is_file():
             return grasp_scene
     raise FileNotFoundError(
-        "Integrated B601-RS MuJoCo model was not found in rebotarm_mujoco_rs. "
+        "Integrated B601-RS MuJoCo model was not found in rebotarm_description. "
         "Build the ROS workspace or pass model_path explicitly."
     )
 
@@ -134,6 +135,7 @@ class RsMujocoSync(Node):
 
         self.model = mujoco.MjModel.from_xml_path(str(self.model_path))
         self.data = mujoco.MjData(self.model)
+        self.pinion = Pinion(self.model)
         self.tcp_site_id = mujoco.mj_name2id(
             self.model, mujoco.mjtObj.mjOBJ_SITE, "tcp"
         )
@@ -443,6 +445,7 @@ class RsMujocoSync(Node):
         self.data.qpos[self.gripper_qpos_addr] = next_gripper
         self.data.qpos[self.left_qpos_addr] = next_gripper
         self.data.qpos[self.right_qpos_addr] = next_gripper
+        self.pinion.sync(self.data, next_gripper)
         self.data.qvel[
             [self.gripper_dof_addr, self.left_dof_addr, self.right_dof_addr]
         ] = 0.0

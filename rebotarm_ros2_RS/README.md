@@ -35,7 +35,7 @@ wraps the current `reBotArm_control_py` Python control library into ROS2 topics,
 services and actions, providing a unified entry point for development, planning,
 RViz visualization, gravity compensation and per-motor debugging.
 
-The current RS URDF uses measured masses and centers of mass. The model totals 6.5503 kg. Each gripper finger weighs 55.9 g and has 0–50 mm of travel. [URDF source](src/rebotarm_bringup/description/urdf/ReBot_Arm_RS.urdf)
+The current RS URDF uses measured masses and centers of mass. The model totals 6.5503 kg. Each gripper finger weighs 55.9 g and has 0–50 mm of travel. [URDF source](../Rebot_Arm_description/RS/urdf/ReBot_Arm_RS.urdf)
 
 The workspace contains five ROS2 packages:
 
@@ -167,10 +167,10 @@ rebotarm_ros2_RS/
     │   │   ├── motor_passthrough.py
     │   │   ├── conversions.py
     │   │   └── examples/
+    ├── rebotarm_description/
     ├── rebotarm_bringup/
     │   ├── launch/
     │   ├── config/
-    │   ├── description/
     │   └── rviz/
     ├── rebotarm_moveit_config/
     │   ├── config/
@@ -683,10 +683,10 @@ Log out and log back in for the group change to take effect.
 
 ### RViz model is not displayed
 
-Check that URDF mesh paths use:
+Check the mesh paths in the installed URDF.
 
 ```text
-package://rebotarm_bringup/description/...
+package://rebotarm_description/RS/meshes/visual/...
 ```
 
 ### FastDDS SHM port warning

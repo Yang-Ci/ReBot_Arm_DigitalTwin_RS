@@ -26,12 +26,12 @@ def find_model():
         from ament_index_python.packages import get_package_share_directory
 
         for pkg, fname, ver in [
-            ("rebotarm_mujoco_rs", "rs_arm.xml", "RS"),
-            ("rebotarm_mujoco", "rebotarm_b601_stl.xml", "DM"),
+            ("rebotarm_description", "RS/mjcf/rs_arm.xml", "RS"),
+            ("rebotarm_mujoco", "models/rebotarm_b601_stl.xml", "DM"),
         ]:
             try:
                 share = get_package_share_directory(pkg)
-                path = os.path.join(share, "models", fname)
+                path = os.path.join(share, fname)
                 if os.path.isfile(path):
                     return path, ver
             except Exception:
@@ -41,9 +41,10 @@ def find_model():
 
     script_dir = os.path.dirname(os.path.abspath(__file__))
     candidates = [
+        ("Rebot_Arm_description/RS/mjcf/rs_arm.xml", "RS"),
         ("install/rebotarm_mujoco/share/rebotarm_mujoco/models/rebotarm_b601_stl.xml", "DM"),
-        ("install/rebotarm_mujoco_rs/share/rebotarm_mujoco_rs/models/rs_arm.xml", "RS"),
-        ("rebotarm_ros2_RS/install/rebotarm_mujoco_rs/share/rebotarm_mujoco_rs/models/rs_arm.xml", "RS"),
+        ("install/rebotarm_description/share/rebotarm_description/RS/mjcf/rs_arm.xml", "RS"),
+        ("rebotarm_ros2_RS/install/rebotarm_description/share/rebotarm_description/RS/mjcf/rs_arm.xml", "RS"),
     ]
     for rel, ver in candidates:
         p = os.path.join(script_dir, rel)

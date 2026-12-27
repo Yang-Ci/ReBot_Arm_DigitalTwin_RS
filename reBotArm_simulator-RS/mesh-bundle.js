@@ -64,14 +64,20 @@ function build(files) {
 }
 
 function createBundle(urdf, dir) {
-  let cached;
-  return async function getBundle() {
+  return bundleFrom(async () => {
     const xml = (await fs.promises.readFile(urdf, 'utf8')).replace(/<!--[\s\S]*?-->/g, '');
     const visuals = xml.match(/<visual\b[^>]*>[\s\S]*?<\/visual>/gi) || [];
-    const files = [...new Set(visuals.flatMap(block =>
+    return [...new Set(visuals.flatMap(block =>
       [...block.matchAll(/<mesh\b[^>]*\bfilename\s*=\s*["']([^"']+\.stl)["']/gi)]
         .map(match => path.join(dir, path.basename(match[1])))
     ))];
+  });
+}
+
+function bundleFrom(listFiles) {
+  let cached;
+  return async function getBundle() {
+    const files = await listFiles();
     if (!files.length) throw new Error('No STL visuals');
     const stamps = await Promise.all(files.map(async file => {
       const stat = await fs.promises.stat(file);

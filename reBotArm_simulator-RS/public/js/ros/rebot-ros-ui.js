@@ -222,6 +222,7 @@
   let listedServices = new Set();
   let lowLevelPlayback = null;
   let playbackGeneration = 0;
+  const pendingWebMotions = new Set();
   let lastTargetPoseSent = 0;
   let latestVisionPayload = null;
   let latestVisionAt = 0;
@@ -819,6 +820,7 @@
   });
 
   waitForSimApi((sim) => {
+    sim.setRosMotionActive?.(pendingWebMotions.size > 0);
     if (typeof sim.setHardwareFeedbackDriven === 'function') {
       sim.setHardwareFeedbackDriven(TARGET_KEY === 'hardware');
     }
@@ -2428,12 +2430,26 @@
     return points;
   }
 
+  // Only advertise operations that stopWebPlayback can interrupt. A stopped
+  // request may finish after a new trajectory has already started.
+  async function trackWebMotion(task) {
+    pendingWebMotions.add(task);
+    window.reBotSim?.setRosMotionActive?.(true);
+    try {
+      return await task;
+    } finally {
+      if (pendingWebMotions.delete(task) && !pendingWebMotions.size) {
+        window.reBotSim?.setRosMotionActive?.(false);
+      }
+    }
+  }
+
   async function sendTrajectory(points, optimisticMessage, { profile, onProgress } = {}) {
     if (!points.length) return;
     if (shouldUseLowLevelTrajectory()) {
       setMessage(t('msg.simLowLevelSuffix', { label: optimisticMessage }));
       writeLog(t('log.lowLevelSuffix', { label: optimisticMessage }), 'info');
-      return replayTrajectoryLowLevel(points, onProgress);
+      return trackWebMotion(replayTrajectoryLowLevel(points, onProgress));
     }
     let firstFeedbackAt;
     let progress = -1;
@@ -2452,10 +2468,10 @@
         onProgress(ms);
       }
     }
-    return guardedCall(
+    return trackWebMotion(guardedCall(
       () => client.followJointTrajectory(JOINT_NAMES, points, { profile, onFeedback }),
       optimisticMessage
-    );
+    ));
   }
 
   async function replayTrajectoryLowLevel(points, onProgress) {
@@ -2523,6 +2539,8 @@
 
   function stopWebPlayback() {
     playbackGeneration += 1;
+    pendingWebMotions.clear();
+    window.reBotSim?.setRosMotionActive?.(false);
     cancelPendingWebMotionCommands();
     cancelLowLevelPlayback();
     if (activeTeachingGripperReplay) activeTeachingGripperReplay.cancelled = true;
@@ -3767,12 +3785,12 @@
     setMessage(t('msg.ikSolving', { label: optimisticMessage }));
     writeLog(t('msg.ikSolving', { label: optimisticMessage }), 'info');
     const generation = playbackGeneration;
-    const ik = await guardedCall(
+    const ik = await trackWebMotion(guardedCall(
       () => client.solveMoveToPoseIK(pose),
       t('msg.ikSolving', { label: optimisticMessage }),
       true,
       { keepConnectionStatus: true }
-    );
+    ));
     if (generation !== playbackGeneration) return { success: false, localPlayback: true };
     if (!ik || !Array.isArray(ik.q_solution) || !ik.q_solution.length) {
       setMessage(t('msg.ikNoSolution'));

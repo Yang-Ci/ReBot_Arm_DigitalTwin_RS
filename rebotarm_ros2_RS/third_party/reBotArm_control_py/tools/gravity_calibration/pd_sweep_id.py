@@ -27,7 +27,7 @@ import numpy as np
 import pinocchio as pin
 from motorbridge import Controller, Mode
 
-VENDOR_URDF = str(Path(__file__).resolve().parents[2] / "urdf/RS/urdf/ReBot_Arm_RS.urdf")
+VENDOR_URDF = str(Path(__file__).resolve().parents[5] / "Rebot_Arm_description/RS/urdf/ReBot_Arm_RS.urdf")
 MECH_POS, MECH_VEL = 0x7019, 0x701A
 MODELS = ["rs-06", "rs-06", "rs-06", "rs-00", "rs-00", "rs-00"]
 JOINTS = ["joint1", "joint2", "joint3", "joint4", "joint5", "joint6"]
@@ -53,7 +53,7 @@ for spec in args.pre:
     PRE[JOINTS.index(name)] = float(val)
     assert JOINTS.index(name) + 1 in HOLD and name != args.joint
 
-_model = pin.buildModelFromUrdf(VENDOR_URDF)
+_model = pin.buildModelFromUrdf(VENDOR_URDF, mimic=True)
 _data = _model.createData()
 HOLD_FF_CLAMP = {2: 18.0, 3: 10.0, 4: 2.5, 5: 1.5}
 

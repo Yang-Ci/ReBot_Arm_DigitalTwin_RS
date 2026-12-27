@@ -1,15 +1,15 @@
-const CACHE_NAME = 'rebot-arm-rs-pwa-v148-console';
+const CACHE_NAME = 'rebot-arm-rs-pwa-v155-console-pose';
 // Cache optional 3D assets only when the user actually opens the console.
 const APP_SHELL = [
   '/', '/index.html', '/manifest.webmanifest', '/favicon.png',
-  '/css/rebot-sim.css?v=20261227-console1',
+  '/css/rebot-sim.css?v=20261227-pose1',
   '/css/leader-teleop.css?v=20261007-leader02',
   '/js/pwa.js?v=20261103-deepseek01',
-  '/js/i18n.js?v=20261227-console1',
+  '/js/i18n.js?v=20261227-pose1',
   '/js/ros/rebot-ros-client.js?v=20261227-rs2',
   '/js/control-mode.js?v=20261227-console1',
   '/js/camera-window.js?v=20261227-console1',
-  '/js/ros/rebot-ros-ui.js?v=20261227-console1',
+  '/js/ros/rebot-ros-ui.js?v=20261227-motion1',
   '/js/boot.js?v=20261227-console1'
 ];
 

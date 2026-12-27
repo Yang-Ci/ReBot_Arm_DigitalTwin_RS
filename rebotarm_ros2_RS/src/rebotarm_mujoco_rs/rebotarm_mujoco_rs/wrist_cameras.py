@@ -1,4 +1,4 @@
-"""Switch visual wrist assemblies and the RGB optical pose without reloading."""
+"""Switch wrist visuals, contact hulls and the RGB optical pose without reloading."""
 from pathlib import Path
 import json
 
@@ -10,7 +10,11 @@ CAMERA_MODELS = ("d405", "d435i", "gemini2", "uvc32")
 class WristCameraAssemblies:
     def __init__(self, model, model_path):
         self.model = model
-        self.definitions = json.loads((Path(model_path).parent / "wrist_cameras.json").read_text())
+        folder = Path(model_path).parent
+        config = folder.parent / "config/wrist_cameras.json"
+        if not config.is_file():
+            config = folder / "wrist_cameras.json"  # existing standalone exports
+        self.definitions = json.loads(config.read_text(encoding="utf8"))
         self.camera_id = self._id(mujoco.mjtObj.mjOBJ_CAMERA, "wrist_rgb")
         self.geoms = {
             name: [self._id(mujoco.mjtObj.mjOBJ_GEOM, geom) for geom in self.definitions[name]["geoms"]]
@@ -18,6 +22,10 @@ class WristCameraAssemblies:
         }
         self.materials = {
             name: [self._id(mujoco.mjtObj.mjOBJ_MATERIAL, material) for material in self.definitions[name]["materials"]]
+            for name in CAMERA_MODELS
+        }
+        self.contacts = {
+            name: [self._id(mujoco.mjtObj.mjOBJ_GEOM, geom) for geom in self.definitions[name]["contacts"]]
             for name in CAMERA_MODELS
         }
         self.active = "d405"
@@ -33,6 +41,9 @@ class WristCameraAssemblies:
             raise ValueError("wrist_camera_model must be d405, d435i, gemini2 or uvc32")
         for variant in CAMERA_MODELS:
             selected = variant == name
+            for geom_id in self.contacts[variant]:
+                self.model.geom_contype[geom_id] = int(selected)
+                self.model.geom_conaffinity[geom_id] = int(selected)
             for geom_id in self.geoms[variant]:
                 self.model.geom_group[geom_id] = 1 if selected else 4
                 self.model.geom_rgba[geom_id, 3] = 1 if selected else 0
