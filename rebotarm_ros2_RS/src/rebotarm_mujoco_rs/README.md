@@ -52,7 +52,7 @@ to the native viewer; ROS camera images keep the marker hidden.
 ## Wrist camera selection
 
 With `use_viewer:=true`, a small **MuJoCo · Wrist Camera** selection window opens
-alongside the native viewer. Select 32×32 UVC, RealSense D405, RealSense D435i or Orbbec
+alongside the native viewer. Select UVC 32×32 · ET-S231, RealSense D405, RealSense D435i or Orbbec
 Gemini 2 there, or press **C** in the MuJoCo viewer to cycle through them. The
 selection window follows keyboard changes. The old 30-degree mount and camera
 proxy have been removed; these assemblies reuse the RS console's upstream URDF
@@ -97,6 +97,7 @@ Task endpoints:
 - `/rebot_arm_rs_sim/move_to_pose`
 - `/rebot_arm_rs_sim/follow_joint_trajectory`
 
-The UVC32 bracket is generated from official STEP CAD. Its 32×32 mm board
-and lens are schematic simulation geometry; the nominal optical frame and
-shared simulation FOV are not physical-device calibration.
+The UVC32 bracket comes from the official STEP CAD. The 32×32 mm board and
+lens follow the [ET-S231 reference](../../../Rebot_Arm_description/RS/cameras/README.md).
+The barrel and components are approximate. The optical frame and vertical
+simulation FOV retain their original nominal values. Calibrate real devices separately.

@@ -420,7 +420,7 @@ python3 -m unittest discover -s Rebot_Arm_description/RS/tests -p "test_model_*.
 
 ![紫色为 D405 机身及支架的碰撞体，青蓝色为夹指，橙色为硅胶垫](docs/images/rs-wrist-contacts.png)
 
-腕部相机的碰撞体由 [相机生成脚本](Rebot_Arm_description/RS/tools/build_wrist_cameras.py) 从对应 URDF 的安装网格和机身网格生成。支架按夹座、斜臂、托架和两侧导轨分片，D405 夹座按弧形底面和侧耳分层。D435i 和 Gemini 2 的共用夹座在台阶处分层。UVC32 的板、镜筒与玻璃独立建模。按 `C` 切换时只有所选型号参与碰撞。相机没有额外质量或惯量，UVC32 板卡沿用示意模型。
+腕部相机的碰撞体由 [相机生成脚本](Rebot_Arm_description/RS/tools/build_wrist_cameras.py) 从对应 URDF 的安装网格和机身网格生成。支架按夹座、斜臂、托架和两侧导轨分片，D405 夹座按弧形底面和侧耳分层。D435i 和 Gemini 2 的共用夹座在台阶处分层。UVC32 的板、镜筒内芯与玻璃独立建模。按 `C` 切换时只有所选型号参与碰撞。相机没有额外质量或惯量。[ET-S231 外观、镜片与支架紧固件](Rebot_Arm_description/RS/cameras/README.md) 中的新增细节只用于显示，未加入碰撞体。
 
 | 腕部装配 | 启用的碰撞体 | 与运动夹指组件的最小距离 |
 |---|---:|---:|

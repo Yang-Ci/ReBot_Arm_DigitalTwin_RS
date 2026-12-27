@@ -3,11 +3,27 @@
     "label": "RealSense D405",
     "geoms": [
       "wrist_d405_camera_mount_link_0_0",
-      "wrist_d405_camera_link_0_0"
+      "wrist_d405_camera_mount_link_1_0",
+      "wrist_d405_camera_mount_link_2_0",
+      "wrist_d405_camera_mount_link_3_0",
+      "wrist_d405_camera_link_0_0",
+      "wrist_d405_camera_link_1_0",
+      "wrist_d405_camera_link_2_0",
+      "wrist_d405_camera_link_3_0",
+      "wrist_d405_camera_link_4_0",
+      "wrist_d405_camera_link_5_0"
     ],
     "materials": [
       "wrist_d405_camera_mount_link_0_0_mat",
-      "wrist_d405_camera_link_0_0_mat"
+      "wrist_d405_camera_mount_link_1_0_mat",
+      "wrist_d405_camera_mount_link_2_0_mat",
+      "wrist_d405_camera_mount_link_3_0_mat",
+      "wrist_d405_camera_link_0_0_mat",
+      "wrist_d405_camera_link_1_0_mat",
+      "wrist_d405_camera_link_2_0_mat",
+      "wrist_d405_camera_link_3_0_mat",
+      "wrist_d405_camera_link_4_0_mat",
+      "wrist_d405_camera_link_5_0_mat"
     ],
     "contacts": [
       "wrist_d405_mount_back_0_0_collision",
@@ -43,8 +59,8 @@
         0.10761431684380106
       ],
       "quat": [
-        -0.6118364068664705,
-        -0.3487462677628767,
+        -0.6118364068664706,
+        -0.34874626776287654,
         0.34967437921389044,
         0.6178673647924536
       ],
@@ -55,6 +71,9 @@
     "label": "RealSense D435i",
     "geoms": [
       "wrist_d435i_camera_mount_link_0_0",
+      "wrist_d435i_camera_mount_link_1_0",
+      "wrist_d435i_camera_mount_link_2_0",
+      "wrist_d435i_camera_mount_link_3_0",
       "wrist_d435i_camera_link_0_0",
       "wrist_d435i_camera_link_0_1",
       "wrist_d435i_camera_link_0_2",
@@ -73,10 +92,19 @@
       "wrist_d435i_camera_link_0_15",
       "wrist_d435i_camera_link_0_16",
       "wrist_d435i_camera_link_0_17",
-      "wrist_d435i_camera_link_0_18"
+      "wrist_d435i_camera_link_0_18",
+      "wrist_d435i_camera_link_1_0",
+      "wrist_d435i_camera_link_2_0",
+      "wrist_d435i_camera_link_3_0",
+      "wrist_d435i_camera_link_4_0",
+      "wrist_d435i_camera_link_5_0",
+      "wrist_d435i_camera_link_6_0"
     ],
     "materials": [
       "wrist_d435i_camera_mount_link_0_0_mat",
+      "wrist_d435i_camera_mount_link_1_0_mat",
+      "wrist_d435i_camera_mount_link_2_0_mat",
+      "wrist_d435i_camera_mount_link_3_0_mat",
       "wrist_d435i_camera_link_0_0_mat",
       "wrist_d435i_camera_link_0_1_mat",
       "wrist_d435i_camera_link_0_2_mat",
@@ -95,7 +123,13 @@
       "wrist_d435i_camera_link_0_15_mat",
       "wrist_d435i_camera_link_0_16_mat",
       "wrist_d435i_camera_link_0_17_mat",
-      "wrist_d435i_camera_link_0_18_mat"
+      "wrist_d435i_camera_link_0_18_mat",
+      "wrist_d435i_camera_link_1_0_mat",
+      "wrist_d435i_camera_link_2_0_mat",
+      "wrist_d435i_camera_link_3_0_mat",
+      "wrist_d435i_camera_link_4_0_mat",
+      "wrist_d435i_camera_link_5_0_mat",
+      "wrist_d435i_camera_link_6_0_mat"
     ],
     "contacts": [
       "wrist_d435i_mount_back_0_0_collision",
@@ -144,9 +178,9 @@
         0.09436680182581686
       ],
       "quat": [
-        -0.609616323886464,
-        -0.34011750821437786,
-        0.36059099931081523,
+        -0.6096163238864641,
+        -0.34011750821437775,
+        0.3605909993108152,
         0.6185969200321193
       ],
       "fovy": 62.82
@@ -156,27 +190,45 @@
     "label": "Orbbec Gemini 2",
     "geoms": [
       "wrist_gemini2_camera_link_0_0",
+      "wrist_gemini2_camera_link_1_0",
+      "wrist_gemini2_camera_link_2_0",
+      "wrist_gemini2_camera_link_3_0",
+      "wrist_gemini2_camera_link_4_0",
+      "wrist_gemini2_camera_link_5_0",
+      "wrist_gemini2_camera_link_6_0",
+      "wrist_gemini2_camera_link_7_0",
       "wrist_gemini2_camera_botter_screw_frame_0_0",
       "wrist_gemini2_camera_right_ir_frame_0_0",
       "wrist_gemini2_camera_right_ir_optical_frame_0_0",
-      "wrist_gemini2_camera_color_frame_0_0",
       "wrist_gemini2_camera_color_optical_frame_0_0",
       "wrist_gemini2_camera_left_ir_frame_0_0",
       "wrist_gemini2_camera_left_ir_optical_frame_0_0",
       "wrist_gemini2_camera_depth_frame_0_0",
-      "wrist_gemini2_camera_mount_link_0_0"
+      "wrist_gemini2_camera_mount_link_0_0",
+      "wrist_gemini2_camera_mount_link_1_0",
+      "wrist_gemini2_camera_mount_link_2_0",
+      "wrist_gemini2_camera_mount_link_3_0"
     ],
     "materials": [
       "wrist_gemini2_camera_link_0_0_mat",
+      "wrist_gemini2_camera_link_1_0_mat",
+      "wrist_gemini2_camera_link_2_0_mat",
+      "wrist_gemini2_camera_link_3_0_mat",
+      "wrist_gemini2_camera_link_4_0_mat",
+      "wrist_gemini2_camera_link_5_0_mat",
+      "wrist_gemini2_camera_link_6_0_mat",
+      "wrist_gemini2_camera_link_7_0_mat",
       "wrist_gemini2_camera_botter_screw_frame_0_0_mat",
       "wrist_gemini2_camera_right_ir_frame_0_0_mat",
       "wrist_gemini2_camera_right_ir_optical_frame_0_0_mat",
-      "wrist_gemini2_camera_color_frame_0_0_mat",
       "wrist_gemini2_camera_color_optical_frame_0_0_mat",
       "wrist_gemini2_camera_left_ir_frame_0_0_mat",
       "wrist_gemini2_camera_left_ir_optical_frame_0_0_mat",
       "wrist_gemini2_camera_depth_frame_0_0_mat",
-      "wrist_gemini2_camera_mount_link_0_0_mat"
+      "wrist_gemini2_camera_mount_link_0_0_mat",
+      "wrist_gemini2_camera_mount_link_1_0_mat",
+      "wrist_gemini2_camera_mount_link_2_0_mat",
+      "wrist_gemini2_camera_mount_link_3_0_mat"
     ],
     "contacts": [
       "wrist_gemini2_mount_back_0_0_collision",
@@ -225,27 +277,49 @@
         0.09256113771264875
       ],
       "quat": [
-        -0.6072918670624691,
-        -0.3471153598376002,
-        0.3544968179529896,
-        0.6205155285936029
+        -0.6072918670624693,
+        -0.34711535983760033,
+        0.35449681795298965,
+        0.6205155285936028
       ],
       "fovy": 62.82
     }
   },
   "uvc32": {
-    "label": "32\u00d732 UVC",
+    "label": "UVC 32\u00d732 \u00b7 ET-S231",
     "geoms": [
       "wrist_uvc32_camera_mount_link_0_0",
+      "wrist_uvc32_camera_mount_link_1_0",
+      "wrist_uvc32_camera_mount_link_2_0",
       "wrist_uvc32_camera_link_0_0",
       "wrist_uvc32_camera_link_1_0",
-      "wrist_uvc32_camera_link_2_0"
+      "wrist_uvc32_camera_link_2_0",
+      "wrist_uvc32_camera_link_3_0",
+      "wrist_uvc32_camera_link_4_0",
+      "wrist_uvc32_camera_link_5_0",
+      "wrist_uvc32_camera_link_6_0",
+      "wrist_uvc32_camera_link_7_0",
+      "wrist_uvc32_camera_link_8_0",
+      "wrist_uvc32_camera_link_9_0",
+      "wrist_uvc32_camera_link_10_0",
+      "wrist_uvc32_camera_link_11_0"
     ],
     "materials": [
       "wrist_uvc32_camera_mount_link_0_0_mat",
+      "wrist_uvc32_camera_mount_link_1_0_mat",
+      "wrist_uvc32_camera_mount_link_2_0_mat",
       "wrist_uvc32_camera_link_0_0_mat",
       "wrist_uvc32_camera_link_1_0_mat",
-      "wrist_uvc32_camera_link_2_0_mat"
+      "wrist_uvc32_camera_link_2_0_mat",
+      "wrist_uvc32_camera_link_3_0_mat",
+      "wrist_uvc32_camera_link_4_0_mat",
+      "wrist_uvc32_camera_link_5_0_mat",
+      "wrist_uvc32_camera_link_6_0_mat",
+      "wrist_uvc32_camera_link_7_0_mat",
+      "wrist_uvc32_camera_link_8_0_mat",
+      "wrist_uvc32_camera_link_9_0_mat",
+      "wrist_uvc32_camera_link_10_0_mat",
+      "wrist_uvc32_camera_link_11_0_mat"
     ],
     "contacts": [
       "wrist_uvc32_mount_back_0_0_collision",

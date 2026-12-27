@@ -9,7 +9,8 @@ from rclpy.parameter_client import AsyncParameterClient
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from std_msgs.msg import Bool, String
 
-LABELS = {"d405": "RealSense D405", "d435i": "RealSense D435i", "gemini2": "Orbbec Gemini 2", "uvc32": "32×32 UVC"}
+LABELS = {"d405": "RealSense D405", "d435i": "RealSense D435i", "gemini2": "Orbbec Gemini 2",
+          "uvc32": "UVC 32×32 · ET-S231"}
 
 
 class WristCameraSelector(Node):
