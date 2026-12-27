@@ -56,13 +56,15 @@
   const armNames = armJoints.map(joint => joint.name);
   let kinematics;
 
+  // J1–J6 in degrees, then jaw opening in mm. In base_link, +X is forward
+  // and +Y is left. J1 rotates about -Z. The RS model folds at zero.
   const presets = {
-    ready: { label: 'preset.ready', angles: [0, 0, 0, 0, 0, 0, 0] },
-    forward: { label: 'preset.forward', angles: [0, 25, 35, 28, 0, 0, 90] },
-    left: { label: 'preset.left', angles: [42, 25, 45, 32, 18, 0, 90] },
-    right: { label: 'preset.right', angles: [-42, 25, 45, 32, -18, 0, 20] },
-    inspect: { label: 'preset.inspect', angles: [18, 36, 26, -16, 45, 90, 45] },
-    fold: { label: 'preset.fold', angles: [0, 88, 118, 78, 0, 0, 0] }
+    ready: { label: 'preset.ready', angles: [0, 45, 60, -40, 0, 0, 0] },
+    forward: { label: 'preset.forward', angles: [0, 82, 82, -45, 0, 0, 90] },
+    left: { label: 'preset.left', angles: [-30, 100, 108, -78, 0, 0, 90] },
+    right: { label: 'preset.right', angles: [30, 100, 108, -78, 0, 0, 20] },
+    inspect: { label: 'preset.inspect', angles: [0, 70, 105, -80, 0, 0, 45] },
+    fold: { label: 'preset.fold', angles: [0, 0, 0, 0, 0, 0, 0] }
   };
   const PRESET_MIN_DURATION_MS = 1200;
   const PRESET_MAX_DURATION_MS = 6000;
@@ -969,15 +971,11 @@
   }
 
   function generateTrajectory() {
-    if (!robot) return;
-    stopPath();
+    if (!robot || hasActiveMotion()) return;
     cancelTcpDrag();
     setGhostDisplay(false);
-    invalidateScene();
-    const joints = {};
-    jointDefs.forEach((joint) => {
-      if (joint.name !== 'gripper') joints[joint.name] = currentAngles[joint.name] ?? 0;
-    });
+    // Snapshot the six arm joints before the first return-to-zero frame.
+    const joints = Object.fromEntries(armNames.map(name => [name, currentAngles[name]]));
     emitCommand({
       type: 'execute-current-pose',
       joints,
@@ -985,7 +983,6 @@
       label: t('adv.plan'),
       stamp: performance.now()
     });
-    setDragStatus(t('sim.currentPoseRequested'));
   }
 
   function toggleDragMode() {
@@ -2116,11 +2113,17 @@
     return source !== 'init' && source !== 'ros' && source !== 'motorbridge';
   }
 
-  function updateStopButton() {
+  function hasActiveMotion() {
     // Manual dragging has its own exit button. Mirroring feedback isn't a task.
-    const hidden = !(rosMotionActive || animation || teachingPlayback ||
+    return Boolean(rosMotionActive || animation || teachingPlayback ||
       (moveStart && isTaskSource(moveSource)) ||
       (gripperMotion && isTaskSource(gripperMotion.source)));
+  }
+
+  function updateStopButton() {
+    const active = hasActiveMotion();
+    if (els.planTrajectory && els.planTrajectory.disabled !== active) els.planTrajectory.disabled = active;
+    const hidden = !active;
     if (els.stopPath.hidden === hidden) return;
     if (hidden && document.activeElement === els.stopPath) {
       els.toggleDrag?.focus({ preventScroll: true });

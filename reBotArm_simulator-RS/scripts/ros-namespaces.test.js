@@ -87,6 +87,7 @@ function consoleFixture(target, withPlacementHooks = false, search = '') {
           safelyPlaceVisionTarget, moveToPoseViaIkTrajectory, buildVisionCarryOffset, buildVisionPickPlan, buildVisionTransitRoute,
           getCurrentRosPositions, buildSmoothJointMovePoints, runTeachingReplayOnRos, runVisionMoveStep, publishTeachingReplayGripper, publishGripper, forwardJointBatch, forwardSimCommand,
           getVlim, getSliderDampingMs, getTrajectoryDuration, gripperJointFeedback, sendTrajectory, replayTrajectoryLowLevel,
+          executeCurrentPoseCommand, buildZeroToCurrentPosePoints,
           setMocks(m) {
             if (m.move) runVisionMoveStep = m.move;
             if (m.detect) waitForNewVisionTarget = m.detect;
@@ -828,6 +829,72 @@ test('camera window stays hidden through reconnect until explicitly shown', () =
   assert.equal(panel.hidden, false);
   client.disconnect();
   assert.equal(panel.hidden, true);
+});
+
+test('from-zero plans skip stationary legs and keep the captured goal and increasing timestamps', () => {
+  const { buildZeroToCurrentPosePoints: plan } = consoleFixture('simulation', true).placement;
+  const zero = [0, 0, 0, 0, 0, 0];
+  const start = [0, 0.6, 0.8, -0.5, 0, 0];
+  const goal = [0.4, 0.2, 0.5, -0.3, 0.2, 0.1];
+  const time = p => p.time_from_start.sec + p.time_from_start.nanosec * 1e-9;
+  assert.equal(plan(zero, zero, 2).length, 0);
+  for (const [a, b] of [[zero, goal], [start, zero], [start, goal]]) {
+    const points = plan(a, b, 2.5);
+    const roundTrip = a === start && b === goal;
+    assert.equal(time(points[0]), 0);
+    assert.equal(time(points.at(-1)), roundTrip ? 5 : 2.5);
+    assert.deepEqual([...points[0].positions], a);
+    assert.deepEqual([...points.at(-1).positions], b);
+    assert.notDeepEqual([...points[1].positions], a);
+    assert(points.every((point, i) => i === 0 || time(point) > time(points[i - 1])));
+    if (roundTrip) assert.deepEqual([...points.find(p => time(p) === 2.5).positions], zero);
+  }
+});
+
+test('offline simulation previews the round trip locally and keeps the gripper untouched', async () => {
+  const f = consoleFixture('simulation', true);
+  const joints = { joint1: 0.3, joint2: 0.8, joint3: 1, joint4: -0.7, joint5: 0, joint6: 0.1 };
+  const frames = [];
+  f.window.reBotSim.setAngles = (q, options) => frames.push({ q, options });
+  f.window.setTimeout = (resume, ms) => { f.advance(ms); resume(); };
+  const sent = [];
+  f.client.publishJointCommand = (...args) => sent.push(args);
+  const run = f.placement.executeCurrentPoseCommand({ joints: { ...joints, gripper: 0.05 } });
+  assert.equal(f.window.reBotSim.rosMotionActive, true);
+  await run;
+  assert.equal(f.window.reBotSim.rosMotionActive, false);
+  assert.equal(f.element('plan-status').dataset.i18n, 'adv.previewDone');
+  assert(frames.some(({ q }) => Object.values(q).every(value => value === 0)));
+  assert.deepEqual({ ...frames.at(-1).q }, joints);
+  assert(frames.every(({ q, options }) => !('gripper' in q) && options.emit === false));
+  assert.deepEqual(sent, []);
+  assert.deepEqual(f.sockets, []);
+});
+
+test('an all-zero preview, disconnected hardware and locked control explain why no motion starts', async () => {
+  const command = { joints: Object.fromEntries([1, 2, 3, 4, 5, 6].map(i => ['joint' + i, 0])) };
+  for (const target of ['simulation', 'hardware']) {
+    const f = consoleFixture(target, true);
+    const run = () => f.placement.executeCurrentPoseCommand(command);
+    const status = f.element('plan-status');
+    await run();
+    assert.equal(status.dataset.i18n, target === 'simulation' ? 'adv.atZero' : 'msg.rosNotConnected');
+    if (target === 'hardware') {
+      f.client.connected = true;
+      const publish = (topic, msg) => f.client._handleMessage({ data: JSON.stringify({
+        op: 'publish', topic: '/rebot_arm_rs/' + topic, msg
+      }) });
+      publish('joint_states', { name: ['joint1'], position: [0.1] });
+      publish('arm_status', { enabled: true, mode: 'mit', state_machine: 'IDLE' });
+      await run();
+      assert.equal(status.dataset.i18n, 'msg.controlLockClosed');
+      f.element('ros-control-enable').checked = true;
+      await run();
+      assert.equal(status.dataset.i18n, 'adv.planFeedback');
+    }
+    assert.equal(f.window.reBotSim.rosMotionActive, false);
+    assert.deepEqual(f.displayed, []);
+  }
 });
 
 test('stopping low-level playback wakes a pending sleep without sending the next waypoint', async () => {

@@ -163,8 +163,44 @@ function rsFixture() {
     assert.ok(Math.abs(actual.position.distanceTo(target.position) - result.error) < 1e-10);
     return result;
   }
-  return { solver, base, track };
+  return { solver, base, track, arm };
 }
+
+test('RS pose presets reach the intended side and face the work surface in base_link', () => {
+  const { solver, base, arm } = rsFixture();
+  const source = fs.readFileSync(path.join(__dirname, '../public/js/rebot-sim.js'), 'utf8');
+  const block = source.slice(source.indexOf('  const presets ='), source.indexOf('  const PRESET_MIN_DURATION_MS'));
+  const presets = vm.runInNewContext(block + '\npresets');
+  const widths = { ready: 0, forward: 90, left: 90, right: 20, inspect: 45, fold: 0 };
+  const toBase = base.quaternion.clone().invert();
+  const poses = {};
+  for (const [key, width] of Object.entries(widths)) {
+    const { angles, label } = presets[key];
+    assert.equal(label, 'preset.' + key);
+    assert.equal(angles[6], width);
+    const joints = {};
+    arm.forEach(({ name, min, max }, i) => {
+      const rad = angles[i] * Math.PI / 180;
+      assert.ok(rad >= min && rad <= max, key + ' ' + name);
+      joints[name] = rad;
+    });
+    const { position, orientation } = solver.pose(joints);
+    const tip = position.applyQuaternion(toBase);
+    const approach = new THREE.Vector3(1, 0, 0).applyQuaternion(orientation).applyQuaternion(toBase);
+    poses[key] = { tip, approach };
+  }
+  const { ready, forward, left, right, inspect, fold } = poses;
+  assert.ok(ready.tip.z > fold.tip.z + 0.08 && Math.abs(ready.tip.y) < 0.005);
+  assert.ok(forward.tip.x > ready.tip.x + 0.08 && forward.approach.z < -0.6);
+  assert.ok(left.tip.y > 0.15 && right.tip.y < -0.15);
+  assert.ok(left.tip.distanceTo(new THREE.Vector3(right.tip.x, -right.tip.y, right.tip.z)) < 0.005);
+  for (const { tip, approach } of [left, right]) {
+    assert.ok(tip.x > 0.25 && tip.z > 0.18 && tip.z < forward.tip.z);
+    assert.ok(approach.z < -0.9);
+  }
+  assert.ok(inspect.tip.z > ready.tip.z && Math.abs(inspect.tip.y) < 0.005 && inspect.approach.z < -0.6);
+  assert.ok(presets.fold.angles.slice(0, 6).every(angle => angle === 0));
+});
 
 test('each base and tool handle moves one coordinate or rotates about the stationary TCP', () => {
   const { solver, base, track } = rsFixture();

@@ -125,6 +125,7 @@
     vlim: document.getElementById('ros-vlim'),
     sliderDamping: document.getElementById('ros-slider-damping'),
     trajectoryDuration: document.getElementById('ros-trajectory-duration'),
+    planStatus: document.getElementById('plan-status'),
     poseX: document.getElementById('ros-pose-x'),
     poseY: document.getElementById('ros-pose-y'),
     poseZ: document.getElementById('ros-pose-z'),
@@ -248,6 +249,7 @@
   let gripperAssistActive = false;
   let activeTeachingGripperReplay = null;
   let activePresetTransition = null;
+  let activePosePlan = null;
   window.addEventListener('rebot-leader-starting', () => {
     stopWebPlayback();
   });
@@ -1647,12 +1649,14 @@
   }
 
  function forwardSimCommand(command) {
-   if (hardwareTeachActive) {
-     writeLog('真机推动示教中，已忽略网页控制指令', 'warn');
+   if (command?.type === 'execute-current-pose') {
+     void executeCurrentPoseCommand(command);
      return;
    }
-   if (command && command.type === 'execute-current-pose') {
-     void executeCurrentPoseCommand(command);
+   if (lowLevelPlayback?.previewOnly) cancelLowLevelPlayback();
+   if (!activePosePlan && els.planStatus && !els.planStatus.hidden) els.planStatus.hidden = true;
+   if (hardwareTeachActive) {
+     writeLog('真机推动示教中，已忽略网页控制指令', 'warn');
      return;
    }
    if (command && command.type === 'teaching-replay') {
@@ -1734,26 +1738,75 @@
    }
  }
 
+  function showPlanStatus(key, reveal = false) {
+    const status = els.planStatus;
+    if (!status) return;
+    status.hidden = false;
+    setTranslatedLabel(status, key);
+    // On phones the sticky connection footer covers the bottom of the panel.
+    if (reveal) status.scrollIntoView?.({ block: 'center' });
+  }
+
   async function executeCurrentPoseCommand(command) {
-    if (!controlAllowed(true)) return;
-    cancelLowLevelPlayback();
+    if (activePosePlan || pendingWebMotions.size) return;
+    if (hardwareTeachActive || hardwareTeachBusy || window.reBotLeaderActive || window.reBotControlMode?.is('motorbridge')) {
+      return showPlanStatus('adv.planBusy', true);
+    }
+    // An offline preview belongs only to the simulation target. Never turn a
+    // rejected hardware command into a local animation suggesting it ran.
+    const previewOnly = TARGET_KEY === 'simulation' && !client.connected && rosConnectionState === 'closed';
+    if (!previewOnly && !controlAllowed(true)) {
+      const key = !client.connected ? 'msg.rosNotConnected' : !rosTargetReady ? 'msg.targetNotReady' : 'msg.controlLockClosed';
+      return showPlanStatus(key, true);
+    }
+    const goal = JOINT_NAMES.map(name => command.joints?.[name]);
+    const start = previewOnly ? goal : JOINT_NAMES.map(name => latestJointPositions?.[name]);
+    if (!goal.every(Number.isFinite) || !start.every(Number.isFinite) ||
+        (!previewOnly && performance.now() - latestJointStateAt >= 1000)) {
+      return showPlanStatus('adv.planFeedback', true);
+    }
+    const duration = getTrajectoryDuration();
+    const points = buildZeroToCurrentPosePoints(start, goal, duration);
+    if (!points.length) return showPlanStatus('adv.atZero', true);
+
     cancelPendingWebMotionCommands();
-    cancelDampedSliderCommands();
-    const requested = command && command.joints && typeof command.joints === 'object'
-      ? command.joints
-      : {};
-    const start = getCurrentRosPositions();
-    const goal = JOINT_NAMES.map((name, index) => {
-      const value = Number(requested[name]);
-      return Number.isFinite(value) ? value : start[index];
-    });
-    const label = command.label || t('adv.plan');
-    const points = buildZeroToCurrentPosePoints(start, goal, getTrajectoryDuration());
-    await sendTrajectory(points, label);
+    cancelSimulationDragHandoff();
+    activePosePlan = command;
+    let returning = !atZero(start);
+    const showPhase = reveal => showPlanStatus(returning
+      ? (previewOnly ? 'adv.previewZero' : 'adv.runZero')
+      : (previewOnly ? 'adv.previewReturn' : 'adv.runReturn'), reveal);
+    showPhase(true);
+    if (previewOnly) document.getElementById('viewport')?.scrollIntoView?.({ block: 'center' });
+    function onProgress(ms) {
+      if (activePosePlan !== command || !returning || ms < duration * 1000 || atZero(goal)) return;
+      returning = false;
+      showPhase(false);
+    }
+    try {
+      const result = previewOnly
+        ? await trackWebMotion(replayTrajectoryLowLevel(points, onProgress, { previewOnly: true }))
+        : await sendTrajectory(points, command.label || t('adv.plan'), { onProgress });
+      if (activePosePlan !== command) return;
+      if (previewOnly) showPlanStatus(result ? 'adv.previewDone' : 'adv.planStopped');
+      else showPlanStatus(movementSucceeded(result) ? 'adv.planDone' : 'adv.planFailed');
+    } catch (error) {
+      if (activePosePlan !== command) return;
+      showPlanStatus('adv.planFailed');
+      writeLog(error.message, 'error');
+    } finally {
+      if (activePosePlan === command) activePosePlan = null;
+    }
+  }
+
+  function atZero(angles) {
+    return angles.every(value => Math.abs(value) < 1e-6);
   }
 
   function buildZeroToCurrentPosePoints(start, goal, segmentDuration) {
     const duration = clamp(Number(segmentDuration) || 2, 1, 30);
+    if (atZero(start) && atZero(goal)) return [];
+    if (atZero(start) || atZero(goal)) return buildSmoothJointMovePoints(start, goal, duration);
     const zero = JOINT_NAMES.map(() => 0);
     const toZero = buildSmoothJointMovePoints(start, zero, duration);
     const fromZero = buildSmoothJointMovePoints(zero, goal, duration)
@@ -2474,12 +2527,12 @@
     ));
   }
 
-  async function replayTrajectoryLowLevel(points, onProgress) {
+  async function replayTrajectoryLowLevel(points, onProgress, { previewOnly = false } = {}) {
     cancelLowLevelPlayback();
-    const playback = { cancelled: false };
+    const playback = { cancelled: false, previewOnly };
     lowLevelPlayback = playback;
     const started = performance.now();
-    writeLog(t('log.lowLevelStart', { n: points.length }), 'ok');
+    if (!previewOnly) writeLog(t('log.lowLevelStart', { n: points.length }), 'ok');
     const deadline = point => started + rosTimeToSeconds(point.time_from_start) * 1000;
     try {
       for (let i = 0; i < points.length; i += 1) {
@@ -2491,7 +2544,10 @@
           });
           playback.wake = null;
         }
-        if (playback.cancelled || !controlAllowed(false)) {
+        const allowed = previewOnly
+          ? !client.connected && !window.reBotControlMode?.is('motorbridge')
+          : controlAllowed(false);
+        if (playback.cancelled || !allowed) {
           playback.cancelled = true;
           break;
         }
@@ -2499,20 +2555,22 @@
         const now = performance.now();
         while (i + 1 < points.length && deadline(points[i + 1]) <= now) i += 1;
         const point = points[i];
-        JOINT_NAMES.forEach((name, index) => {
-          const pos = Number(point.positions[index]);
-          if (Number.isFinite(pos)) {
-            simTargetAngles.set(name, pos);
-            client.publishJointCommand(name, pos, { vlim: getVlim() });
-          }
-        });
+        if (!previewOnly) {
+          JOINT_NAMES.forEach((name, index) => {
+            const pos = Number(point.positions[index]);
+            if (Number.isFinite(pos)) {
+              simTargetAngles.set(name, pos);
+              client.publishJointCommand(name, pos, { vlim: getVlim() });
+            }
+          });
+        }
         syncSimArmFromTrajectoryPoint(point);
         onProgress?.(rosTimeToSeconds(point.time_from_start) * 1000);
       }
     } finally {
       if (lowLevelPlayback === playback) lowLevelPlayback = null;
     }
-    writeLog(playback.cancelled ? t('log.lowLevelCancelled') : t('log.lowLevelDone'), playback.cancelled ? 'warn' : 'ok');
+    if (!previewOnly) writeLog(playback.cancelled ? t('log.lowLevelCancelled') : t('log.lowLevelDone'), playback.cancelled ? 'warn' : 'ok');
     return !playback.cancelled;
   }
 
@@ -2527,7 +2585,8 @@
       if (Number.isFinite(pos)) angles[name] = pos;
     });
     if (Object.keys(angles).length) {
-      window.reBotSim.setAngles(angles, { source: 'trajectory-playback' });
+      // Rendering a waypoint must never send it back through the joint listener.
+      window.reBotSim.setAngles(angles, { source: 'trajectory-playback', emit: false });
     }
   }
 
@@ -2539,6 +2598,11 @@
 
   function stopWebPlayback() {
     playbackGeneration += 1;
+    if (activePosePlan) {
+      activePosePlan = null;
+      if (lowLevelPlayback?.previewOnly) showPlanStatus('adv.planStopped');
+      else showPlanStatus(client.connected ? 'adv.planStopRequested' : 'msg.rosNotConnected');
+    }
     pendingWebMotions.clear();
     window.reBotSim?.setRosMotionActive?.(false);
     cancelPendingWebMotionCommands();
