@@ -575,6 +575,54 @@ body:has(#load-status.failed) .loader { display: none; }
 .joint-body input::-moz-range-thumb { width: 20px; height: 20px; border-radius: 50%; border: 0; background: white; box-shadow: 0 1px 6px rgb(0 0 0 / 24%); }
 .viewport:has(.drag-marker.dragging) .joint-control { pointer-events: none; opacity: .42; }
 
+/* Keep native wheel, touch, keyboard and thumb dragging. Only the thumb fades. */
+@property --scroll-thumb {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@media (forced-colors: none) and (prefers-contrast: no-preference) {
+  .scroll-area { scrollbar-width: thin; scrollbar-color: var(--outline) transparent; }
+  @media (hover: hover) and (pointer: fine) {
+    .scroll-area {
+      --scroll-thumb: transparent;
+      scrollbar-color: var(--scroll-thumb) transparent;
+      transition: --scroll-thumb 300ms ease-out;
+    }
+    .scroll-area:is(.is-scrolling, :focus-visible) {
+      --scroll-thumb: color-mix(in srgb, var(--secondary) 28%, transparent);
+      transition-duration: 90ms;
+    }
+    @supports not selector(::-webkit-scrollbar) {
+      .scroll-area:hover:not(.is-scrolling) { --scroll-thumb: var(--outline); }
+    }
+    @supports selector(::-webkit-scrollbar) {
+      .scroll-area {
+        --scroll-hit: 12px;
+        scrollbar-width: auto;
+        scrollbar-color: auto;
+      }
+      .scroll-area::-webkit-scrollbar { width: var(--scroll-hit); height: var(--scroll-hit); }
+      .scroll-area::-webkit-scrollbar-button { display: none; }
+      .scroll-area::-webkit-scrollbar-track, .scroll-area::-webkit-scrollbar-corner { background: transparent; }
+      .scroll-area::-webkit-scrollbar-thumb {
+        min-height: 36px;
+        border: 4px solid transparent;
+        border-radius: 12px;
+        background: var(--scroll-thumb) padding-box;
+      }
+      .scroll-area::-webkit-scrollbar-thumb:hover {
+        border-width: 3px;
+        background-color: color-mix(in srgb, var(--secondary) 45%, transparent);
+      }
+      .scroll-area::-webkit-scrollbar-thumb:active {
+        border-width: 2px;
+        background-color: color-mix(in srgb, var(--secondary) 58%, transparent);
+      }
+    }
+  }
+}
+
 /* Inspector */
 .control-panel {
   min-height: 0;
@@ -620,9 +668,16 @@ body:has(#load-status.failed) .loader { display: none; }
   flex: 1;
   overflow: auto;
   overscroll-behavior: contain;
-  padding: 0 20px 10px;
-  scrollbar-width: thin;
-  scrollbar-color: var(--outline) transparent;
+  padding: 0 20px;
+  scrollbar-gutter: stable;
+  scroll-padding-block: 12px;
+}
+@supports (scrollbar-gutter: stable) {
+  /* Fit the draggable gutter within the existing panel inset. */
+  .panel-pane, #motorbridge-mode-panel { padding-right: calc(20px - var(--scroll-hit, 0px)); }
+}
+@media (min-width: 901px) and (forced-colors: none) and (prefers-contrast: no-preference) and (not (prefers-reduced-transparency: reduce)) {
+  .panel-pane { mask-image: linear-gradient(transparent, #000 10px, #000 calc(100% - 10px), transparent); }
 }
 .panel-status {
   display: flex;
@@ -667,7 +722,22 @@ body:has(#load-status.failed) .loader { display: none; }
   transform: rotate(-45deg);
 }
 .fold[open] > summary::after { transform: rotate(45deg); }
-.fold > summary:hover { color: var(--accent); }
+.fold[open] > summary, .fold > summary:hover { color: var(--text); }
+.fold > summary:hover::after { border-color: var(--accent); }
+@media (prefers-reduced-motion: no-preference) {
+  .fold > summary::after, .view-toolbar .chevron { transition: transform .18s ease-out; }
+  @supports (interpolate-size: allow-keywords) and selector(details::details-content) {
+    .fold { interpolate-size: allow-keywords; transition: padding-bottom .18s ease-out; }
+    .fold::details-content {
+      block-size: 0;
+      opacity: 0;
+      overflow: clip;
+      overflow-clip-margin: 5px;
+      transition: block-size .18s ease-out, opacity .16s ease-out, content-visibility .18s allow-discrete;
+    }
+    .fold[open]::details-content { block-size: auto; opacity: 1; }
+  }
+}
 .mini-pill {
   display: inline-flex;
   align-items: center;
@@ -738,7 +808,6 @@ body:has(#load-status.failed) .loader { display: none; }
   max-height: calc(100dvh - 32px);
   padding: 22px 24px 18px;
   overscroll-behavior: contain;
-  scrollbar-width: thin;
 }
 #pose-title { font-size: 19px; letter-spacing: -.02em; }
 #pose-close { width: 30px; min-height: 30px; color: var(--secondary); }
@@ -790,7 +859,7 @@ body:has(#load-status.failed) .loader { display: none; }
 #pose-confirm-text { margin: 18px 0; overflow-wrap: anywhere; font-size: 15px; }
 #pose-message { margin: 14px 0 0; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
 #pose-message.error { color: var(--red); }
-#saved-poses { list-style: none; padding: 0; margin: 16px 0; max-height: min(47dvh, 380px); overflow-y: auto; scrollbar-width: thin; }
+#saved-poses { list-style: none; padding: 0; margin: 16px 0; max-height: min(47dvh, 380px); overflow-y: auto; }
 #saved-poses li { display: flex; gap: 8px; align-items: center; padding: 5px 0; }
 #saved-poses li + li { border-top: 1px solid var(--line); }
 .pose-entry {
@@ -1528,6 +1597,7 @@ dialog::backdrop { background: rgb(13 20 30 / 37%); backdrop-filter: blur(6px); 
   .lang-btn { width: 25px; }
 }
 @media (prefers-reduced-motion: reduce) {
+  .scroll-area, .scroll-area.is-scrolling { transition: none; }
   button, #preset-buttons button::before, .joint-control, .switch-row > input, .switch-row > input::after { transition: none; }
   #preset-buttons button:not(:disabled):hover::before, #preset-buttons button:not(:disabled):active, .button-grid button:not(:disabled):active { transform: none; }
   .loader { animation: none; }

@@ -87,6 +87,19 @@
 
   const sidebar = document.getElementById('control-panel');
   const toggle = document.getElementById('sidebar-collapse');
+  // Expanding a section alone shouldn't flash the scroll indicator.
+  document.querySelectorAll('.scroll-area').forEach(area => {
+    let idleTimer;
+    area.addEventListener('scroll', () => {
+      if (!idleTimer) area.classList.add('is-scrolling');
+      clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => {
+        area.classList.remove('is-scrolling');
+        idleTimer = null;
+      }, 650);
+    }, { passive: true });
+  });
+
   function showPanel(visible) {
     sidebar.hidden = !visible;
     toggle.setAttribute('aria-expanded', String(visible));

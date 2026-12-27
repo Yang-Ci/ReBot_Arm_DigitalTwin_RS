@@ -14,7 +14,7 @@
   <link rel="apple-touch-icon" href="./favicon.png">
   <link rel="manifest" href="./manifest.webmanifest">
   <script src="./js/appearance.js?v=20261227-studio1"></script>
-  <link rel="stylesheet" href="./css/rebot-sim.css?v=20261227-studio3">
+  <link rel="stylesheet" href="./css/rebot-sim.css?v=20261227-studio4">
   <link rel="stylesheet" href="./css/leader-teleop.css?v=20261227-studio1">
 </head>
 <body>
@@ -54,7 +54,7 @@
           <span data-i18n="layer.title">图层</span>
           <svg class="chevron icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
         </summary>
-        <div class="layers-menu">
+        <div class="layers-menu scroll-area">
           <label class="switch-row" data-ros-only>
             <input type="checkbox" id="toggle-joints" checked>
             <span data-i18n="joint.title">关节控制</span>
@@ -273,7 +273,7 @@
 
     <aside class="control-panel" id="control-panel" data-i18n-aria="panel.title" aria-label="控制台" inert>
       <div
-        class="control-mode-panel"
+        class="control-mode-panel scroll-area"
         id="motorbridge-mode-panel"
         data-control-mode-panel="motorbridge"
         role="tabpanel"
@@ -336,7 +336,7 @@
           </div>
           <div class="log-section">
             <h3 data-i18n="mb.logTitle">MotorBridge 日志</h3>
-            <div class="ros-log" id="mb-log"></div>
+            <div class="ros-log scroll-area" id="mb-log"></div>
           </div>
         </div>
       </div>
@@ -372,7 +372,7 @@
           </button>
         </div>
 
-        <div id="pane-control" class="panel-pane" role="tabpanel" aria-labelledby="tab-control">
+        <div id="pane-control" class="panel-pane scroll-area" role="tabpanel" aria-labelledby="tab-control">
           <div class="section ros-section">
             <div class="section-head">
               <h3 data-i18n="ros.title">ROS 连接</h3>
@@ -505,7 +505,7 @@
           </details>
         </div>
 
-        <div id="pane-teach" class="panel-pane" role="tabpanel" aria-labelledby="tab-teach" hidden>
+        <div id="pane-teach" class="panel-pane scroll-area" role="tabpanel" aria-labelledby="tab-teach" hidden>
           <div class="section teach-section">
             <h3 data-i18n="teach.title">TCP 示教</h3>
             <label class="field-row" id="teach-hardware-mode-row" hidden>
@@ -532,7 +532,7 @@
             </div>
             <input type="file" id="teach-import-file" accept=".json,application/json" hidden>
             <p class="teach-status" id="teach-status" data-i18n="teach.status">未录制</p>
-            <textarea id="teach-export-text" data-i18n-ph="teach.placeholder" class="teach-export" readonly placeholder="导出的 waypoints 会显示在这里"></textarea>
+            <textarea id="teach-export-text" data-i18n-ph="teach.placeholder" class="teach-export scroll-area" readonly placeholder="导出的 waypoints 会显示在这里"></textarea>
           </div>
           <div class="section" id="leader-panel">
             <div class="section-head"><h3 data-leader-text="title">Leader 遥操作</h3><span class="mini-pill" id="leader-status">等待 ROS 主臂服务</span></div>
@@ -567,7 +567,7 @@
           </div>
         </div>
 
-        <div id="pane-vision" class="panel-pane" role="tabpanel" aria-labelledby="tab-vision" hidden>
+        <div id="pane-vision" class="panel-pane scroll-area" role="tabpanel" aria-labelledby="tab-vision" hidden>
           <div class="section camera-section">
             <div class="section-head">
               <h3 id="ros-camera-title" data-i18n="camera.title">桌面俯视相机</h3>
@@ -607,13 +607,13 @@
           </div>
         </div>
 
-        <div id="pane-tools" class="panel-pane" role="tabpanel" aria-labelledby="tab-tools" hidden>
+        <div id="pane-tools" class="panel-pane scroll-area" role="tabpanel" aria-labelledby="tab-tools" hidden>
           <div class="section log-section">
             <div class="section-head">
               <h3 data-i18n="log.title">ROS 实时日志</h3>
               <button type="button" id="ros-clear-log" data-i18n="log.clear">清空日志</button>
             </div>
-            <div class="ros-log" id="ros-log"></div>
+            <div class="ros-log scroll-area" id="ros-log"></div>
           </div>
           <div class="section llm-section">
             <div class="section-head">
@@ -621,7 +621,7 @@
               <span class="mini-pill" id="llm-status" data-i18n="llm.notStarted">未启动</span>
             </div>
             <div class="llm-chat-container" id="llm-chat-container">
-              <div class="llm-chat-messages" id="llm-chat-messages"></div>
+              <div class="llm-chat-messages scroll-area" id="llm-chat-messages"></div>
               <div class="llm-chat-input-row">
                 <input id="llm-input" data-i18n-ph="llm.placeholder" type="text" placeholder="输入指令，如：打开夹爪、移动到..." spellcheck="false" disabled>
                 <button type="button" id="llm-send" data-i18n="llm.send" disabled>发送</button>
@@ -666,13 +666,13 @@ export DEEPSEEK_API_KEY='替换成你的 Key'
         </div>
         <div class="panel-status">
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg>
-          <p id="ros-message" role="status">ROS 未连接</p>
+          <p id="ros-message" class="scroll-area" role="status">ROS 未连接</p>
         </div>
       </div>
     </aside>
   </main>
 
-  <dialog id="pose-library" aria-labelledby="pose-title">
+  <dialog id="pose-library" class="scroll-area" aria-labelledby="pose-title">
     <div class="section-head">
       <h2 id="pose-title" data-i18n="poses.library">自定义姿态</h2>
       <button id="pose-close" type="button" class="icon-btn" data-i18n-aria="poses.close" data-i18n-title="poses.close">
@@ -680,7 +680,7 @@ export DEEPSEEK_API_KEY='替换成你的 Key'
       </button>
     </div>
     <div id="pose-browser" hidden>
-      <ul id="saved-poses"></ul>
+      <ul id="saved-poses" class="scroll-area"></ul>
       <button type="button" id="pose-add" class="primary-btn">
         <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 4v16M4 12h16"/></svg>
         <span data-i18n="poses.add">新建姿态</span>
@@ -710,7 +710,7 @@ export DEEPSEEK_API_KEY='替换成你的 Key'
     <p id="pose-message" role="status" aria-live="polite"></p>
   </dialog>
 
-  <dialog id="camera-dialog" aria-labelledby="camera-dialog-title">
+  <dialog id="camera-dialog" class="scroll-area" aria-labelledby="camera-dialog-title">
     <div class="section-head">
       <h2 id="camera-dialog-title" data-i18n="camera.preview">相机预览</h2>
       <form method="dialog">
@@ -720,7 +720,7 @@ export DEEPSEEK_API_KEY='替换成你的 Key'
     </div>
   </dialog>
 
-  <dialog id="ros-help-dialog" aria-labelledby="help-title">
+  <dialog id="ros-help-dialog" class="scroll-area" aria-labelledby="help-title">
     <h3 id="help-title" data-i18n="help.title">reBot Arm B601-RS 网页控制台 — 功能说明</h3>
 
     <h4 data-i18n="help.s1.title">一、连接与模式</h4>
@@ -789,7 +789,7 @@ export DEEPSEEK_API_KEY='替换成你的 Key'
   <script src="./js/pwa.js?v=20261103-deepseek01"></script>
   <script src="./js/i18n.js?v=20261227-studio3"></script>
   <script src="./js/ros/rebot-ros-client.js?v=20261227-rs2"></script>
-  <script src="./js/control-mode.js?v=20261227-studio1"></script>
+  <script src="./js/control-mode.js?v=20261227-studio4"></script>
   <script src="./js/camera-window.js?v=20261227-console1"></script>
   <script src="./js/ros/rebot-ros-ui.js?v=20261227-studio3"></script>
   <template id="console-scripts">

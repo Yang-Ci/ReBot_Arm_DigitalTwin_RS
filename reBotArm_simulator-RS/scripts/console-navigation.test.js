@@ -11,7 +11,7 @@ const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 const modeSource = fs.readFileSync(path.join(root, 'js/control-mode.js'), 'utf8');
 
 // Run the navigation controller without loading a renderer or either bridge.
-function openConsole(hidden) {
+function openConsole(hidden, scrollAreas = []) {
   const element = dataset => ({
     dataset, classList: { toggle() {} }, addEventListener() {}, setAttribute() {},
     querySelectorAll() { return []; }
@@ -22,7 +22,10 @@ function openConsole(hidden) {
   const document = {
     documentElement: element({}),
     querySelector: () => ({ hidden }),
-    querySelectorAll: selector => selector === '[data-control-mode]' ? tabs : panels,
+    querySelectorAll(selector) {
+      if (selector === '.scroll-area') return scrollAreas;
+      return selector === '[data-control-mode]' ? tabs : panels;
+    },
     getElementById: () => element({}),
     addEventListener() {}
   };
@@ -34,8 +37,13 @@ function openConsole(hidden) {
     },
     dispatchEvent() {}
   };
-  vm.runInNewContext(modeSource, { document, window, CustomEvent: class {} });
-  return { mode: window.reBotControlMode, panels, storage, root: document.documentElement };
+  const timers = new Set();
+  vm.runInNewContext(modeSource, {
+    document, window, CustomEvent: class {},
+    setTimeout(fn) { timers.add(fn); return fn; },
+    clearTimeout(fn) { timers.delete(fn); }
+  });
+  return { mode: window.reBotControlMode, panels, storage, timers, root: document.documentElement };
 }
 
 test('the hidden mode switch cannot restore a previous MotorBridge session', () => {
@@ -67,4 +75,30 @@ test('bottom motion controls wait for the model independently of the sidebar', (
       assert.ok(tag.includes(attr), id + ' missing ' + attr);
     }
   }
+});
+
+test('scroll indicators only appear during scrolling and fade independently in nested panes', () => {
+  for (const id of ['pane-control', 'pane-teach', 'pane-vision', 'pane-tools', 'ros-log']) {
+    const tag = html.match(new RegExp('<[^>]*id="' + id + '"[^>]*>'))?.[0];
+    assert.ok(tag?.includes('scroll-area'), id);
+  }
+  const areas = [new EventTarget(), new EventTarget()];
+  const visible = new Set();
+  for (const area of areas) {
+    area.classList = { add() { visible.add(area); }, remove() { visible.delete(area); } };
+  }
+  const { timers } = openConsole(true, areas);
+  const [pane, log] = areas;
+  pane.dispatchEvent(new Event('toggle'));
+  assert.equal(visible.size, 0);
+  pane.dispatchEvent(new Event('scroll'));
+  assert.ok(visible.has(pane) && !visible.has(log));
+  log.dispatchEvent(new Event('scroll'));
+  pane.dispatchEvent(new Event('scroll'));
+  assert.equal(timers.size, 2);
+  const [hideLog, hidePane] = timers;
+  hideLog();
+  assert.ok(visible.has(pane) && !visible.has(log));
+  hidePane();
+  assert.equal(visible.size, 0);
 });
