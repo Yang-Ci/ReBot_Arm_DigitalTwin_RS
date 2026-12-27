@@ -507,13 +507,16 @@
       }
       for (const [path, format] of sources) choices.set(path, format);
       choices.set(topic, type);
-      selector.replaceChildren(...Array.from(choices, ([path, format]) => {
+      const options = Array.from(choices, ([path, format]) => {
         const option = document.createElement('option');
         option.value = path;
         option.textContent = labels.get(path) || path;
         option.dataset.type = format;
         return option;
-      }));
+      });
+      // Preserve the native selected-content button across camera discovery.
+      if (selector.firstElementChild?.localName === 'button') options.unshift(selector.firstElementChild);
+      selector.replaceChildren(...options);
       selector.value = selector.title = topic;
       selector.hidden = false;
       topicLabel.hidden = true;
@@ -1586,7 +1589,7 @@
 
   async function startHardwareTeaching() {
     if (TARGET_KEY !== 'hardware') {
-      setMessage('推动示教仅支持 RS 真机目标');
+      setMessage('重力补偿示教仅支持 RS 真机目标');
       return;
     }
     if (!client.connected) {
@@ -1613,7 +1616,7 @@
     try {
       const result = await guardedCall(
         () => client.startGravityCompensation(),
-        '正在进入重力补偿以开始推动示教',
+        '正在启动重力补偿示教',
         false
       );
       if (!result || result.success === false || result.accepted === false) return;
@@ -1627,7 +1630,7 @@
         await stopHardwareTeaching(true, { returnHome: false });
         return;
       }
-      writeLog('真机推动示教开始：直接记录 /joint_states 原始位置', 'ok');
+      writeLog('重力补偿示教已开始，直接记录 /joint_states 原始位置', 'ok');
     } finally {
       hardwareTeachBusy = false;
       updateHardwareTeachUi();
@@ -1649,7 +1652,7 @@
     hardwareTeachGravityStarted = false;
     hardwareTeachBusy = shouldStopGravity || shouldReturnHome;
     updateHardwareTeachUi(shouldReturnHome ? t('sim.hardwareTeachHoming') : undefined);
-    writeLog('真机推动示教录制已停止', 'info');
+    writeLog('重力补偿示教录制已停止', 'info');
     try {
       let gravityStopped = true;
       if (shouldStopGravity) {
@@ -1701,7 +1704,7 @@
       window.reBotSim.endHardwareTeaching();
     }
     updateHardwareTeachUi();
-    writeLog(message || '真机推动示教已停止', 'warn');
+    writeLog(message || '重力补偿示教已停止', 'warn');
   }
 
   function updateHardwareTeachUi(busyText) {
@@ -1721,7 +1724,7 @@
    if (lowLevelPlayback?.previewOnly) cancelLowLevelPlayback();
    if (!activePosePlan && els.planStatus && !els.planStatus.hidden) els.planStatus.hidden = true;
    if (hardwareTeachActive) {
-     writeLog('真机推动示教中，已忽略网页控制指令', 'warn');
+     writeLog('重力补偿示教中，已忽略网页控制指令', 'warn');
      return;
    }
    if (command && command.type === 'teaching-replay') {
@@ -2012,7 +2015,7 @@
     }
     const label = endpointOnly
       ? '真机示教最终位置（3.0 秒）'
-      : `TCP 示教回放（${waypoints.length} 点 / ${recordedDuration.toFixed(1)} 秒）`;
+      : `机械臂示教回放（${waypoints.length} 点 / ${recordedDuration.toFixed(1)} 秒）`;
     let success = false;
     let message = '真机示教回放失败，请查看 ROS 日志';
     if (activeTeachingGripperReplay) activeTeachingGripperReplay.cancelled = true;

@@ -14,7 +14,7 @@
   <link rel="apple-touch-icon" href="./favicon.png">
   <link rel="manifest" href="./manifest.webmanifest">
   <script src="./js/appearance.js?v=20261227-studio1"></script>
-  <link rel="stylesheet" href="./css/rebot-sim.css?v=20261227-studio4">
+  <link rel="stylesheet" href="./css/rebot-sim.css?v=20261228-studio1">
   <link rel="stylesheet" href="./css/leader-teleop.css?v=20261227-studio1">
 </head>
 <body>
@@ -249,7 +249,9 @@
             <div class="ros-feedback camera-topic-row">
               <label for="ros-camera-source" data-i18n="camera.topic">来源</label>
               <strong id="ros-camera-topic">--</strong>
-              <select id="ros-camera-source" hidden></select>
+              <select id="ros-camera-source" hidden>
+                <button type="button"><selectedcontent></selectedcontent></button>
+              </select>
             </div>
           </section>
           <section class="camera-feed" id="camera-secondary" hidden>
@@ -264,7 +266,9 @@
             <div class="ros-feedback camera-topic-row">
               <label for="ros-camera2-source" data-i18n="camera.topic">来源</label>
               <strong id="ros-camera2-topic">--</strong>
-              <select id="ros-camera2-source" hidden></select>
+              <select id="ros-camera2-source" hidden>
+                <button type="button"><selectedcontent></selectedcontent></button>
+              </select>
             </div>
           </section>
         </div>
@@ -507,7 +511,10 @@
 
         <div id="pane-teach" class="panel-pane scroll-area" role="tabpanel" aria-labelledby="tab-teach" hidden>
           <div class="section teach-section">
-            <h3 data-i18n="teach.title">TCP 示教</h3>
+            <div class="section-head">
+              <h3 data-i18n="teach.title">机械臂示教</h3>
+              <span class="mini-pill" id="teach-status" data-i18n="teach.status">未录制</span>
+            </div>
             <label class="field-row" id="teach-hardware-mode-row" hidden>
               <span data-i18n="teach.hardwareMode">真机示教记录方式</span>
               <select id="teach-hardware-mode">
@@ -523,16 +530,29 @@
               </select>
             </label>
             <div class="button-grid teach-buttons">
-              <button type="button" id="teach-record" data-i18n="teach.record">开始录制</button>
-              <button type="button" id="teach-hardware-record" data-i18n="teach.hardwareRecord" hidden>推动真机示教</button>
-              <button type="button" id="teach-replay" data-i18n="teach.replay">回放</button>
-              <button type="button" id="teach-export" data-i18n="teach.export">导出 ROS waypoint</button>
-              <button type="button" id="teach-import" data-i18n="teach.import">导入 JSON</button>
-              <button type="button" id="teach-clear" data-i18n="teach.clear">清空</button>
+              <button type="button" id="teach-record" data-i18n="teach.record">网页TCP示教</button>
+              <button type="button" id="teach-hardware-record" data-i18n="teach.hardwareRecord" hidden>重力补偿示教</button>
+              <button type="button" id="teach-replay">
+                <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M7 5.8a1 1 0 0 1 1.5-.9l11 6.2a1 1 0 0 1 0 1.8l-11 6.2a1 1 0 0 1-1.5-.9z" fill="currentColor" stroke="none"/></svg>
+                <span data-i18n="teach.replay">回放</span>
+              </button>
+            </div>
+            <div class="teach-files">
+              <button type="button" id="teach-export">
+                <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>
+                <span data-i18n="teach.export">导出 JSON</span>
+              </button>
+              <button type="button" id="teach-import">
+                <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 15V3M7 8l5-5 5 5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>
+                <span data-i18n="teach.import">导入 JSON</span>
+              </button>
+              <button type="button" id="teach-clear">
+                <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 6h16M9 6V3h6v3M6 6l1 13q.1 2 2 2h6q1.9 0 2-2l1-13m-8 4v7m4-7v7"/></svg>
+                <span data-i18n="teach.clear">清空</span>
+              </button>
             </div>
             <input type="file" id="teach-import-file" accept=".json,application/json" hidden>
-            <p class="teach-status" id="teach-status" data-i18n="teach.status">未录制</p>
-            <textarea id="teach-export-text" data-i18n-ph="teach.placeholder" class="teach-export scroll-area" readonly placeholder="导出的 waypoints 会显示在这里"></textarea>
+            <textarea id="teach-export-text" data-i18n-aria="teach.preview" class="teach-export scroll-area" readonly placeholder=" " aria-label="示教 JSON 预览"></textarea>
           </div>
           <div class="section" id="leader-panel">
             <div class="section-head"><h3 data-leader-text="title">Leader 遥操作</h3><span class="mini-pill" id="leader-status">等待 ROS 主臂服务</span></div>
@@ -543,7 +563,13 @@
               <p class="leader-model-note" role="status">正在加载官方 LD 模型…</p>
             </div>
             <label class="field-row"><span data-leader-text="port">主臂串口（ROS 主机）</span><input id="leader-port" type="text" placeholder="/dev/ttyUSB0" spellcheck="false"></label>
-            <label class="field-row"><span data-leader-text="device">扫描结果</span><select id="leader-devices" aria-label="Leader devices"></select></label>
+            <label class="field-row">
+              <span data-leader-text="device">扫描结果</span>
+              <select id="leader-devices" disabled>
+                <button type="button"><selectedcontent></selectedcontent></button>
+                <option value="" disabled selected data-leader-text="noScan">请先扫描主臂</option>
+              </select>
+            </label>
             <div class="button-grid">
               <button type="button" id="leader-scan" data-leader-text="scan">扫描主臂</button>
               <button type="button" id="leader-connect" data-leader-text="connect">连接</button>
@@ -571,19 +597,20 @@
           <div class="section camera-section">
             <div class="section-head">
               <h3 id="ros-camera-title" data-i18n="camera.title">桌面俯视相机</h3>
-              <button id="camera-expand" type="button" aria-haspopup="dialog" data-i18n="camera.expand">放大预览</button>
+              <button id="camera-expand" type="button" aria-haspopup="dialog">
+                <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5"/></svg>
+                <span data-i18n="camera.expand">放大预览</span>
+              </button>
             </div>
             <label class="switch-row">
               <input type="checkbox" id="camera-window-visible" aria-controls="camera-window" checked>
               <span data-i18n="camera.showWindow">显示相机窗口</span>
             </label>
-            <div class="ros-feedback">
-              <span data-i18n="camera.vision">颜色识别</span>
-              <strong id="ros-vision-status" data-i18n="camera.visionWait">等待检测</strong>
-            </div>
-            <div class="ros-feedback">
-              <span data-i18n="camera.targetPose">目标 Pose</span>
-              <strong id="ros-vision-target">--</strong>
+          </div>
+          <div class="section vision-section">
+            <div class="section-head">
+              <h3 data-i18n="camera.vision">颜色识别</h3>
+              <span class="mini-pill" id="ros-vision-status" data-i18n="camera.visionWait">等待检测</span>
             </div>
             <label class="field-row">
               <span data-i18n="camera.targetColor">目标颜色</span>
@@ -595,8 +622,12 @@
               </select>
             </label>
             <div class="pose-grid compact-pose-grid">
-              <label><span data-i18n="camera.approachZ">上方 Z m</span><input id="ros-vision-approach-z" type="number" min="0.08" max="0.25" step="0.005" value="0.180"></label>
-              <label><span data-i18n="camera.graspZ">下探 Z m</span><input id="ros-vision-grasp-z" type="number" min="0.06" max="0.20" step="0.0025" value="0.140"></label>
+              <label><span data-i18n="camera.approachZ">上方 Z（m）</span><input id="ros-vision-approach-z" type="number" min="0.08" max="0.25" step="0.005" value="0.180"></label>
+              <label><span data-i18n="camera.graspZ">下探 Z（m）</span><input id="ros-vision-grasp-z" type="number" min="0.06" max="0.20" step="0.0025" value="0.140"></label>
+            </div>
+            <div class="ros-feedback">
+              <span data-i18n="camera.targetPose">目标 Pose</span>
+              <strong id="ros-vision-target">--</strong>
             </div>
             <div class="button-grid">
               <button type="button" id="ros-vision-fill-pose" data-i18n="camera.fillPose">填入 Pose</button>
@@ -611,29 +642,35 @@
           <div class="section log-section">
             <div class="section-head">
               <h3 data-i18n="log.title">ROS 实时日志</h3>
-              <button type="button" id="ros-clear-log" data-i18n="log.clear">清空日志</button>
+              <button type="button" id="ros-clear-log">
+                <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 6h16M9 6V3h6v3M6 6l1 13q.1 2 2 2h6q1.9 0 2-2l1-13m-8 4v7m4-7v7"/></svg>
+                <span data-i18n="log.clear">清空日志</span>
+              </button>
             </div>
-            <div class="ros-log scroll-area" id="ros-log"></div>
+            <div class="log-view">
+              <div class="ros-log scroll-area" id="ros-log"></div>
+              <span class="log-empty" data-i18n="log.empty">暂无日志</span>
+            </div>
           </div>
           <div class="section llm-section">
             <div class="section-head">
               <h3 data-i18n="llm.title">LLM 文本控制</h3>
-              <span class="mini-pill" id="llm-status" data-i18n="llm.notStarted">未启动</span>
+              <span class="mini-pill" id="llm-status" data-i18n="llm.notStarted">未连接</span>
+            </div>
+            <div class="button-grid">
+              <button type="button" id="llm-start" data-i18n="llm.start" class="primary-btn">连接 AI 助手</button>
+              <button type="button" id="llm-stop" data-i18n="llm.stop" disabled>结束对话</button>
             </div>
             <div class="llm-chat-container" id="llm-chat-container">
               <div class="llm-chat-messages scroll-area" id="llm-chat-messages"></div>
               <div class="llm-chat-input-row">
-                <input id="llm-input" data-i18n-ph="llm.placeholder" type="text" placeholder="输入指令，如：打开夹爪、移动到..." spellcheck="false" disabled>
+                <input id="llm-input" data-i18n-ph="llm.placeholder" data-i18n-aria="llm.title" type="text" placeholder="输入指令，如：打开夹爪、移动到..." spellcheck="false" disabled>
                 <button type="button" id="llm-send" data-i18n="llm.send" disabled>发送</button>
               </div>
             </div>
-            <div class="button-grid">
-              <button type="button" id="llm-start" data-i18n="llm.start" class="primary-btn">连接 AI 助手</button>
-              <button type="button" id="llm-stop" data-i18n="llm.stop" disabled>停止</button>
-            </div>
-            <p class="llm-message" id="llm-message" data-i18n="llm.message">首次使用请先按下方说明启动 text-agent，再点击连接。</p>
-            <details class="llm-setup-guide">
-              <summary data-i18n="llm.guideTitle">第一次使用：怎样启动 AI 助手？</summary>
+            <p class="llm-message" id="llm-message" data-i18n="llm.message" role="status">首次使用请先按下方说明启动 text-agent，再点击连接。</p>
+            <details class="llm-setup-guide fold">
+              <summary data-i18n="llm.guideTitle">AI 助手启动说明</summary>
               <ol>
                 <li data-i18n="llm.guideTerminal">在运行仿真的 Ubuntu 虚拟机里打开一个新终端。</li>
                 <li>
@@ -787,11 +824,11 @@ export DEEPSEEK_API_KEY='替换成你的 Key'
   </dialog>
 
   <script src="./js/pwa.js?v=20261103-deepseek01"></script>
-  <script src="./js/i18n.js?v=20261227-studio3"></script>
+  <script src="./js/i18n.js?v=20261228-studio1"></script>
   <script src="./js/ros/rebot-ros-client.js?v=20261227-rs2"></script>
-  <script src="./js/control-mode.js?v=20261227-studio4"></script>
+  <script src="./js/control-mode.js?v=20261228-studio1"></script>
   <script src="./js/camera-window.js?v=20261227-console1"></script>
-  <script src="./js/ros/rebot-ros-ui.js?v=20261227-studio3"></script>
+  <script src="./js/ros/rebot-ros-ui.js?v=20261228-studio1"></script>
   <template id="console-scripts">
     <script src="./lib/three-r128.min.js"></script>
     <script src="./lib/STLLoader-umd.js"></script>
@@ -804,10 +841,10 @@ export DEEPSEEK_API_KEY='替换成你的 Key'
     <script src="./js/pose-library.js?v=20261227-studio3"></script>
     <script src="./js/rebot-sim.js?v=20261227-studio3"></script>
     <script src="./js/ros/leader-model.js?v=20261007-leader02"></script>
-    <script src="./js/ros/rebot-leader-ui.js?v=20261007-leader02"></script>
+    <script src="./js/ros/rebot-leader-ui.js?v=20261228-studio1"></script>
     <script src="./js/motorbridge/rebot-motorbridge-client.js?v=20260812-rs-ctrl32"></script>
     <script src="./js/motorbridge/rebot-motorbridge-ui.js?v=20261227-console1"></script>
-    <script src="./js/rebot-llm.js?v=20261227-console1"></script>
+    <script src="./js/rebot-llm.js?v=20261228-studio1"></script>
   </template>
   <script src="./js/boot.js?v=20261227-console1"></script>
 </body>

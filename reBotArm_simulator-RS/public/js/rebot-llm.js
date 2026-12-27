@@ -1,19 +1,4 @@
 (function () {
-  const TEXT_AGENT_START_GUIDE = [
-    '网页只能连接 text-agent，不能自动启动虚拟机里的服务。',
-    '',
-    '请在运行仿真的 Ubuntu 虚拟机中打开新终端，依次执行：',
-    '  cd /home/robot/ReBot_Arm_DigitalTwin_RS',
-    "  export DEEPSEEK_API_KEY='替换成你的 Key'",
-    '  ./scripts/start_rs_text_agent.sh',
-    '',
-    '保持该终端运行。看到 listening on http://0.0.0.0:8082 后，可在另一终端检查：',
-    '  curl http://127.0.0.1:8082/health',
-    '',
-    '返回包含 "ok": true 后，回到本页再次点击“连接 AI 助手”。',
-    '仿真/MCP 也需要保持运行（通常先执行 ./scripts/start_rs_sim.sh）。'
-  ].join('\n');
-
   class ReBotLLMUI {
     constructor() {
       this.started = false;
@@ -77,14 +62,13 @@
       this.elements.startBtn.disabled = true;
       this.updateStatus('llm.starting', 'warn');
       this.showInfo('llm.connectingVm');
-      this.addMessage('system', window.rebotI18n.t('llm.connectingVm'));
 
       try {
         // 健康检查
         const res = await fetch('/api/llm/health');
         const data = await res.json().catch(() => ({}));
         if (!res.ok || data.ok === false) {
-          throw new Error(data.error || `text-agent 返回 HTTP ${res.status}`);
+          throw new Error(data.error || `text-agent · HTTP ${res.status}`);
         }
 
         this.started = true;
@@ -98,8 +82,7 @@
       } catch (e) {
         console.error('[LLM UI] start failed:', e);
         this.updateStatus('llm.startFail', 'error');
-        this.showInfo('llm.errorMsg', { err: e.message });
-        this.addMessage('error', `连接失败: ${e.message}\n\n${TEXT_AGENT_START_GUIDE}`);
+        this.showInfo('llm.connectFailDetail', { err: e.message });
         this.elements.startBtn.disabled = false;
       }
     }

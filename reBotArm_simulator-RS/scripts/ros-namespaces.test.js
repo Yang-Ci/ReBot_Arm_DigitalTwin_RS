@@ -22,6 +22,7 @@ function consoleFixture(target, withPlacementHooks = false, search = '') {
       addEventListener(event, listener) { listeners.set(`${id}:${event}`, listener); },
       querySelectorAll() { return []; },
       querySelector() { return element(`${id}-child`); },
+      get firstElementChild() { return this.children[0] || null; },
       append(child) { this.children.push(child); },
       replaceChildren(...children) { this.children = children; },
       showModal() { this.open = true; },
@@ -748,6 +749,10 @@ test('an inaccurate storage IK solution is not executed', async () => {
 
 test('USB picker follows hotplug without opening built-in cameras or changing the other stream', () => {
   const { client, sockets, element, showPreview, change } = consoleFixture('hardware');
+  // Only browsers with customizable selects retain the nested button in the DOM.
+  const primary = element('ros-camera-source');
+  const trigger = { localName: 'button' };
+  primary.append(trigger);
   client.connect('ws://ros-host:9090');
   const [control] = sockets;
   control.open();
@@ -780,6 +785,9 @@ test('USB picker follows hotplug without opening built-in cameras or changing th
   assert.equal(sockets[2].readyState, 3);
   report([external, internal]);
   sockets[3].open();
+  assert.equal(primary.firstElementChild, trigger);
+  assert.deepEqual(primary.children.slice(1).map(o => o.value),
+    ['/rebot_arm_rs/camera/image_raw/compressed', external.topic, internal.topic]);
   assert.equal(sockets[3].sent[0].topic, internal.topic);
   assert.equal(sockets[1].readyState, 1);
   assert(control.sent.every(m => m.op !== 'publish'));

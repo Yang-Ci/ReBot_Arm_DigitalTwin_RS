@@ -10,6 +10,9 @@
   const model = window.LeaderModelPreview ? new window.LeaderModelPreview(document.getElementById('leader-model')) : null;
   window.reBotLeaderModel = model;
   const speedInput = $('speed');
+  const deviceList = $('devices');
+  const emptyDevice = deviceList.options[0];
+  let scannedDevices = [];
   if (speedInput) {
     speedInput.max = '1';
   }
@@ -18,6 +21,8 @@
     scan: ['扫描主臂', 'Scan leader'], connect: ['连接', 'Connect'], disconnect: ['断开主臂', 'Disconnect leader'],
     port: ['主臂串口（ROS 主机）', 'Leader port (ROS host)'],
     device: ['扫描结果', 'Scan results'], zero: ['已摆好主臂零位并闭合夹爪', 'Leader is at reference zero with gripper closed'],
+    noScan: ['请先扫描主臂', 'Scan for a leader first'],
+    noDevices: ['未发现串口，可手动填写', 'No ports found. Enter a port manually.'],
     unlock: ['解锁主臂', 'Unlock leader'],
     calibrate: ['确认并设置主臂零位', 'Confirm and set leader zero'],
     speed: ['目标速度（rad/s）', 'Target speed (rad/s)'],
@@ -58,10 +63,20 @@
   const fresh = () => client.connected && statusAt && Date.now() - statusAt < 1200;
   const inRos = () => !window.reBotControlMode || window.reBotControlMode.is('ros');
 
-  function render() {
+  function updateLabels() {
     card.querySelectorAll('[data-leader-text]').forEach((element) => {
       element.textContent = t(element.dataset.leaderText);
     });
+    scannedDevices.forEach((device, index) => {
+      deviceList.options[index].textContent = [device.port, device.description,
+        t(device.complete ? 'full' : 'partial'), device.error].filter(Boolean).join(' · ');
+    });
+    deviceList.title = deviceList.selectedOptions[0]?.textContent || '';
+    // Renaming an option in place does not refresh its selectedcontent clone.
+    deviceList.querySelector('selectedcontent')?.replaceChildren(deviceList.title);
+  }
+
+  function render() {
     $('status').textContent = fresh()
       ? (words.states[status.state]?.[language()] || status.state) : t('waiting');
     if (!busy && Date.now() > messageUntil) message = '';
@@ -77,7 +92,8 @@
     $('pause').disabled = busy || !fresh() || !ours() || !status.following;
     $('resume').disabled = busy || !fresh() || !ours() || !status.paused || !controlLock?.checked || !inRos();
     $('stop').disabled = busy || !client.connected || !session;
-    ['port', 'devices', 'speed', 'absolute', 'gripper', 'zero'].forEach((id) => { $(id).disabled = busy || occupied; });
+    ['port', 'speed', 'absolute', 'gripper', 'zero'].forEach((id) => { $(id).disabled = busy || occupied; });
+    deviceList.disabled = busy || occupied || !scannedDevices.length;
     const values = status?.angles_deg || [];
     $('angles').textContent = values.length === 7 ? values.map((v, i) =>
       (i < 6 ? 'J' + (i + 1) : 'G') + ': ' + Number(v).toFixed(1) + '°').join('  ') : 'J1–J6 / G: —';
@@ -126,15 +142,17 @@
       if (operation === 'stop' || operation === 'disconnect') session = '';
       if (['connect', 'unlock', 'disconnect'].includes(operation)) $('zero').checked = false;
       if (operation === 'scan') {
-        $('devices').replaceChildren();
-        for (const device of result.devices || []) {
-          const option = document.createElement('option');
-          option.value = device.port;
-          option.textContent = `${device.port} · ${device.description} · ${device.complete ? t('full') : t('partial')}${device.error ? ' · ' + device.error : ''}`;
-          $('devices').appendChild(option);
+        scannedDevices = result.devices || [];
+        deviceList.options.length = 0;
+        if (scannedDevices.length) {
+          deviceList.append(...scannedDevices.map((device) => new Option('', device.port)));
+          $('port').value = deviceList.value;
+        } else {
+          emptyDevice.dataset.leaderText = 'noDevices';
+          deviceList.append(emptyDevice);
+          message = t('missing');
         }
-        if ($('devices').options.length) $('port').value = $('devices').value;
-        else message = t('missing');
+        updateLabels();
       }
       if (!message || message === t('pending')) message = result.message;
     } catch (error) {
@@ -163,7 +181,10 @@
   for (const operation of ['scan', 'connect', 'unlock', 'calibrate', 'disconnect', 'start', 'pause', 'resume', 'stop']) {
     $(operation).addEventListener('click', () => void perform(operation));
   }
-  $('devices').addEventListener('change', () => { $('port').value = $('devices').value; });
+  deviceList.addEventListener('change', () => {
+    $('port').value = deviceList.value;
+    deviceList.title = deviceList.selectedOptions[0]?.textContent || '';
+  });
   $('zero').addEventListener('change', render);
   const endSession = () => {
     generation++;
@@ -182,7 +203,8 @@
     render();
   });
   window.addEventListener('pagehide', endSession);
-  window.rebotI18n?.onLangChange(render);
+  window.rebotI18n?.onLangChange(() => { updateLabels(); render(); });
+  updateLabels();
   window.reBotLeader = { stop: endSession, owned: active };
   setInterval(async () => {
     render();

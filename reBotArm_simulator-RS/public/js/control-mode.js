@@ -129,6 +129,8 @@
   });
   layers.addEventListener('keydown', event => {
     if (event.key !== 'Escape' || !layers.open) return;
+    // Let an open camera picker consume the first Escape.
+    if (CSS.supports('selector(select:open)') && layers.querySelector('select:open')) return;
     layers.open = false;
     layers.querySelector('summary').focus();
   });
