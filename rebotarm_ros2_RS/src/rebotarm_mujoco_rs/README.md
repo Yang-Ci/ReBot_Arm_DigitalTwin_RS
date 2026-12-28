@@ -22,7 +22,36 @@ trajectory actions, and task recording services used by `rebotarm_agent`.
 Modes:
 
 - `kinematic`: directly synchronizes ROS joint state into MuJoCo.
-- `physics`: tracks ROS targets with conservative PD plus MuJoCo bias forces.
+- `physics` tracks sampled ROS targets with a moving reference for the six arm
+  joints. The axes share a scale factor to keep each motion coordinated while
+  limiting reference speed to 2.8 rad/s and acceleration to 40 rad/s².
+  Inertia and damping feedforward reduce lag while PD feedback corrects tracking
+  error. MuJoCo still integrates the torque-limited motors, gripper and contacts.
+
+The web console uses the measured joints throughout mirrored TCP dragging.
+In physics mode, `/<arm_namespace>/mujoco/object_states` also reports
+`arm_table_contact`. Its `link` and world-frame `position` in metres identify
+the strongest contact since the previous scene message. `normal_force_n` is
+the mean total normal force over those physics steps, excluding objects
+resting on the table. The field is `null` when the interval contains no
+arm/table contact or the simulation is in kinematic mode.
+
+`object_contacts` holds one entry per object/link or object/object pair in the
+same interval. Each entry names the `object` and the other body (`link`), with
+the strongest contact's `position` and the interval mean `normal_force_n`.
+A block that contacts the table after at least 10 ms without support produces
+a landing entry with `link: task_table`. This captures impacts between scene
+messages and filters out steady resting weight. The web console marks the
+landing point for 250 ms or until the next contact. Each object has a
+`table_contact` flag and a `grasped` flag. The latter requires positive
+outward contact on both finger slide axes in the most recent physics step.
+Two taps at different times cannot register as a grasp. On release, the
+last contact can appear in the same message as `grasped: false`.
+
+The web console mirrors the measured pose, including rotation and free fall.
+It shows a lift when a grasped object clears the table and its centre is
+more than 2 mm above its upright resting height. Status markers expire after
+500 ms without feedback. The simulation never writes a pose to attach a block.
 
 ```bash
 ros2 launch rebotarm_mujoco_rs mujoco_rs.launch.py \
@@ -77,19 +106,53 @@ image renderers receive the selected model through the transient-local
 `/rebot_arm_rs_sim/mujoco/wrist_camera_model` topic, including renderers started later.
 Wrist image and CameraInfo topic names remain stable across selections.
 
+The Vision panel displays the overhead and wrist streams together. The
+web model follows `wrist_camera_model` from the scene messages unless the
+user overrides the assembly in Layers. The wrist node renders at up to 12 Hz
+at 320 × 240 when requested. Both transports share a frame and timestamp.
+
+| Topic under `/<arm_namespace>/mujoco/wrist_rgb` | ROS type |
+| --- | --- |
+| `image_raw` | `sensor_msgs/msg/Image` (RGB8) |
+| `image_raw/compressed` | `sensor_msgs/msg/CompressedImage` (JPEG) |
+| `camera_info` | `sensor_msgs/msg/CameraInfo` |
+
+Closing the wrist preview removes its image subscription. The overhead
+detector runs independently. Use `enable_wrist_camera:=false` in a direct
+launch to omit the wrist renderer entirely.
+
 Use `enable_camera_selector:=false` (or `REBOTARM_CAMERA_SELECTOR=false`) to
 hide the extra selection window; the ROS parameter and C key still work.
 Headless launches do not open the selector by default. The assembly adds no mass or
 joints. All variants use a 62.82° vertical field of view pending device calibration.
 See [model sources and regeneration](../../../Rebot_Arm_description/RS/THIRD_PARTY_MODELS.md).
 
+The fixed overhead camera covers the full 0.50 × 0.90 m tabletop at 640 × 480,
+with a 70° vertical field of view and an optical center at (0.34, 0, 0.78) m.
+[YOLOE-11s segmentation](models/yolo/README.md) runs locally on the CPU using
+ONNX Runtime. Synchronized RGB, depth in metres, camera intrinsics and the
+optical transform provide the inputs. Only pixels inside validated masks
+contribute to a grasp pose. On invalid or stale input the detector publishes
+empty detections. The annotation preview uses the original image dimensions.
+
+The launch arguments `yolo_model_path` and `yolo_confidence` default to the
+bundled weights and 0.35. The equivalent environment variables are
+`REBOTARM_YOLO_MODEL` and `REBOTARM_YOLO_CONFIDENCE`.
+
 Important topics:
 
 - `/rebot_arm_rs_sim/mujoco/object_states`
 - `/rebot_arm_rs_sim/mujoco/overhead_rgb/image_raw`
+- `/rebot_arm_rs_sim/mujoco/overhead_rgb/depth`
+- `/rebot_arm_rs_sim/mujoco/overhead_rgb/camera_info`
+- `/rebot_arm_rs_sim/mujoco/overhead_rgb/optical_transform`
 - `/rebot_arm_rs_sim/mujoco/wrist_rgb/image_raw`
+- `/rebot_arm_rs_sim/mujoco/wrist_rgb/image_raw/compressed`
 - `/rebot_arm_rs_sim/mujoco/wrist_rgb/camera_info`
 - `/rebot_arm_rs_sim/vision/color_blocks/detections`
+- `/rebot_arm_rs_sim/vision/color_blocks/image/compressed`
+- `/rebot_arm_rs_sim/vision/color_blocks/poses`
+- `/rebot_arm_rs_sim/vision/color_blocks/target_pose`
 
 Task endpoints:
 

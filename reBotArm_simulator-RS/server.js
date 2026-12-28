@@ -382,7 +382,7 @@ function proxyRequest(targetUrl, options, body, timeoutMs = 15000) {
 async function handleTextAgentChat(req, res) {
   try {
     const body = await readBody(req);
-    const { text, message, reset } = JSON.parse(body);
+    const { text, message, reset, provider } = JSON.parse(body);
     const userText = text || message || '';
     if (!userText) {
       sendJson(res, 400, { ok: false, error: 'empty text' });
@@ -390,9 +390,13 @@ async function handleTextAgentChat(req, res) {
     }
 
     const targetUrl = `${DEFAULT_TEXT_AGENT_URL.replace(/\/+$/, '')}/chat`;
-    const payload = JSON.stringify({ text: userText, reset: !!reset });
+    if (provider !== undefined && !['local', 'cloud', 'builtin'].includes(provider)) {
+      sendJson(res, 400, { ok: false, error: 'Unknown agent provider' });
+      return;
+    }
+    const payload = JSON.stringify({ text: userText, reset: !!reset, provider });
 
-    console.log(`[text-agent] POST ${targetUrl} text="${userText.substring(0, 40)}"`);
+    console.log(`[text-agent] POST chat provider=${provider || 'default'}`);
 
     const response = await proxyRequest(targetUrl, {
       method: 'POST',

@@ -23,6 +23,8 @@ from sensor_msgs.msg import JointState
 from std_msgs.msg import Bool, String
 from std_srvs.srv import Trigger
 
+from .arm_tracking import ARM_KD, ARM_KP, ArmTracker
+from .contacts import SceneContacts
 from .gripper import Pinion
 from .wrist_cameras import CAMERA_MODELS, WristCameraAssemblies
 
@@ -81,8 +83,8 @@ class RsMujocoSync(Node):
         self.declare_parameter("show_tcp_marker", False)
         self.declare_parameter("object_names", list(_DEFAULT_OBJECTS))
         self.declare_parameter("object_publish_rate", 30.0)
-        self.declare_parameter("arm_kp", [80.0, 100.0, 100.0, 35.0, 25.0, 18.0])
-        self.declare_parameter("arm_kd", [8.0, 10.0, 10.0, 4.0, 3.0, 2.5])
+        self.declare_parameter("arm_kp", list(ARM_KP))
+        self.declare_parameter("arm_kd", list(ARM_KD))
         # Match the validated DM finger dynamics.  RS drives one coupler that
         # is equality-linked to both fingers, so its force limit is the sum of
         # DM's two 32 N finger limits.
@@ -220,6 +222,10 @@ class RsMujocoSync(Node):
         self._set_target_visible_locked(False)
 
         self.target_arm = self.data.qpos[self.arm_qpos_addrs].copy()
+        self.arm_tracker = ArmTracker(
+            self.model, self.data, self.arm_joint_ids, self.arm_kp, self.arm_kd
+        )
+        self.contacts = SceneContacts(self.model, self.object_body_ids.values())
         self.target_gripper = 0.0
         self.last_input_time = 0.0
         self.last_publish_time = 0.0
@@ -421,13 +427,17 @@ class RsMujocoSync(Node):
                 self._update_kinematic()
             else:
                 self._update_physics()
+            was_visible = self._target_visible
             if self._apply_target_pose_locked():
                 mujoco.mj_forward(self.model, self.data)
             self._publish_state()
             self._publish_object_states()
         if self.viewer is not None:
             if self.viewer.is_running():
-                self.viewer.sync()
+                # A full model sync can take longer than several physics ticks.
+                # Moving joints and mocap are state. Changing marker alpha edits
+                # the model, as do the camera/TCP options synced separately.
+                self.viewer.sync(state_only=was_visible == self._target_visible)
             else:
                 self.viewer.close()
                 self.viewer = None
@@ -504,10 +514,7 @@ class RsMujocoSync(Node):
         timestep = float(self.model.opt.timestep)
         steps = max(1, int(round((1.0 / self.update_rate) / timestep)))
         for _ in range(steps):
-            q = self.data.qpos[self.arm_qpos_addrs]
-            qd = self.data.qvel[self.arm_dof_addrs]
-            gravity_bias = self.data.qfrc_bias[self.arm_dof_addrs]
-            tau = gravity_bias + self.arm_kp * (self.target_arm - q) - self.arm_kd * qd
+            tau = self.arm_tracker.torque(self.data, self.target_arm)
             self.data.ctrl[self.arm_actuator_ids] = np.clip(
                 tau, -self.arm_tau_limit, self.arm_tau_limit
             )
@@ -521,6 +528,7 @@ class RsMujocoSync(Node):
                 np.clip(gripper_tau, -self.gripper_tau_limit, self.gripper_tau_limit)
             )
             mujoco.mj_step(self.model, self.data)
+            self.contacts.sample(self.data)
 
     def _publish_state(self) -> None:
         msg = JointState()
@@ -548,16 +556,8 @@ class RsMujocoSync(Node):
         now = time.monotonic()
         if now - self.last_object_publish_time < self.object_publish_period:
             return
-        table_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, "task_table")
-        supported = set()
-        for index in range(self.data.ncon):
-            contact = self.data.contact[index]
-            body_a = int(self.model.geom_bodyid[contact.geom1])
-            body_b = int(self.model.geom_bodyid[contact.geom2])
-            if body_a == table_id:
-                supported.add(body_b)
-            elif body_b == table_id:
-                supported.add(body_a)
+        supported = self.contacts.supported(self.data)
+        arm_contact, object_contacts = self.contacts.consume()
         objects = []
         for name, body_id in self.object_body_ids.items():
             quat_wxyz = [float(value) for value in self.data.xquat[body_id]]
@@ -572,12 +572,19 @@ class RsMujocoSync(Node):
                     "quaternion": quat_wxyz,
                     "quat_wxyz": quat_wxyz,
                     "table_contact": body_id in supported,
+                    "grasped": body_id in self.contacts.grasped,
                     "linear_speed_mps": float(np.linalg.norm(velocity[3:])),
                 }
             )
         msg = String()
         msg.data = json.dumps(
-            {"objects": objects, "simulation_mode": self.simulation_mode},
+            {
+                "objects": objects,
+                "simulation_mode": self.simulation_mode,
+                "arm_table_contact": arm_contact,
+                "object_contacts": object_contacts,
+                "wrist_camera_model": self.wrist_cameras.active,
+            },
             separators=(",", ":"),
         )
         self.object_publisher.publish(msg)
@@ -585,6 +592,8 @@ class RsMujocoSync(Node):
 
     def _reset(self, _request, response):
         mujoco.mj_resetData(self.model, self.data)
+        self.arm_tracker.reset(self.data)
+        self.contacts.reset()
         self.target_arm.fill(0.0)
         self.target_gripper = 0.0
         mujoco.mj_forward(self.model, self.data)

@@ -142,6 +142,7 @@ APT_PACKAGES=(
   ros-dev-tools
   ros-${ROS_DISTRO}-desktop
   ros-${ROS_DISTRO}-rosbridge-suite
+  ros-${ROS_DISTRO}-message-filters
   ros-${ROS_DISTRO}-moveit
   ros-${ROS_DISTRO}-tf-transformations
 )
@@ -163,6 +164,7 @@ apt_capability_available() {
     ros-dev-tools) have colcon && have rosdep ;;
     ros-${ROS_DISTRO}-desktop) [[ -f "/opt/ros/${ROS_DISTRO}/setup.bash" ]] ;;
     ros-${ROS_DISTRO}-rosbridge-suite) [[ -d "/opt/ros/${ROS_DISTRO}/share/rosbridge_server" ]] ;;
+    ros-${ROS_DISTRO}-message-filters) [[ -d "/opt/ros/${ROS_DISTRO}/share/message_filters" ]] ;;
     ros-${ROS_DISTRO}-moveit) [[ -d "/opt/ros/${ROS_DISTRO}/share/moveit_ros_move_group" ]] ;;
     ros-${ROS_DISTRO}-tf-transformations)
       [[ -d "/opt/ros/${ROS_DISTRO}/lib/${PY_SITE}/site-packages/tf_transformations" ||
@@ -314,7 +316,7 @@ if ((CHECK_ONLY)); then
   log 'Checking generated environment and build'
   if [[ -x "${VENV_DIR}/bin/python" ]]; then
     record_skipped "virtual environment ${VENV_DIR}"
-    PYTHON_IMPORTS=(numpy scipy mujoco pinocchio motorbridge fastmcp cv2)
+    PYTHON_IMPORTS=(numpy scipy mujoco pinocchio motorbridge fastmcp cv2 onnxruntime)
     for module in "${PYTHON_IMPORTS[@]}"; do
       if "${VENV_DIR}/bin/python" -c "import ${module}" >/dev/null 2>&1; then
         record_skipped "Python import ${module}"
@@ -322,6 +324,12 @@ if ((CHECK_ONLY)); then
         record_failed "Python import ${module} failed in project venv"
       fi
     done
+    if PYTHONPATH="${WS_DIR}/src/rebotarm_mujoco_rs${PYTHONPATH:+:${PYTHONPATH}}" \
+      "${VENV_DIR}/bin/python" -c 'from rebotarm_mujoco_rs.yolo_rgbd import YoloDetector; YoloDetector()'; then
+      record_skipped 'YOLOE segmentation model checksum and CPU session'
+    else
+      record_failed 'YOLOE model failed to load. Check requirements-rs-mujoco.txt and models/yolo/objects.onnx'
+    fi
   else
     record_failed "missing virtual environment ${VENV_DIR}"
   fi

@@ -40,19 +40,24 @@
   const SAFE_HOME_GRIPPER_VLIM_RAD_S = 3.0;
   const SAFE_HOME_GRIPPER_TOLERANCE_RAD = 0.12;
   const TEACH_ENDPOINT_DURATION_S = 3;
+  const MUJOCO_OBJECT_NAMES = { red: 'red_cube', blue: 'blue_block', yellow: 'yellow_cylinder' };
   const STORAGE_ZONES = {
     red: { x: 0.49, y: -0.16, z: 0.1225 },
     blue: { x: 0.49, y: 0.00, z: 0.119 },
     yellow: { x: 0.49, y: 0.16, z: 0.126 }
   };
   const VISION_APPROACH_CLEARANCE_M = 0.10;
+  const VISION_FRAME_MAX_MS = TARGET_KEY === 'simulation' ? 1500 : 1000;
+  const VISION_DESCENT_MAX_MS = 4000;
+  const YOLO_APPROACH_PITCH_RAD = 70 * Math.PI / 180;
+  const YOLO_LIFT_PITCH_RAD = 60 * Math.PI / 180;
   const VISION_LIFT_CLEARANCE_M = 0.13;
   const VISION_PLACE_PRESS_DEPTH_M = 0.0005;
   const VISION_RETREAT_CLEARANCE_M = 0.11;
   const STORAGE_TOOL_PITCH_RAD = 50 * Math.PI / 180;
   const STORAGE_REPICK_PITCH_RAD = 65 * Math.PI / 180;
   const STORAGE_PLACE_PITCH_RAD = 72 * Math.PI / 180;
-  const STORAGE_CLEAR_PITCH_RAD = 65 * Math.PI / 180;
+  const STORAGE_CLEAR_PITCH_RAD = 60 * Math.PI / 180;
   const STORAGE_ALIGN_TOLERANCE_M = 0.006;
   const VISION_FIRST_LIFT_CLEARANCE_M = 0.040;
   const VISION_FIRST_LIFT_MIN_M = 0.180;
@@ -114,6 +119,9 @@
    clearLog: document.getElementById('ros-clear-log'),
    log: document.getElementById('ros-log'),
     visionStatus: document.getElementById('ros-vision-status'),
+    visionOverlay: document.getElementById('ros-vision-overlay'),
+    visionObserve: document.getElementById('ros-vision-observe'),
+    visionMessage: document.getElementById('ros-vision-message'),
     visionTarget: document.getElementById('ros-vision-target'),
     visionColor: document.getElementById('ros-vision-color'),
     visionApproachZ: document.getElementById('ros-vision-approach-z'),
@@ -248,7 +256,9 @@
   const pendingWebMotions = new Set();
   let lastTargetPoseSent = 0;
   let latestVisionPayload = null;
-  let latestVisionAt = 0;
+  let visionClockOffset = Infinity;
+  let visionCapturedAt = -Infinity;
+  let visionSequenceGeneration = 0;
   let latestMujocoObjects = [];
   let latestMujocoObjectsAt = 0;
   let latestMujocoSimulationMode = '';
@@ -269,8 +279,9 @@
   let gravityStatusPollInFlight = false;
   let gripperAssistPollInFlight = false;
   let gripperAssistActive = false;
-  let activeTeachingGripperReplay = null;
+  let activeTeachingReplay = null;
   let activePresetTransition = null;
+  let simulationGoal = null;
   let activePosePlan = null;
   window.addEventListener('rebot-leader-starting', () => {
     stopWebPlayback();
@@ -280,9 +291,6 @@
   // preset/replay from looking like seven independent, stepped animations.
   let hardwareBatchFeedbackActive = false;
   let hardwareBatchFinishTimer = 0;
-  let simulationDragHandoff = null;
-  let simulationDragHandoffFrame = 0;
-  const SIMULATION_DRAG_HANDOFF_MS = 350;
   const hardwareFeedbackFilters = new Map();
   let feedbackRenderFrame = 0;
   let feedbackRenderCurrent = null;
@@ -306,13 +314,13 @@
   // would silently discard encoder samples.
   client.subscribe(REQUIRED_TOPICS.jointStates, 'sensor_msgs/msg/JointState', handleJointStates, { throttleRate: 0 });
   if (TARGET_KEY === 'simulation') {
-    client.subscribe(REQUIRED_TOPICS.mujocoJointStates, 'sensor_msgs/msg/JointState', handleMujocoJointStates, { throttleRate: 40 });
+    client.subscribe(REQUIRED_TOPICS.mujocoJointStates, 'sensor_msgs/msg/JointState', handleMujocoJointStates, { throttleRate: 16, queueLength: 1 });
   }
   client.subscribe(REQUIRED_TOPICS.gripper, 'rebotarm_msgs/msg/JointMotorState', handleGripperState, { throttleRate: 80 });
   client.subscribe(REQUIRED_TOPICS.armStatus, 'rebotarm_msgs/msg/ArmStatus', handleArmStatus, { throttleRate: 200 });
-  client.subscribe(REQUIRED_TOPICS.visionDetections, 'std_msgs/msg/String', handleVisionDetections, { throttleRate: 180 });
+  client.subscribe(REQUIRED_TOPICS.visionDetections, 'std_msgs/msg/String', handleVisionDetections, { throttleRate: 0, queueLength: 1 });
   client.subscribe(REQUIRED_TOPICS.simAnimation, 'std_msgs/msg/String', handleSimAnimationEvent, { throttleRate: 0 });
-  client.subscribe(REQUIRED_TOPICS.objectStates, 'std_msgs/msg/String', handleMujocoObjectStates, { throttleRate: 33 });
+  client.subscribe(REQUIRED_TOPICS.objectStates, 'std_msgs/msg/String', handleMujocoObjectStates, { throttleRate: 0, queueLength: 1 });
   const cameraTitle = document.getElementById('ros-camera-title');
   const cameraDialog = document.getElementById('camera-dialog');
   const cameraWindow = document.getElementById('camera-window');
@@ -325,6 +333,7 @@
   }
   showCameraWindow.addEventListener('change', () => {
     syncCameraWindow();
+    syncCameraPreview();
     try { localStorage.setItem(cameraWindowKey, String(showCameraWindow.checked)); } catch (_) {}
   });
 
@@ -342,16 +351,26 @@
     cameraDialog.append(cameraGrid);
     cameraDialog.showModal();
     syncCameraWindow();
+    syncCameraPreview();
   }
   document.getElementById('camera-expand')?.addEventListener('click', expandCameras);
   document.getElementById('camera-popout')?.addEventListener('click', expandCameras);
   cameraDialog?.addEventListener('close', () => {
     syncCameraWindow();
     document.getElementById('camera-dock').append(cameraGrid);
+    syncCameraPreview();
   });
 
   const rawType = 'sensor_msgs/msg/Image';
   const compressedType = 'sensor_msgs/msg/CompressedImage';
+  const wristTopic = `/${NS}/mujoco/wrist_rgb/image_raw`;
+  const showWrist = document.getElementById('ros-wrist-visible');
+  const wristSourceRow = document.getElementById('wrist-source-row');
+  const wristSource = document.getElementById('wrist-source');
+  const wristKey = 'rebotarm.rs.camera.showWrist';
+  const wristModels = { d405: 'D405', d435i: 'D435i', gemini2: 'Gemini 2', uvc32: 'UVC 32' };
+  let wristModel = '';
+  let wristCompressed = false;
   const devicePrefix = `/${NS}/cameras/usb_`;
   const previewTopics = new Set();
   const localViewer = ['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname);
@@ -360,6 +379,23 @@
   const primaryPreview = createCameraPreview('ros-camera', REQUIRED_TOPICS.cameraImage);
   const previews = [primaryPreview];
   const refreshCameras = document.getElementById('camera-refresh');
+  if (!isHardware) {
+    document.getElementById('ros-wrist-row').hidden = false;
+    try { showWrist.checked = localStorage.getItem(wristKey) !== 'false'; } catch (_) {}
+    const wrist = createCameraPreview('ros-camera2', wristTopic, secondaryFeed);
+    previews.push(wrist);
+    showWrist.addEventListener('change', () => {
+      wrist.sync();
+      try { localStorage.setItem(wristKey, String(showWrist.checked)); } catch (_) {}
+    });
+    window.rebotI18n?.onLangChange(updateWristLabel);
+    setTranslatedLabel(document.getElementById('ros-vision-title'), 'camera.yolo');
+    setTranslatedLabel(document.getElementById('ros-vision-pose-label'), 'camera.measured');
+    els.visionObserve.hidden = false;
+    els.visionObserve.addEventListener('click', returnToObservationPose);
+    document.getElementById('ros-vision-overlay-row').hidden = false;
+    els.visionOverlay.addEventListener('change', primaryPreview.sync);
+  }
   if (isHardware) {
     const secondary = createCameraPreview('ros-camera2', `/${NS}/camera2/image_raw/compressed`, secondaryFeed);
     previews.push(secondary);
@@ -384,8 +420,21 @@
   }
   window.addEventListener('visibilitychange', syncCameraPreview);
 
+  function updateWristLabel() {
+    const name = document.getElementById('ros-camera2-name');
+    delete name.dataset.i18n;
+    const model = wristModels[wristModel] || 'RGB';
+    name.textContent = name.title = `${t('camera.wrist')} · ${model}`;
+  }
+
   function discoverCameraTopics({ topics = [], types = [] }) {
-    if (!isHardware) return;
+    if (!isHardware) {
+      // Older simulators expose raw RGB only. Use JPEG when advertised.
+      wristCompressed = topics.some((topic, i) =>
+        topic === wristTopic + '/compressed' && types[i] === compressedType);
+      syncCameraPreview();
+      return;
+    }
     rosImages = new Map();
     previewTopics.clear();
     topics.forEach((topic, i) => {
@@ -412,6 +461,9 @@
 
   function stopCameraPreview() {
     cameraDevices = null;
+    wristSourceRow.hidden = true;
+    wristModel = '';
+    wristCompressed = false;
     rosImages.clear();
     previewTopics.clear();
     previews.forEach(preview => preview.reset());
@@ -420,6 +472,8 @@
   // rosbridge uses one send queue per socket. Each feed owns its connection,
   // latency estimate and pending decode, independent of the control channel.
   function createCameraPreview(id, defaultTopic, optionalFeed) {
+    const wrist = !isHardware && defaultTopic === wristTopic;
+    const usbWrist = isHardware && !optionalFeed;
     const field = key => document.getElementById(`${id}-${key}`);
     const canvas = field('canvas');
     const status = field('status');
@@ -427,6 +481,7 @@
     const enabled = field('enabled');
     const topicLabel = field('topic');
     const selector = field('source');
+    const selectors = usbWrist ? [selector, wristSource] : [selector];
     const quality = field('quality');
     const full = field('full');
     let streamTopic = '';
@@ -439,17 +494,26 @@
     let deviceName = '';
     const slot = optionalFeed ? 'camera2' : 'camera';
     const selectedDevice = () => cameraDevices?.find(d => d.topic === topic);
+    function defaultDevice() {
+      const assigned = cameraDevices?.find(d => d.slot === slot);
+      // If the second USB device is pinned as the wrist, use the other
+      // external input in the automatic second pane. Explicit choices win.
+      if (optionalFeed && assigned && [assigned.topic, defaultTopic].includes(primaryPreview.selectedTopic())) {
+        return cameraDevices.find(d => d.slot === 'camera' && d.internal === false);
+      }
+      return assigned;
+    }
     const missingDevice = () => topic.startsWith(devicePrefix) && !selectedDevice();
-    const needsChoice = () => cameraDevices && topic === defaultTopic && !cameraDevices.some(d => d.slot === slot);
-    const fallback = optionalFeed ? 'camera.second' : 'camera.first';
+    const needsChoice = () => cameraDevices && topic === defaultTopic && !defaultDevice();
+    const fallback = usbWrist ? 'camera.wristFeed' : optionalFeed ? 'camera.second' : 'camera.first';
     if (topicLabel) topicLabel.textContent = topicLabel.title = topic;
     let stream = null;
     let decoding = null;
     let visible = !window.IntersectionObserver;
-    const normalThrottleMs = 120;
+    const normalThrottleMs = wrist ? 70 : 120;
     let throttleMs = normalThrottleMs;
     let hasFrame = false;
-    if (optionalFeed) optionalFeed.hidden = true;
+    if (optionalFeed) optionalFeed.hidden = !wrist || !showWrist.checked;
     if (enabled) {
       enabled.checked = true;
       enabled.addEventListener('change', sync);
@@ -472,10 +536,10 @@
     function updateName() {
       if (!name) return;
       const ownDevice = topic === defaultTopic || topic + '/compressed' === defaultTopic;
-      const label = selectedDevice()?.name || (ownDevice && deviceName);
+      const label = selectedDevice()?.name || (ownDevice && (cameraDevices ? defaultDevice()?.name : deviceName));
       if (label) {
         delete name.dataset.i18n;
-        name.textContent = name.title = label;
+        name.textContent = name.title = usbWrist ? `${t('camera.wrist')} · ${label}` : label;
       } else {
         name.dataset.i18n = fallback;
         name.textContent = t(fallback);
@@ -497,7 +561,7 @@
       const choices = new Map([[defaultTopic, compressedType]]);
       const labels = new Map();
       if (cameraDevices) {
-        const assigned = cameraDevices.find(d => d.slot === slot);
+        const assigned = defaultDevice();
         labels.set(defaultTopic, assigned ? `${t('camera.default')} · ${assigned.name}` : t('camera.choose'));
         for (const device of cameraDevices) {
           choices.set(device.topic, compressedType);
@@ -507,28 +571,51 @@
       }
       for (const [path, format] of sources) choices.set(path, format);
       choices.set(topic, type);
-      const options = Array.from(choices, ([path, format]) => {
-        const option = document.createElement('option');
-        option.value = path;
-        option.textContent = labels.get(path) || path;
-        option.dataset.type = format;
-        return option;
-      });
-      // Preserve the native selected-content button across camera discovery.
-      if (selector.firstElementChild?.localName === 'button') options.unshift(selector.firstElementChild);
-      selector.replaceChildren(...options);
-      selector.value = selector.title = topic;
-      selector.hidden = false;
+      for (const picker of selectors) {
+        const options = Array.from(choices, ([path, format]) => {
+          const option = document.createElement('option');
+          option.value = path;
+          option.textContent = labels.get(path) || path;
+          option.dataset.type = format;
+          return option;
+        });
+        // Preserve the native selected-content button across camera discovery.
+        if (picker.firstElementChild?.localName === 'button') options.unshift(picker.firstElementChild);
+        picker.replaceChildren(...options);
+        picker.value = picker.title = topic;
+        picker.hidden = false;
+      }
+      if (usbWrist) wristSourceRow.hidden = false;
       topicLabel.hidden = true;
       updateName();
       sync();
     }
 
-    selector?.addEventListener('change', () => {
+    // Pin a manually selected external USB device to this ROS host. Never
+    // reopen a built-in camera or an arbitrary image topic on a later visit.
+    const sourceKey = () => 'rebotarm.rs.wristUsb.' + new URL(client.url).origin;
+    function restoreUsbWrist() {
+      if (!usbWrist) return;
+      let saved;
+      try { saved = localStorage.getItem(sourceKey()); } catch (_) {}
+      if (saved?.startsWith(devicePrefix) && saved.endsWith('/image_raw/compressed')) {
+        topic = saved;
+        type = compressedType;
+      }
+      updateName();
+    }
+
+    for (const picker of selectors) picker?.addEventListener('change', () => {
       stop();
-      topic = selector.title = selector.value;
-      type = selector.selectedOptions[0].dataset.type;
+      topic = picker.value;
+      type = picker.selectedOptions[0].dataset.type;
+      for (const other of selectors) other.value = other.title = topic;
       throttleMs = normalThrottleMs;
+      if (usbWrist) {
+        const external = selectedDevice()?.internal === false;
+        try { localStorage.setItem(sourceKey(), external ? topic : ''); } catch (_) {}
+        return refreshSources();
+      }
       updateName();
       sync();
     });
@@ -575,9 +662,9 @@
       if (missingDevice()) return setStatus(t('camera.removed'), 'warn');
       if (needsChoice()) return setStatus(t(cameraDevices.length ? 'camera.choose' : 'st.cameraWaitUsb'), 'warn');
       const last = lastFrame();
-      if (isHardware && (!last || Date.now() - last > 3000)) {
+      if ((isHardware || wrist || type === compressedType) && (!last || Date.now() - last > 3000)) {
         clearFrame();
-        return setStatus(t(last ? 'st.cameraInterrupted' : 'st.cameraWaitUsb'), 'warn');
+        return setStatus(t(last ? 'st.cameraInterrupted' : isHardware ? 'st.cameraWaitUsb' : 'st.cameraWaitFrame'), 'warn');
       }
       if (!last) return setStatus(t(listedTopics.has(topic) ? 'st.cameraWaitFrame' : 'st.cameraWaitTopic'), 'warn');
       const age = (Date.now() - last) / 1000;
@@ -608,19 +695,34 @@
     }
 
     function sync() {
+      if (wrist) {
+        optionalFeed.hidden = !showWrist.checked;
+        topic = wristCompressed ? defaultTopic + '/compressed' : defaultTopic;
+        type = wristCompressed ? compressedType : rawType;
+        if (topicLabel) topicLabel.textContent = topicLabel.title = topic;
+        updateWristLabel();
+      } else if (!isHardware) {
+        const annotated = els.visionOverlay.checked && !els.visionOverlay.disabled;
+        topic = annotated ? `/${NS}/vision/color_blocks/image/compressed` : defaultTopic;
+        type = annotated ? compressedType : rawType;
+        if (topicLabel) topicLabel.textContent = topicLabel.title = topic;
+        setTranslatedLabel(name, annotated ? 'camera.annotated' : 'camera.raw');
+      }
       optionalFeed?.classList.toggle('unassigned', !!needsChoice());
-      const preview = topic.replace(/\/image_raw\/compressed$/, '/image_preview/compressed');
-      const device = topic === defaultTopic ? cameraDevices?.find(d => d.slot === slot) : selectedDevice();
-      const canPreview = isHardware && preview !== topic && type === compressedType &&
+      const device = topic === defaultTopic ? defaultDevice() : selectedDevice();
+      const source = device && topic === defaultTopic && device.slot !== slot ? device.topic : topic;
+      const preview = source.replace(/\/image_raw\/compressed$/, '/image_preview/compressed');
+      const canPreview = isHardware && preview !== source && type === compressedType &&
         (previewTopics.has(preview) || device?.preview === true);
       if (quality) quality.hidden = !canPreview;
-      const desired = canPreview && !full?.checked ? preview : topic;
+      const desired = canPreview && !full?.checked ? preview : source;
       if (streamTopic !== desired) {
         if (stream) stop();
         streamTopic = desired;
         throttleMs = normalThrottleMs;
       }
       if (!client.connected || !canvas || !visible || document.hidden || optionalFeed?.hidden ||
+          (cameraWindow.hidden && !cameraDialog.open) ||
           missingDevice() || needsChoice() || (enabled && !enabled.checked)) {
         stop();
         throttleMs = normalThrottleMs;
@@ -628,12 +730,13 @@
         return;
       }
       if (stream) return;
-      stream = new window.ReBotRosClient({ namespace: NS, url: client.url });
+      const connection = new window.ReBotRosClient({ namespace: NS, url: client.url });
+      stream = connection;
       let minOffset = Infinity;
       let stableSince = null;
       let lastArrival = null;
       stream.addEventListener('status', ({ detail }) => {
-        if (detail.state === 'closed') {
+        if (connection === stream && detail.state === 'closed') {
           clearFrame();
           minOffset = Infinity;
           stableSince = lastArrival = null;
@@ -641,6 +744,7 @@
       });
 
       function receiveFrame(msg) {
+        if (stream !== connection) return;
         // Compare elapsed times, since ROS and browser clocks may differ.
         const stamp = msg?.header?.stamp;
         const now = performance.now();
@@ -651,6 +755,12 @@
           minOffset = Math.min(minOffset, offset);
           const lag = offset - minOffset;
           if (lag > 700) {
+            // Inference latency varies while the arm occludes a part. This
+            // small, single-frame JPEG stream can catch up without reconnecting.
+            if (!isHardware && !wrist && type === compressedType) {
+              if (now - (capturedAt + visionClockOffset) < VISION_FRAME_MAX_MS) drawCompressed(msg);
+              return;
+            }
             // Discard the TCP backlog only on this feed, never the control socket.
             throttleMs = Math.min(1000, Math.max(throttleMs * 2, Math.ceil(now - lastArrival)));
             stop();
@@ -682,7 +792,7 @@
       update();
     }
 
-    return { announce, sync, reset, update, lastFrame, setSources };
+    return { announce, sync, reset, update, lastFrame, setSources, restoreUsbWrist, selectedTopic: () => topic };
   }
 
   function updateConnectionControls(state) {
@@ -704,7 +814,10 @@
       resetWebControlState();
     }
     syncCameraWindow();
-    if (detail.state === 'open') syncCameraPreview();
+    if (detail.state === 'open') {
+      primaryPreview.restoreUsbWrist();
+      syncCameraPreview();
+    }
    setStatus(detail.state, detail.message);
     updateSimulationPresetFeedbackMode();
     updateConnectionControls(detail.state);
@@ -878,7 +991,9 @@
   });
   els.mirror.addEventListener('change', () => {
     resetFeedbackRenderer();
+    if (TARGET_KEY === 'simulation' && els.mirror.checked) clearArmMirrorHolds();
     updateSimulationPresetFeedbackMode();
+    updateSimulationGoal();
     if (
       els.mirror.checked &&
       TARGET_KEY === 'hardware' &&
@@ -890,7 +1005,7 @@
   });
 
   waitForSimApi((sim) => {
-    sim.setRosMotionActive?.(pendingWebMotions.size > 0);
+    sim.setRosMotionActive?.(pendingWebMotions.size > 0 || visionSequenceBusy);
     if (typeof sim.setHardwareFeedbackDriven === 'function') {
       sim.setHardwareFeedbackDriven(TARGET_KEY === 'hardware');
     }
@@ -1032,7 +1147,9 @@
         }
         // The command target is retained for status, but the solid fingers
         // must follow every physical sample while opening or closing.
-        window.reBotSim.setGripperWidth(width, { source: 'ros', animate: false, forceFeedback: true });
+        window.reBotSim.setGripperWidth(width, {
+          source: 'ros', animate: false, forceFeedback: true, preserveGhost: Boolean(simulationGoal)
+        });
         hideGhostWhenTargetsRetired();
       }
     }
@@ -1052,7 +1169,6 @@
 
   function mirrorJointAngles(next) {
     if (!els.mirror.checked || !Object.keys(next).length) return;
-    if (TARGET_KEY === 'simulation' && simulationDragHandoff) return;
     if (TARGET_KEY === 'hardware' && hardwareBatchFeedbackActive) {
       Object.entries(next).forEach(([name, value]) => {
         const target = simTargetAngles.get(name);
@@ -1088,14 +1204,10 @@
         mirrored[name] = value;
       }
     });
-    if (
-      simTargetAngles.size === 0 &&
-      window.reBotSim &&
-      typeof window.reBotSim.setGhostVisible === 'function'
-    ) {
-      window.reBotSim.setGhostVisible(false);
+    if (Object.keys(mirrored).length) {
+      window.reBotSim.setAngles(mirrored, { source: 'ros', preserveGhost: Boolean(simulationGoal) });
     }
-    if (Object.keys(mirrored).length) window.reBotSim.setAngles(mirrored, { source: 'ros' });
+    hideGhostWhenTargetsRetired();
   }
 
   function queueHardwareSliderFeedback(name, value) {
@@ -1280,7 +1392,6 @@
   }
 
   function resetFeedbackRenderer() {
-    cancelSimulationDragHandoff();
     cancelHardwareSliderFeedback();
     if (feedbackRenderFrame) window.cancelAnimationFrame(feedbackRenderFrame);
     feedbackRenderFrame = 0;
@@ -1298,48 +1409,6 @@
     gripperFeedbackStartedAt = 0;
     gripperFeedbackDuration = 1;
     gripperFeedbackLastSampleAt = 0;
-  }
-
-  function cancelSimulationDragHandoff() {
-    simulationDragHandoff = null;
-    if (simulationDragHandoffFrame) window.cancelAnimationFrame(simulationDragHandoffFrame);
-    simulationDragHandoffFrame = 0;
-  }
-
-  function startSimulationDragHandoff() {
-    cancelSimulationDragHandoff();
-    if (!client.connected || !els.mirror.checked || !mujocoStateIsFresh() ||
-        !latestJointPositions || !JOINT_NAMES.every((name) => Number.isFinite(latestJointPositions[name])) ||
-        !window.reBotSim || typeof window.reBotSim.getAngles !== 'function') return;
-    const from = window.reBotSim.getAngles();
-    simulationDragHandoff = { from, startedAt: performance.now() };
-    simulationDragHandoffFrame = window.requestAnimationFrame(renderSimulationDragHandoff);
-  }
-
-  function renderSimulationDragHandoff(timestamp) {
-    simulationDragHandoffFrame = 0;
-    const handoff = simulationDragHandoff;
-    if (!handoff) return;
-    if (!client.connected || !els.mirror.checked || !mujocoStateIsFresh()) {
-      cancelSimulationDragHandoff();
-      return;
-    }
-    const ratio = clamp((timestamp - handoff.startedAt) / SIMULATION_DRAG_HANDOFF_MS, 0, 1);
-    const eased = ratio * ratio * (3 - 2 * ratio);
-    const angles = {};
-    JOINT_NAMES.forEach((name) => {
-      const measured = latestJointPositions[name];
-      const start = handoff.from[name];
-      if (Number.isFinite(measured)) {
-        angles[name] = Number.isFinite(start) ? start + (measured - start) * eased : measured;
-      }
-    });
-    window.reBotSim.setAngles(angles, { source: 'ros' });
-    if (ratio < 1) {
-      simulationDragHandoffFrame = window.requestAnimationFrame(renderSimulationDragHandoff);
-    } else {
-      simulationDragHandoff = null;
-    }
   }
 
   function scheduleHardwareBatchFeedbackFinish() {
@@ -1531,7 +1600,9 @@
           simTargetAngles.delete('gripper');
           mirrorHoldUntil.delete('gripper');
         }
-        window.reBotSim.setGripperWidth(width, { source: 'ros', animate: false, forceFeedback: true });
+        window.reBotSim.setGripperWidth(width, {
+          source: 'ros', animate: false, forceFeedback: true, preserveGhost: Boolean(simulationGoal)
+        });
         hideGhostWhenTargetsRetired();
       }
     }
@@ -1548,7 +1619,51 @@
     updateDiagnostics();
   }
 
+  // A preset or replay has one endpoint. Keep it separate from the streamed
+  // joint references, which advance on every low-level trajectory sample.
+  function beginSimulationGoal(motion, joints) {
+    if (TARGET_KEY !== 'simulation') return;
+    clearSimulationGoal();
+    simTargetAngles.clear();
+    mirrorHoldUntil.clear();
+    simulationGoal = { motion, joints, visible: false };
+    updateSimulationGoal();
+  }
+
+  function updateSimulationGoal() {
+    const goal = simulationGoal;
+    if (!goal) return;
+    const visible = els.mirror.checked && Object.entries(goal.joints).some(([name, target]) => {
+      const gripper = name === 'gripper';
+      const measured = gripper ? latestGripperPosition : latestJointPositions?.[name];
+      return Number.isFinite(measured) && Math.abs(target - measured) >= (gripper ? 0.003 : 0.025);
+    });
+    // Replays can start and end in the same pose, or cross the endpoint en route.
+    if (!visible && !goal.motion) return clearSimulationGoal();
+    if (visible === goal.visible) return;
+    goal.visible = visible;
+    if (visible) window.reBotSim?.setFeedbackTarget?.(goal.joints);
+    else window.reBotSim?.setGhostVisible?.(false);
+  }
+
+  function finishSimulationGoal(motion, success) {
+    if (simulationGoal?.motion !== motion) return;
+    if (!success) return clearSimulationGoal();
+    // The final command may precede its physical feedback.
+    simulationGoal.motion = null;
+    simulationGoal.timer = window.setTimeout(clearSimulationGoal, MIRROR_HOLD_MS);
+    updateSimulationGoal();
+  }
+
+  function clearSimulationGoal() {
+    if (!simulationGoal) return;
+    if (simulationGoal.timer) window.clearTimeout(simulationGoal.timer);
+    simulationGoal = null;
+    window.reBotSim?.setGhostVisible?.(false);
+  }
+
   function hideGhostWhenTargetsRetired() {
+    if (simulationGoal) return updateSimulationGoal();
     if (
       simTargetAngles.size === 0 &&
       window.reBotSim &&
@@ -1566,7 +1681,7 @@
     updateRosBackend(mode);
     const machine = msg.state_machine || 'unknown';
     const errors = Array.isArray(msg.error_codes) && msg.error_codes.length ? t('fb.errors', { codes: msg.error_codes.join(', ') }) : '';
-    setMessage(`${enabled}，模式 ${mode}，状态 ${machine}${errors}`);
+    setMessage(`${enabled}，模式 ${mode}，状态 ${machine}${errors}`, false);
     updateGravityStatus(machine === 'GRAVITY_COMP', machine, 'arm');
     if (machine === 'GRAVITY_COMP') hardwareTeachModeConfirmed = true;
     if (hardwareTeachActive && hardwareTeachModeConfirmed && machine !== 'GRAVITY_COMP') {
@@ -1732,7 +1847,6 @@
      return;
    }
    if (command && command.type === 'tcp-drag-start') {
-     cancelSimulationDragHandoff();
      beginTcpDragHandoff();
      return;
    }
@@ -1745,17 +1859,23 @@
      return;
    }
    if (!command || command.type !== 'joint') return;
-   if (command.source !== 'drag' && command.source !== 'drag-settle') cancelSimulationDragHandoff();
    lastObservedSimCommand.set(command.name, {
      value: command.value,
      phase: command.phase || 'commit',
      at: performance.now()
    });
-   simTargetAngles.set(command.name, command.value);
-   mirrorHoldUntil.set(command.name, performance.now() + MIRROR_HOLD_MS);
+   // A mirrored TCP drag continuously displays the physical arm, including
+   // deflection and sliding at contacts. Do not mask any of its six joints.
+   const mirroredDrag = TARGET_KEY === 'simulation' && els.mirror.checked &&
+     (command.source === 'drag' || command.source === 'drag-settle');
+   if (!mirroredDrag) {
+     simTargetAngles.set(command.name, command.value);
+     mirrorHoldUntil.set(command.name, performance.now() + MIRROR_HOLD_MS);
+   }
 
    if (els.mirror.checked && !els.control.checked && command.source === 'slider') {
      els.mirror.checked = false;
+     updateSimulationPresetFeedbackMode();
      writeLog('已暂停 ROS 镜像，避免旧反馈把滑块拉回', 'warn');
    }
 
@@ -1786,7 +1906,9 @@
    cancelHardwareSliderFeedback(command.name);
    dampedSliderCommands.delete(command.name);
 
-   const now = performance.now();
+   // Use one timestamp for an entire IK step so a throttle boundary cannot
+   // split it into two different poses while writing the six ROS topics.
+   const now = mirroredDrag && Number.isFinite(command.stamp) ? command.stamp : performance.now();
    const last = lastSent.get(command.name) || 0;
    // The change event is the final slider value and must never be throttled.
    // Otherwise ROS can stop at the penultimate input event's position.
@@ -1838,7 +1960,6 @@
     if (!points.length) return showPlanStatus('adv.atZero', true);
 
     cancelPendingWebMotionCommands();
-    cancelSimulationDragHandoff();
     activePosePlan = command;
     let returning = !atZero(start);
     const showPhase = reveal => showPlanStatus(returning
@@ -1888,7 +2009,20 @@
     return [...toZero, ...fromZero];
   }
 
+  function clearArmMirrorHolds() {
+    JOINT_NAMES.forEach(name => {
+      simTargetAngles.delete(name);
+      mirrorHoldUntil.delete(name);
+    });
+  }
+
   function beginTcpDragHandoff() {
+    if (TARGET_KEY === 'simulation' && els.mirror.checked) {
+      cancelDampedSliderCommands();
+      clearArmMirrorHolds();
+      JOINT_NAMES.forEach(name => lastSent.delete(name));
+      return;
+    }
     if (TARGET_KEY !== 'hardware') return;
     // A preset and a teaching replay use the shared batch renderer, whose
     // forceFeedback frames intentionally bypass the normal "dragging" guard.
@@ -1979,9 +2113,9 @@
     hardwareBatchFeedbackActive = TARGET_KEY === 'hardware' && els.mirror.checked;
     if (!hardwareBatchFeedbackActive) resetFeedbackRenderer();
     if (typeof command.claim === 'function') {
-      command.claim({
-        feedbackDriven: hardwareBatchFeedbackActive || (els.mirror.checked && mujocoStateIsFresh())
-      });
+      // The simulation already falls back to driver feedback when MuJoCo
+      // samples are late. A single delayed sample must not change renderers.
+      command.claim({ feedbackDriven: els.mirror.checked });
     }
     void runTeachingReplayOnRos(command, waypoints);
   }
@@ -2014,17 +2148,18 @@
       points = buildTeachingTrajectoryPoints(waypoints);
     }
     const label = endpointOnly
-      ? '真机示教最终位置（3.0 秒）'
+      ? '示教最终位置（3.0 秒）'
       : `机械臂示教回放（${waypoints.length} 点 / ${recordedDuration.toFixed(1)} 秒）`;
     let success = false;
-    let message = '真机示教回放失败，请查看 ROS 日志';
-    if (activeTeachingGripperReplay) activeTeachingGripperReplay.cancelled = true;
-    const gripperReplay = { cancelled: false };
-    activeTeachingGripperReplay = gripperReplay;
+    let message = '示教回放失败，请查看 ROS 日志';
+    if (activeTeachingReplay) activeTeachingReplay.cancelled = true;
+    const replay = { cancelled: false };
+    activeTeachingReplay = replay;
+    beginSimulationGoal(replay, waypoints[waypoints.length - 1].joints);
     const events = buildTeachingGripperEvents(waypoints, endpointOnly);
     let next = 0;
     function onProgress(ms) {
-      if (gripperReplay.cancelled) return;
+      if (replay.cancelled) return;
       command.progress?.(ms);
       if (next >= events.length || events[next].t > ms) return;
       // One late feedback message must not replay every obsolete finger pose.
@@ -2035,20 +2170,21 @@
       const result = await sendTrajectory(points, label, {
         profile: endpointOnly ? undefined : 'teaching-replay', onProgress
       });
-      success = movementSucceeded(result) && !gripperReplay.cancelled;
+      success = movementSucceeded(result) && !replay.cancelled;
       if (success) onProgress(lastTime);
       if (success) message = endpointOnly ? '示教最终位置回放完成' : '示教轨迹回放完成';
     } catch (error) {
-      writeLog(`真机示教回放失败：${error && error.message ? error.message : error}`, 'error');
+      writeLog(`示教回放失败：${error && error.message ? error.message : error}`, 'error');
     } finally {
-      gripperReplay.cancelled = true;
-      if (activeTeachingGripperReplay === gripperReplay) {
-        activeTeachingGripperReplay = null;
+      replay.cancelled = true;
+      if (activeTeachingReplay === replay) {
+        activeTeachingReplay = null;
         hardwareBatchFeedbackActive = false;
         if (hardwareBatchFinishTimer) window.clearTimeout(hardwareBatchFinishTimer);
         hardwareBatchFinishTimer = 0;
         resetFeedbackRenderer();
-        window.reBotSim?.setGhostVisible?.(false);
+        if (TARGET_KEY === 'simulation') finishSimulationGoal(replay, success);
+        else window.reBotSim?.setGhostVisible?.(false);
       }
     }
     if (typeof command.complete === 'function') command.complete(success, message);
@@ -2083,12 +2219,18 @@
     return events;
   }
 
+  function simulationRendersTrajectory() {
+    // Teaching renders from feedback or the controller clock. An extra
+    // waypoint write would cancel it, even during a brief gap in feedback.
+    return TARGET_KEY === 'simulation' && (activeTeachingReplay ||
+      (els.mirror.checked && (activePresetTransition || mujocoStateIsFresh())));
+  }
+
   function publishTeachingReplayGripper(position) {
     publishGripperWidthCommand(position);
-    if (!(TARGET_KEY === 'simulation' && els.mirror.checked && mujocoStateIsFresh())) {
-      simTargetAngles.set('gripper', position);
-      mirrorHoldUntil.set('gripper', performance.now() + 500);
-    }
+    if (simulationRendersTrajectory()) return;
+    simTargetAngles.set('gripper', position);
+    mirrorHoldUntil.set('gripper', performance.now() + 500);
     syncSimGripper(position);
   }
 
@@ -2261,15 +2403,13 @@
   }
 
   function forwardJointBatch(command) {
-    cancelSimulationDragHandoff();
     cancelDampedSliderCommands();
     const joints = command && command.joints && typeof command.joints === 'object' ? command.joints : {};
     const names = [...JOINT_NAMES, 'gripper'].filter((name) => typeof joints[name] === 'number' && Number.isFinite(joints[name]));
     if (!names.length) return;
 
     const handoffToFeedback = Boolean(
-      command.handoffToFeedback && (TARGET_KEY === 'hardware' ||
-        (TARGET_KEY === 'simulation' && els.mirror.checked && mujocoStateIsFresh()))
+      command.handoffToFeedback && (TARGET_KEY === 'hardware' || els.mirror.checked)
     );
     const simulationFeedbackPreset = TARGET_KEY === 'simulation' && els.mirror.checked &&
       client.connected && command.source === 'preset';
@@ -2309,14 +2449,11 @@
       }
     });
     if (handoffToFeedback) {
-      // Do not reset the feedback interpolator here: it is already rendering
-      // the solid robot smoothly.  Only retire the transient TCP target so a
-      // following feedback frame cannot make the ghost visible again.
+      // Retire all per-joint holds together. A drag has a single endpoint.
       names.forEach((name) => {
         simTargetAngles.delete(name);
         mirrorHoldUntil.delete(name);
       });
-      if (TARGET_KEY === 'simulation') startSimulationDragHandoff();
       // Feedback received while the pointer was down describes older physical
       // positions.  Discard those transitions so they cannot replay once the
       // drag guard is removed; the next ROS sample starts a fresh transition.
@@ -2333,7 +2470,7 @@
       const message = '姿态预设正在平滑切换，请等待当前动作完成';
       setMessage(message);
       writeLog(message, 'warn');
-      if (window.reBotSim && typeof window.reBotSim.setGhostVisible === 'function') {
+      if (!simulationGoal && window.reBotSim && typeof window.reBotSim.setGhostVisible === 'function') {
         window.reBotSim.setGhostVisible(false);
       }
       return;
@@ -2359,6 +2496,8 @@
     );
     const playback = { cancelled: false };
     activePresetTransition = playback;
+    beginSimulationGoal(playback, joints);
+    let success = false;
     const gripperGoal = Number(joints.gripper);
     const gripperStart = readGripperFeedbackPosition(gripperGoal);
     const points = buildSmoothJointMovePoints(start, goal, duration);
@@ -2375,7 +2514,8 @@
         publishTeachingReplayGripper(gripperStart + (gripperGoal - gripperStart) * eased);
       }
       const result = await sendTrajectory(points, label, { onProgress });
-      if (movementSucceeded(result) && !playback.cancelled) {
+      success = movementSucceeded(result) && !playback.cancelled;
+      if (success) {
         onProgress(duration * 1000);
         writeLog(`${command.label || '姿态预设'}平滑切换完成`, 'ok');
       }
@@ -2385,6 +2525,7 @@
       writeLog(message, 'error');
     } finally {
       playback.cancelled = true;
+      finishSimulationGoal(playback, success);
       if (activePresetTransition === playback) activePresetTransition = null;
     }
   }
@@ -2557,7 +2698,7 @@
     try {
       return await task;
     } finally {
-      if (pendingWebMotions.delete(task) && !pendingWebMotions.size) {
+      if (pendingWebMotions.delete(task) && !pendingWebMotions.size && !visionSequenceBusy) {
         window.reBotSim?.setRosMotionActive?.(false);
       }
     }
@@ -2642,9 +2783,7 @@
 
   function syncSimArmFromTrajectoryPoint(point) {
     if (!window.reBotSim || typeof window.reBotSim.setAngles !== 'function') return;
-    // While MuJoCo feedback is fresh in simulation, let that feedback drive
-    // the web arm; writing every playback waypoint on top of it causes jitter.
-    if (TARGET_KEY === 'simulation' && els.mirror.checked && mujocoStateIsFresh()) return;
+    if (simulationRendersTrajectory()) return;
     const angles = {};
     JOINT_NAMES.forEach((name, index) => {
       const pos = Number(point.positions[index]);
@@ -2664,6 +2803,8 @@
 
   function stopWebPlayback() {
     playbackGeneration += 1;
+    queuedVisionOperation = null;
+    clearSimulationGoal();
     if (activePosePlan) {
       activePosePlan = null;
       if (lowLevelPlayback?.previewOnly) showPlanStatus('adv.planStopped');
@@ -2673,7 +2814,7 @@
     window.reBotSim?.setRosMotionActive?.(false);
     cancelPendingWebMotionCommands();
     cancelLowLevelPlayback();
-    if (activeTeachingGripperReplay) activeTeachingGripperReplay.cancelled = true;
+    if (activeTeachingReplay) activeTeachingReplay.cancelled = true;
     if (activePresetTransition) activePresetTransition.cancelled = true;
     client.cancelTrajectories();
   }
@@ -2841,9 +2982,18 @@
     latestMujocoGripperPosition = latestMujocoGripperVelocity = null;
     latestGripperAt = latestMujocoGripperAt = 0;
     latestVisionPayload = selectedVisionTarget = lastVisionTarget = null;
-    latestVisionAt = latestMujocoObjectsAt = 0;
+    latestMujocoObjectsAt = 0;
+    visionClockOffset = Infinity;
+    visionCapturedAt = -Infinity;
+    if (!isHardware) els.visionOverlay.disabled = true;
+    if (els.visionMessage) els.visionMessage.hidden = true;
+    updateSelectedVisionTarget();
     latestMujocoObjects = [];
     latestMujocoSimulationMode = '';
+    if (!isHardware) {
+      heldVisionTarget = null;
+      window.reBotSim?.syncMujocoObjectStates?.([], null, [], false);
+    }
     queuedVisionOperation = null;
     armStatusSeen = false;
     armStatusRequested = false;
@@ -2935,6 +3085,7 @@
 
   function updateDiagnostics() {
     updateRosTargetReady();
+    if (latestVisionPayload && !visionIsFresh()) updateSelectedVisionTarget();
     previews.forEach(preview => preview.update());
   }
 
@@ -3042,27 +3193,39 @@
   }
 
   function handleVisionDetections(msg) {
-    if (!els.visionStatus && !els.visionTarget) return;
-    let payload = null;
+    let payload;
     try {
-      payload = JSON.parse(msg && msg.data ? msg.data : '{}');
-    } catch (error) {
-      if (els.visionStatus) els.visionStatus.textContent = t('st.cameraDataError');
-      return;
+      payload = JSON.parse(msg.data);
+      if (!Array.isArray(payload.detections)) throw new Error('Invalid detections');
+    } catch {
+      payload = { source: 'yolo-rgbd', status: 'inference_error', detections: [] };
     }
-
+    visionCapturedAt = performance.now() - (payload.age_sec || 0) * 1000;
+    if (!isHardware) {
+      if (payload.source !== 'yolo-rgbd') {
+        payload = { status: 'legacy', detections: [] };
+      } else if (payload.status === 'ok') {
+        // ROS and the browser may use different clocks. Include inference time
+        // and additional WebSocket delay when checking the capture deadline.
+        if (!Number.isFinite(payload.age_sec) || payload.age_sec < 0 ||
+            !Number.isFinite(payload.stamp_ms) || payload.stamp_ms <= 0) {
+          payload = { status: 'stale_frame', detections: [] };
+        } else {
+          visionClockOffset = Math.min(visionClockOffset, visionCapturedAt - payload.stamp_ms);
+          visionCapturedAt = payload.stamp_ms + visionClockOffset;
+          payload.detections = payload.detections.filter(d => d?.source === 'yolo-rgbd' &&
+            Object.hasOwn(STORAGE_ZONES, d.color) && d.confidence > 0 && d.confidence <= 1 &&
+            [d.x, d.y, d.z, d.grasp_yaw_rad, d.confidence, d.width_m, d.height_m].every(Number.isFinite));
+        }
+      }
+    }
     latestVisionPayload = payload;
-    latestVisionAt = performance.now();
     updateSelectedVisionTarget();
-    const count = Number(payload.count) || 0;
-    const displayedColor = selectedVisionTarget && selectedVisionTarget.color
-      ? selectedVisionTarget.color
-      : payload.target_color;
-    if (els.visionStatus) {
-      els.visionStatus.textContent = count
-        ? t('fb.visionCount', { count, color: displayedColor || '--' })
-        : t('st.visionNone');
-    }
+  }
+
+  function visionIsFresh() {
+    return latestVisionPayload && (isHardware || latestVisionPayload.status === 'ok') &&
+      performance.now() - visionCapturedAt < VISION_FRAME_MAX_MS;
   }
 
   function handleMujocoObjectStates(msg) {
@@ -3072,11 +3235,23 @@
     } catch (error) {
       return;
     }
+    if (!payload || !Array.isArray(payload.objects)) return;
+    if (!isHardware && Object.hasOwn(wristModels, payload.wrist_camera_model) &&
+        wristModel !== payload.wrist_camera_model) {
+      wristModel = payload.wrist_camera_model;
+      updateWristLabel();
+    }
     latestMujocoSimulationMode = String(payload.simulation_mode || '').toLowerCase();
-    latestMujocoObjects = Array.isArray(payload.objects) ? payload.objects : [];
+    latestMujocoObjects = payload.objects;
     latestMujocoObjectsAt = performance.now();
+    const physics = !isHardware && latestMujocoSimulationMode === 'physics';
+    if (physics && heldVisionTarget && !visionSequenceBusy) {
+      const name = MUJOCO_OBJECT_NAMES[heldVisionTarget.color];
+      if (name && latestMujocoObjects.some(item => item?.name === name && item.grasped === false)) heldVisionTarget = null;
+    }
     if (window.reBotSim && typeof window.reBotSim.syncMujocoObjectStates === 'function') {
-      window.reBotSim.syncMujocoObjectStates(payload.objects || []);
+      window.reBotSim.syncMujocoObjectStates(latestMujocoObjects,
+        physics ? payload.arm_table_contact : null, physics ? payload.object_contacts : null, physics, wristModel);
     }
   }
 
@@ -3107,6 +3282,33 @@
       : chooseVisionTarget(mode);
     selectedVisionTarget = target;
     renderVisionTarget(target);
+    const fresh = Boolean(visionIsFresh());
+    const count = fresh ? latestVisionPayload.detections.length : 0;
+    // Keep the same preview socket across momentary frame drops.
+    const canAnnotate = latestVisionPayload?.source === 'yolo-rgbd' &&
+      latestVisionPayload.status !== 'model_error' && (fresh || !els.visionOverlay.disabled);
+    if (!isHardware && els.visionOverlay.disabled !== !canAnnotate) {
+      els.visionOverlay.disabled = !canAnnotate;
+      primaryPreview.sync();
+    }
+    if (!els.visionStatus) return;
+    const errors = {
+      legacy: 'camera.yoloOld', waiting_for_frame: 'camera.yoloWait', model_error: 'camera.yoloModelError',
+      stale_frame: 'camera.yoloStale', inference_error: 'camera.yoloError'
+    };
+    // A held part can disappear behind the fingers. Explain the two readings
+    // without introducing a physics pose into the detector's target list.
+    const held = !isHardware && fresh && !target && mode !== 'auto' &&
+      window.reBotSim?.getCarriedObject?.() === mode;
+    if (!latestVisionPayload) els.visionStatus.textContent = t('camera.visionWait');
+    else if (!fresh) els.visionStatus.textContent = t(errors[latestVisionPayload.status] || 'camera.yoloStale');
+    else if (held) els.visionStatus.textContent = t('camera.heldMissing');
+    else if (!target) els.visionStatus.textContent = t(count ? 'camera.yoloMissing' : 'st.visionNone');
+    else els.visionStatus.textContent = isHardware
+      ? t('fb.visionCount', { count, color: target.color })
+      : t('camera.yoloCount', { count, score: Math.round(target.confidence * 100) });
+    els.visionStatus.classList.toggle('online', Boolean(target));
+    els.visionStatus.classList.toggle('warn', Boolean(latestVisionPayload && !target && !held));
   }
 
   function renderVisionTarget(target) {
@@ -3115,15 +3317,17 @@
       els.visionTarget.textContent = '--';
       return;
     }
-    const approachZ = getVisionApproachZ(target);
     const graspPlan = estimateVisionGraspPlan(target);
-    els.visionTarget.textContent = t('fb.visionTarget', { color: target.color, x: Number(target.x).toFixed(3), y: Number(target.y).toFixed(3), z: approachZ.toFixed(3), mm: Math.round(graspPlan.physicalGap * 1000), yaw: Math.round(graspPlan.yawRad * 180 / Math.PI) });
+    const format = value => isHardware ? Number(value).toFixed(3) : Math.round(value * 1000);
+    els.visionTarget.textContent = t(isHardware ? 'fb.visionTarget' : 'fb.yoloTarget', {
+      color: isHardware ? target.color : t('camera.' + target.color),
+      x: format(target.x), y: format(target.y), z: format(isHardware ? getVisionApproachZ(target) : target.z),
+      mm: Math.round(graspPlan.physicalGap * 1000), yaw: Math.round(graspPlan.yawRad * 180 / Math.PI)
+    });
   }
 
   function chooseRandomVisionTarget() {
-    const detections = latestVisionPayload && Array.isArray(latestVisionPayload.detections)
-      ? latestVisionPayload.detections
-      : [];
+    const detections = visionIsFresh() ? latestVisionPayload.detections : [];
     const colors = [...new Set(
       detections
         .filter((item) => item && item.color)
@@ -3137,32 +3341,83 @@
   }
 
   function chooseVisionTarget(preferredColor) {
-    const detections = latestVisionPayload && Array.isArray(latestVisionPayload.detections)
-      ? latestVisionPayload.detections
-      : [];
+    const detections = visionIsFresh() ? latestVisionPayload.detections : [];
     if (!detections.length) return null;
     const color = preferredColor || (els.visionColor ? String(els.visionColor.value || 'auto') : 'auto');
     if (color && color !== 'auto') {
       return detections.find((item) => item && item.color === color) || null;
     }
-    return latestVisionPayload.target || detections[0] || null;
+    return detections.find(item => item?.color === latestVisionPayload.target?.color) || detections[0];
   }
 
-  async function waitForFreshVisionTarget(preferredColor, timeoutMs) {
+  async function waitForFreshVisionTarget(preferredColor, timeoutMs, after = -Infinity) {
     const start = performance.now();
-    const initialVisionAt = latestVisionAt;
-    let target = chooseVisionTarget(preferredColor);
     while (performance.now() - start < timeoutMs) {
-      const fresh = latestVisionAt > initialVisionAt || performance.now() - latestVisionAt < 450;
-      target = chooseVisionTarget(preferredColor) || target;
-      if (target && fresh) return cloneVisionTarget(target);
-      await sleep(80);
+      if (playbackGeneration !== visionSequenceGeneration) return null;
+      const target = chooseVisionTarget(preferredColor);
+      if (target && visionCapturedAt > after) return cloneVisionTarget(target);
+      await sleep(50);
     }
-    return target ? cloneVisionTarget(target) : null;
+    return null;
+  }
+
+  // Pull the RS wrist clear of the overhead camera before taking the second
+  // exposure. Directly above a part, the gripper hides its entire top face.
+  function visionObservationPose() {
+    const halfPitch = 25 * Math.PI / 180;
+    return {
+      position: { x: 0.18, y: 0, z: 0.30 },
+      orientation: { x: 0, y: Math.sin(halfPitch), z: 0, w: Math.cos(halfPitch) }
+    };
+  }
+
+  function sameYoloObservation(first, second) {
+    if (!first || !second || first.color !== second.color ||
+        first.source !== 'yolo-rgbd' || second.source !== 'yolo-rgbd') return false;
+    const period = first.color === 'red' ? Math.PI / 2 : Math.PI;
+    const yaw = second.grasp_yaw_rad - first.grasp_yaw_rad;
+    const angle = Math.abs(yaw - period * Math.round(yaw / period));
+    return Math.hypot(second.x - first.x, second.y - first.y) <= 0.025 &&
+      Math.abs(second.z - first.z) <= 0.006 &&
+      (first.color === 'yellow' || angle <= 20 * Math.PI / 180);
+  }
+
+  async function returnToObservationPose() {
+    if (isHardware || visionSequenceBusy || !controlAllowed(true)) return;
+    setVisionBusy(true, 'move');
+    try {
+      await runVisionMoveStep(visionObservationPose(), getPoseDuration(), t('msg.yoloReturn'), { strictIk: true });
+      setMessage(t('msg.yoloReady'));
+    } catch (error) {
+      setMessage(error.message || t('msg.visionMoveAbort'));
+      writeLog(error.message || t('msg.visionMoveAbort'), 'warn');
+    } finally {
+      finishVisionSequence();
+    }
+  }
+
+  async function confirmPlacedObject(color, expected, duration) {
+    await runVisionMoveStep(visionObservationPose(), Math.max(1, duration * 0.6), t('msg.yoloReturn'), { strictIk: true });
+    const observed = await waitForFreshVisionTarget(color, 4000, performance.now());
+    checkVisionSequence();
+    // The detector only accepts a sufficiently visible, level top at table height.
+    if (!observed || Math.hypot(observed.x - expected.x, observed.y - expected.y) > 0.020 ||
+        Math.abs(observed.z - expected.z) > 0.003) {
+      throw new Error(t('msg.yoloPlaceLost'));
+    }
+    writeLog(t('msg.yoloVerified', { score: Math.round(observed.confidence * 100) }), 'ok');
+  }
+
+  function checkVisionSequence(deadline = Infinity) {
+    if (visionSequenceBusy && playbackGeneration !== visionSequenceGeneration) {
+      throw new Error(t('msg.yoloStopped'));
+    }
+    if (performance.now() >= deadline) throw new Error(t('msg.yoloExpired'));
   }
 
   function fillPoseFromVisionTarget() {
-    const target = selectedVisionTarget || chooseVisionTarget();
+    const target = visionIsFresh() && (selectedVisionTarget || chooseVisionTarget());
+    if (!target) return setMessage(t('msg.noVisionTarget'));
     const pose = poseFromVisionTarget(getVisionApproachZ(target), target);
     if (!pose) return;
     writePoseInputs(pose);
@@ -3173,11 +3428,13 @@
 
   async function moveAboveVisionTarget() {
     if (!controlAllowed(true)) return;
+    if (!visionIsFresh()) return setMessage(t('msg.noVisionTarget'));
     const mode = els.visionColor ? String(els.visionColor.value || 'auto') : 'auto';
     const target = mode === 'auto'
       ? (chooseRandomVisionTarget() || selectedVisionTarget || chooseVisionTarget())
       : (selectedVisionTarget || chooseVisionTarget(mode));
-    const pose = poseFromVisionTarget(getVisionApproachZ(target), target);
+    if (!target) return setMessage(t('msg.noVisionTarget'));
+    const pose = buildVisionPickPlan(target)?.approachPose;
     if (!pose) return;
     if (mode === 'auto') {
       selectedVisionTarget = target;
@@ -3187,11 +3444,11 @@
     const duration = getPoseDuration();
     setVisionBusy(true, 'move');
     try {
-      const route = buildVisionTransitRoute(target);
+      const route = isHardware ? buildVisionTransitRoute(target) : [];
       for (const waypoint of route) {
         await runVisionMoveStep(waypoint.pose, Math.max(1.1, duration * 0.60), waypoint.label);
       }
-      await runVisionMoveStep(pose, duration, t('msg.moveAboveTarget', { color: target.color }));
+      await runVisionMoveStep(pose, duration, t('msg.moveAboveTarget', { color: target.color }), { strictIk: !isHardware });
       lastVisionTarget = cloneVisionTarget(target);
     } catch (error) {
       const message = error && error.message ? error.message : t('msg.visionMoveAbort');
@@ -3263,10 +3520,13 @@
       return;
     }
     if (!controlAllowed(true)) return;
-    // Claim the sequence before the first await. Previously the 700 ms vision
-    // wait left the button active, so repeated clicks launched concurrent IK
-    // service calls that all fought over the arm and timed out together.
+    // Claim the sequence before waiting for a frame so repeated clicks queue.
     setVisionBusy(true, 'pick');
+    if (!isHardware && heldVisionTarget?.source === 'yolo-rgbd') {
+      setMessage(t('msg.yoloHolding', { color: t('camera.' + heldVisionTarget.color) }));
+      finishVisionSequence();
+      return;
+    }
     if (TARGET_KEY === 'simulation' && latestMujocoSimulationMode === 'kinematic') {
       const message = '当前 MuJoCo 为 kinematic 模式，物体没有接触动力学，无法执行物理抓取；请使用 physics 模式重启仿真。';
       setMessage(message);
@@ -3275,8 +3535,9 @@
       return;
     }
     const preferredColor = requestedColor || (els.visionColor ? String(els.visionColor.value || 'auto') : 'auto');
-    let target = await waitForFreshVisionTarget(preferredColor, 700);
-    if (preferredColor === 'auto') {
+    if (!isHardware) setMessage(t('msg.yoloWaiting'));
+    let target = await waitForFreshVisionTarget(preferredColor, isHardware ? 700 : 4000);
+    if (preferredColor === 'auto' && target) {
       target = chooseRandomVisionTarget() || target;
       if (target) {
         selectedVisionTarget = target;
@@ -3284,8 +3545,11 @@
         writeLog(`自动模式已选择目标：${target.color}`, 'info');
       }
     }
-    if (!target) {
-      setMessage(t('msg.noVisionTarget'));
+    if (!target || visionSequenceGeneration !== playbackGeneration) {
+      const message = t(visionSequenceGeneration !== playbackGeneration ? 'msg.yoloStopped'
+        : isHardware ? 'msg.noVisionTarget' : 'msg.yoloLost');
+      setMessage(message);
+      writeLog(message, 'warn');
       finishVisionSequence();
       return;
     }
@@ -3302,12 +3566,13 @@
 
     const duration = getPoseDuration();
     let lastPose = null;
-    const runIfNeeded = async (pose, moveDuration, label) => {
+    const runIfNeeded = async (pose, moveDuration, label, deadline) => {
+      checkVisionSequence(deadline);
       if (lastPose && poseDistance(lastPose, pose) < VISION_POSE_SKIP_M) {
         writeLog(`${label}：已在目标附近，跳过重复移动`, 'info');
         return { success: true, skipped: true };
       }
-      const result = await runVisionMoveStep(pose, moveDuration, label, { strictIk: plan.storagePick });
+      const result = await runVisionMoveStep(pose, moveDuration, label, { strictIk: !isHardware, deadline });
       lastPose = pose;
       return result;
     };
@@ -3337,6 +3602,7 @@
         try {
           await commandGripperAndWait(OPEN_GRIPPER_M, t('msg.pickOpenGripper'), settings);
         } catch (error) {
+          checkVisionSequence();
           const measured = readGripperFeedbackPosition(NaN);
           if (Number.isFinite(measured) && Math.abs(measured - OPEN_GRIPPER_M) <= 0.005) {
             writeLog('视觉抓取：夹爪实际已打开，忽略丢失的到位反馈并继续', 'warn');
@@ -3351,11 +3617,8 @@
         }
       };
 
-      // Plan from the arm's measured current pose directly to the new target's
-      // safe high waypoint.  lastVisionTarget describes history, not a
-      // mandatory waypoint; using it here made every target switch revisit the
-      // previous object before moving to the requested one.
-      const route = buildVisionTransitRoute(target, plan);
+      const route = isHardware ? buildVisionTransitRoute(target, plan)
+        : [{ pose: visionObservationPose(), label: t('msg.yoloObserve') }];
       const moveHighRoute = async () => {
         for (const waypoint of route) {
           await runIfNeeded(waypoint.pose, Math.max(0.9, duration * 0.45), waypoint.label);
@@ -3374,15 +3637,30 @@
         // On a normal pick, start opening and moving to the safe high waypoint
         // together. Both must complete before any descent toward the object.
         writeLog('视觉抓取：夹爪打开与高位关节运动并行开始', 'info');
-        await Promise.all([openGripper(), moveHighRoute()]);
+        const operations = await Promise.allSettled([openGripper(), moveHighRoute()]);
+        const failure = operations.find(result => result.status === 'rejected');
+        if (failure) throw failure.reason;
       }
 
-      const refinedTarget = await waitForFreshVisionTarget(target.color, 420);
-      if (refinedTarget && visionTargetShifted(refinedTarget, target, 0.008)) {
+      checkVisionSequence();
+      if (!isHardware) setMessage(t('msg.yoloObserve'));
+      const refinedTarget = isHardware
+        ? await waitForFreshVisionTarget(target.color, 420)
+        : await waitForFreshVisionTarget(target.color, 4000, performance.now());
+      checkVisionSequence();
+      const deadline = isHardware ? Infinity : visionCapturedAt + VISION_DESCENT_MAX_MS;
+      if (!isHardware) {
+        if (!refinedTarget) throw new Error(t('msg.yoloOccluded'));
+        if (!sameYoloObservation(target, refinedTarget)) throw new Error(t('msg.yoloMoved'));
+        writeLog(t('msg.yoloVerified', { score: Math.round(refinedTarget.confidence * 100) }), 'ok');
+      }
+      if (refinedTarget && (!isHardware || visionTargetShifted(refinedTarget, target, 0.008))) {
+        if (visionTargetShifted(refinedTarget, target, 0.008)) {
+          writeLog(t('log.visionRelocate', { color: target.color }), 'info');
+        }
         target = refinedTarget;
         plan = buildVisionPickPlan(target);
         if (!plan) return;
-        writeLog(t('log.visionRelocate', { color: target.color }), 'info');
         writeLog(
           t('log.visionGraspPose', { color: target.color, mm: Math.round(plan.graspPlan.physicalGap * 1000), yaw: Math.round(plan.graspPlan.yawRad * 180 / Math.PI), lift: plan.firstLiftPose.position.z.toFixed(3), transit: plan.transitPose.position.z.toFixed(3) }),
           'info'
@@ -3390,12 +3668,10 @@
       }
 
       writePoseInputs(plan.approachPose);
-      await runIfNeeded(plan.approachPose, Math.max(0.8, duration * 0.45), t('msg.pickMoveAbove', { color: target.color }));
-
-
+      await runIfNeeded(plan.approachPose, Math.max(0.8, duration * 0.45), t('msg.pickMoveAbove', { color: target.color }), deadline);
 
       const descendDuration = Math.max(0.7, duration * 0.4);
-      await runIfNeeded(plan.graspPose, descendDuration, t('msg.pickDescend', { color: target.color }));
+      await runIfNeeded(plan.graspPose, descendDuration, t('msg.pickDescend', { color: target.color }), deadline);
 
       await commandGripperAndWait(plan.graspPlan.command, t('msg.pickSqueeze', { color: target.color }), {
         // The physics gripper closes under actuator force instead of jumping
@@ -3424,18 +3700,21 @@
       writeLog(`夹爪已稳定夹紧 ${target.color}，开始离桌抬升`, 'ok');
       const firstLiftDuration = Math.max(0.8, duration * 0.5);
       if (String(target.color || '') === 'blue') {
-        await runVisionMoveStep(plan.firstLiftPose, firstLiftDuration, t('msg.pickBlueLift', { z: plan.firstLiftPose.position.z.toFixed(3) }), { strictIk: plan.storagePick });
+        await runVisionMoveStep(plan.firstLiftPose, firstLiftDuration, t('msg.pickBlueLift', { z: plan.firstLiftPose.position.z.toFixed(3) }), { strictIk: !isHardware });
         lastPose = plan.firstLiftPose;
       } else {
         await runIfNeeded(plan.firstLiftPose, firstLiftDuration, t('msg.pickLift', { color: target.color }));
       }
 
-      const liftedTarget = await waitForFreshVisionTarget(target.color, 600);
+      // A busy browser can spend over 600 ms rendering the two camera views
+      // and WebGL. Wait for a new scene after the lift, never a cached pose.
+      const liftFeedbackMs = isHardware ? 600 : 1200;
+      const liftedTarget = await waitForPostGraspFeedback(target.color, liftFeedbackMs);
       const liftCheck = verifyVisionLift(target, liftedTarget);
       if (!liftCheck.ok) {
         throw new Error(`视觉抓取失败：物体没有随夹爪抬起（${liftCheck.message}）`);
       }
-      attachSimCarriedObject(liftedTarget);
+      attachSimCarriedObject(isHardware ? { ...target, ...liftedTarget } : target);
       writeLog(`物理抓取验证通过：物体抬升 ${(liftCheck.deltaZ * 1000).toFixed(0)}mm`, 'ok');
 
       if (String(target.color || '') === 'blue') {
@@ -3443,35 +3722,40 @@
         lastPose = plan.transitPose;
       }
       const currentLiftedTarget = String(target.color || '') === 'blue'
-        ? await waitForFreshVisionTarget(target.color, 600)
+        ? await waitForPostGraspFeedback(target.color, liftFeedbackMs)
         : liftedTarget;
       const actualTcp = getVisionGraspTcpPosition();
       const carryOffset = buildVisionCarryOffset(plan, currentLiftedTarget || liftedTarget, actualTcp);
       const storageTarget = buildStorageVisionTarget(target, carryOffset) || target;
       const simulation = TARGET_KEY === 'simulation';
-      const placePitch = plan.storagePick ? STORAGE_REPICK_PITCH_RAD : STORAGE_PLACE_PITCH_RAD;
+      const placePitch = plan.tiltedGrasp ? STORAGE_REPICK_PITCH_RAD : STORAGE_PLACE_PITCH_RAD;
       await safelyPlaceVisionTarget(storageTarget, duration, '视觉入仓', {
         transferPose: simulation ? buildStorageRoutePose(storageTarget, VISION_LIFT_CLEARANCE_M)
           : poseFromVisionTarget(Number(storageTarget.storageObjectZ) + VISION_LIFT_CLEARANCE_M, storageTarget),
         placePose: simulation ? poseFromStorageTarget(Number(storageTarget.z), storageTarget, placePitch)
           : poseFromVisionTarget(Number(storageTarget.z), storageTarget),
-        retreatPose: simulation ? buildStorageRoutePose(storageTarget, VISION_RETREAT_CLEARANCE_M, STORAGE_CLEAR_PITCH_RAD)
+        // Use the reachable high-transfer pitch once the pads have cleared the object.
+        retreatPose: simulation ? buildStorageRoutePose(storageTarget, VISION_RETREAT_CLEARANCE_M)
           : poseFromVisionTarget(Number(storageTarget.storageObjectZ) + VISION_RETREAT_CLEARANCE_M, storageTarget),
         storageZone: STORAGE_ZONES[String(target.color || '').toLowerCase()],
         placePitch,
         placementTolerance: plan.storagePick ? 0.012 : STORAGE_ALIGN_TOLERANCE_M
       });
       lastVisionTarget = cloneVisionTarget(storageTarget);
-      setMessage(t('msg.pickStoreDone', { color: target.color }));
-      writeLog(t('msg.pickStoreDone', { color: target.color }), 'ok');
+      if (!isHardware) {
+        await confirmPlacedObject(target.color, STORAGE_ZONES[target.color], duration);
+      }
+      const message = t('msg.pickStoreDone', { color: isHardware ? target.color : t('camera.' + target.color) });
+      setMessage(message);
+      writeLog(message, 'ok');
     } catch (error) {
       const message = error && error.message ? error.message : t('msg.visionPickAbort');
-     setMessage(message);
-     writeLog(message, 'warn');
-   } finally {
-     finishVisionSequence();
-   }
- }
+      setMessage(message);
+      writeLog(message, 'warn');
+    } finally {
+      finishVisionSequence();
+    }
+  }
 
   async function safelyPlaceVisionTarget(target, duration, reason, route = {}) {
     const plan = buildVisionPickPlan(target);
@@ -3484,7 +3768,7 @@
       route.transferPose || plan.approachPose,
       Math.max(0.8, duration * 0.45),
       `${reason || '视觉放置'}：高位转移到 ${target.color}`,
-      { strictIk: Boolean(storage) }
+      { strictIk: !isHardware }
     );
     let placePose = route.placePose || plan.graspPose;
     if (storage) {
@@ -3492,7 +3776,7 @@
       let observed;
       let tcp;
       for (let attempt = 0; attempt < 3; attempt += 1) {
-        observed = await waitForNewVisionTarget(target.color, 900);
+        observed = await waitForPostGraspFeedback(target.color, 900);
         tcp = getVisionGraspTcpPosition();
         if (!observed || !tcp) throw new Error('视觉入仓：缺少实时物体或抓取点反馈，已停止放置');
         const dx = zone.x - Number(observed.x);
@@ -3513,11 +3797,11 @@
       placePose,
       Math.max(0.7, duration * 0.4),
       `${reason || '视觉放置'}：下探 ${target.color}`,
-      { strictIk: Boolean(storage) }
+      { strictIk: !isHardware }
     );
     if (storage) {
       for (let attempt = 0; attempt < 3; attempt += 1) {
-        const observed = await waitForNewVisionTarget(target.color, 900);
+        const observed = await waitForPostGraspFeedback(target.color, 900);
         const tcp = getVisionGraspTcpPosition();
         if (!observed || !tcp) throw new Error('视觉入仓：缺少放置位置反馈，已停止松开夹爪');
         const dx = route.storageZone.x - Number(observed.x);
@@ -3547,7 +3831,7 @@
         supported = await waitForStableTableSupport(target, 700);
       }
       if (!supported) throw new Error('视觉入仓：未确认物体接触桌面，已停止松开夹爪');
-      const supportedTarget = await waitForNewVisionTarget(target.color, 900);
+      const supportedTarget = await waitForPostGraspFeedback(target.color, 900);
       const supportedError = supportedTarget ? Math.hypot(Number(supportedTarget.x) - route.storageZone.x, Number(supportedTarget.y) - route.storageZone.y) : Infinity;
       if (!Number.isFinite(supportedError) || supportedError > 0.012) {
         throw new Error('视觉入仓：物体落桌后偏离收纳区，已停止松开夹爪');
@@ -3580,7 +3864,7 @@
     });
     releaseSimCarriedObject();
     if (storage) {
-      const afterRelease = await waitForNewVisionTarget(target.color, 900);
+      const afterRelease = await waitForPostGraspFeedback(target.color, 900);
       if (!afterRelease) throw new Error('视觉入仓：松开后缺少物体反馈');
       if (beforeRelease) {
         const shift = Math.hypot(Number(afterRelease.x) - Number(beforeRelease.x), Number(afterRelease.y) - Number(beforeRelease.y));
@@ -3596,10 +3880,11 @@
     await runVisionMoveStep(
       route.retreatPose || plan.approachPose,
       Math.max(0.8, duration * 0.45),
-      `${reason || '视觉放置'}：竖直抬升离开 ${target.color}`
+      `${reason || '视觉放置'}：竖直抬升离开 ${target.color}`,
+      { strictIk: !isHardware }
     );
     if (storage) {
-      const observed = await waitForNewVisionTarget(target.color, 900);
+      const observed = await waitForPostGraspFeedback(target.color, 900);
       const error = observed ? Math.hypot(Number(observed.x) - route.storageZone.x, Number(observed.y) - route.storageZone.y) : Infinity;
       if (!observed || !Number.isFinite(error) || error > 0.018 || Number(observed.z) > route.storageZone.z + 0.025) {
         throw new Error(`视觉入仓：松开后物体未稳定落在收纳区（偏差 ${Number.isFinite(error) ? `${(error * 1000).toFixed(0)}mm` : '未知'}）`);
@@ -3635,8 +3920,13 @@
     setVisionBusy(true, 'place');
     try {
       await safelyPlaceVisionTarget(target, duration, '视觉放置');
-      setMessage(`视觉放置演示完成，${target.color} 物体已放下`);
-      writeLog(`视觉放置演示完成，${target.color} 物体已放下`, 'ok');
+      if (!isHardware && target.source === 'yolo-rgbd') {
+        if (!await waitForStableTableSupport(target, 1200)) throw new Error(t('msg.yoloPlaceUnverified'));
+        await confirmPlacedObject(target.color, target, duration);
+      }
+      const message = t('msg.yoloPlaced', { color: t('camera.' + target.color) });
+      setMessage(message);
+      writeLog(message, 'ok');
     } catch (error) {
       const message = error && error.message ? error.message : t('msg.visionPlaceAbort');
       setMessage(message);
@@ -3647,8 +3937,10 @@
   }
 
   async function runVisionMoveStep(pose, duration, label, options = {}) {
+    checkVisionSequence(options.deadline);
     writePoseInputs(pose);
     const result = await sendVisionMoveGoal(pose, duration, label, options);
+    checkVisionSequence();
     if (!movementSucceeded(result)) {
       throw new Error(`${label}失败，已停止后续动作`);
     }
@@ -3656,6 +3948,7 @@
       await sleep(duration * 1000 + 300);
     }
     await waitForArmMotionSettled(label, result && result.jointGoal);
+    checkVisionSequence();
     return result;
   }
 
@@ -3718,19 +4011,28 @@
     const storagePick = Boolean(TARGET_KEY === 'simulation' && zone &&
       Math.hypot(Number(target.x) - zone.x, Number(target.y) - zone.y) <= 0.055 &&
       Math.abs(Number(target.z) - zone.z) <= 0.035);
-    const approachPose = storagePick ? poseFromStorageTarget(approachZ, target) : poseFromVisionTarget(approachZ, target);
-    const graspPose = storagePick ? poseFromStorageTarget(graspZ, target, STORAGE_REPICK_PITCH_RAD) : poseFromVisionTarget(graspZ, target);
+    // A vertical wrist would exceed J4 at clearance height on the RS arm.
+    const yolo = !isHardware && target.source === 'yolo-rgbd';
+    const approachPose = storagePick || yolo
+      ? poseFromStorageTarget(approachZ, target, storagePick ? STORAGE_TOOL_PITCH_RAD : YOLO_APPROACH_PITCH_RAD)
+      : poseFromVisionTarget(approachZ, target);
+    // Use the same pitch to pick and release the cylinder so it lands upright.
+    const tiltedGrasp = storagePick || (yolo && target.color === 'yellow');
+    const graspPose = tiltedGrasp ? poseFromStorageTarget(graspZ, target, STORAGE_REPICK_PITCH_RAD) : poseFromVisionTarget(graspZ, target);
     const firstLiftZ = Math.max(
       graspZ + VISION_FIRST_LIFT_CLEARANCE_M,
       getVisionFirstLiftMinZ(target),
       visionObjectZ(target) + VISION_LIFT_CLEARANCE_M
     );
-    const firstLiftPose = storagePick ? poseFromStorageTarget(firstLiftZ, target) : poseFromVisionTarget(firstLiftZ, target);
+    const firstLiftPose = storagePick || yolo
+      ? poseFromStorageTarget(firstLiftZ, target, storagePick ? STORAGE_TOOL_PITCH_RAD : YOLO_LIFT_PITCH_RAD)
+      : poseFromVisionTarget(firstLiftZ, target);
     const transitPose = firstLiftPose;
     if (!transitPose || !approachPose || !graspPose || !firstLiftPose) return null;
     return {
       target,
       storagePick,
+      tiltedGrasp,
       approachZ,
       graspZ,
       transitPose,
@@ -3746,6 +4048,8 @@
     const zone = STORAGE_ZONES[color];
     if (!zone) return null;
     const clone = cloneVisionTarget(target) || { color };
+    // Once clear of the table, align the held part with the storage outlines.
+    if (!isHardware && clone.source === 'yolo-rgbd') clone.grasp_yaw_rad = 0;
     clone.x = zone.x - Number(carryOffset.x || 0);
     clone.y = zone.y - Number(carryOffset.y || 0);
     clone.z = zone.z - Number(carryOffset.z || 0) - VISION_PLACE_PRESS_DEPTH_M;
@@ -3797,13 +4101,22 @@
     return typeof window.reBotSim.getTcpPosition === 'function' ? window.reBotSim.getTcpPosition() : null;
   }
 
-  async function waitForNewVisionTarget(color, timeoutMs) {
-    const initial = latestVisionAt;
+  // After closure the part is occluded and no longer on the table. Use
+  // physics feedback only to verify lift and placement, never for targeting.
+  async function waitForPostGraspFeedback(color, timeoutMs) {
+    if (isHardware) return waitForFreshVisionTarget(color, timeoutMs);
+    const name = MUJOCO_OBJECT_NAMES[color];
     const start = performance.now();
     while (performance.now() - start < timeoutMs) {
-      if (latestVisionAt > initial) {
-        const target = chooseVisionTarget(color);
-        if (target) return cloneVisionTarget(target);
+      checkVisionSequence();
+      if (latestMujocoObjectsAt > start && performance.now() - latestMujocoObjectsAt < 500) {
+        const object = latestMujocoObjects.find(item => item?.name === name);
+        const position = object?.position;
+        if (Array.isArray(position) && position.length === 3 && position.every(Number.isFinite)) {
+          const [x, y, z] = position;
+          return { name, color, source: 'mujoco_feedback', x, y, z,
+            grasped: object.grasped, table_contact: object.table_contact };
+        }
       }
       await sleep(50);
     }
@@ -3811,11 +4124,11 @@
   }
 
   async function waitForStableTableSupport(target, timeoutMs) {
-    const names = { red: 'red_cube', blue: 'blue_block', yellow: 'yellow_cylinder' };
-    const name = target && (target.name || names[String(target.color || '').toLowerCase()]);
+    const name = target && (target.name || MUJOCO_OBJECT_NAMES[String(target.color || '').toLowerCase()]);
     const start = performance.now();
     let stableSince = 0;
     while (performance.now() - start < timeoutMs) {
+      checkVisionSequence();
       const now = performance.now();
       const object = latestMujocoObjects.find((item) => item && item.name === name);
       const stable = now - latestMujocoObjectsAt < 500 && object && object.table_contact === true &&
@@ -3837,7 +4150,9 @@
     const cy = Math.cos(yaw / 2);
     const sp = Math.sin(pitch / 2);
     const cp = Math.cos(pitch / 2);
-    pose.orientation = { x: -sy * sp, y: cy * sp, z: sy * cp, w: cy * cp };
+    // Ry(pitch) Rx(-yaw) turns the jaws around the tool axis while keeping
+    // the wrist approach direction reachable. At 90° it is the same top grasp.
+    pose.orientation = { x: -sy * cp, y: cy * sp, z: sy * sp, w: cy * cp };
     return pose;
   }
 
@@ -3884,7 +4199,6 @@
       setMessage(t('msg.visionPoseInvalid'));
       return null;
     }
-    selectedVisionTarget = target;
     const graspPlan = estimateVisionGraspPlan(target);
     return {
       position: { x, y, z },
@@ -3947,6 +4261,7 @@
       return Number.isFinite(value) ? value : start[index];
     });
     const points = buildSmoothJointMovePoints(start, goal, duration);
+    checkVisionSequence(options.deadline);
     const result = await sendTrajectory(points, t('msg.ikLowLevelSuffix', { label: optimisticMessage }));
     return {
       success: generation === playbackGeneration && movementSucceeded(result),
@@ -4049,6 +4364,9 @@
     // The commanded first lift is 40 mm at the TCP. A pinched object's centre
     // can lag by roughly 10 mm while the pads settle, so 20 mm is a clear
     // lift-off from the table without rejecting a valid physical grasp.
+    if (!isHardware && (after.source !== 'mujoco_feedback' || after.grasped !== true || after.table_contact !== false)) {
+      return { ok: false, deltaZ, xyError, message: '未确认两指夹紧且物体离开桌面' };
+    }
     const ok = deltaZ >= 0.020 && xyError <= 0.03;
     const message = `抬升 ${(deltaZ * 1000).toFixed(0)}mm，水平偏移 ${(xyError * 1000).toFixed(0)}mm`;
     return { ok, deltaZ, xyError, message };
@@ -4065,7 +4383,9 @@
     heldVisionTarget = cloneVisionTarget(target);
     if (!window.reBotSim || typeof window.reBotSim.attachObject !== 'function') return;
     if (window.reBotSim.attachObject(color)) {
-      writeLog(`网页动画：${color} 已绑定到夹爪跟随`, 'ok');
+      writeLog(target.source === 'yolo-rgbd'
+        ? `MuJoCo 已确认${t('camera.' + color)}抬升，夹爪保持夹持`
+        : `网页动画：${color} 已绑定到夹爪跟随`, 'ok');
     }
   }
 
@@ -4148,6 +4468,8 @@
 
   function setVisionBusy(busy, operation) {
     visionSequenceBusy = busy;
+    if (busy) visionSequenceGeneration = playbackGeneration;
+    window.reBotSim?.setRosMotionActive?.(busy || pendingWebMotions.size > 0);
     activeVisionOperation = busy ? String(operation || '') : '';
     if (els.visionPickDemo) {
       // Keep the action buttons clickable while a sequence is running. Their
@@ -4169,6 +4491,7 @@
       if (!busy) els.visionPlaceDemo.removeAttribute('title');
     }
     if (els.visionMoveAbove) els.visionMoveAbove.disabled = busy;
+    if (els.visionObserve) els.visionObserve.disabled = busy;
     if (els.visionFillPose) els.visionFillPose.disabled = busy;
   }
 
@@ -4262,7 +4585,7 @@
       requireSettled: false,
       positionStableTolerance: 0.0008,
       vlim: GRIPPER_VLIM_RAD_S,
-      canContinue: () => true,
+      canContinue: () => !visionSequenceBusy || visionSequenceGeneration === playbackGeneration,
       ...(options || {})
     };
     if (!settings.canContinue()) return false;
@@ -4567,11 +4890,15 @@
     } else {
       els.status.textContent = t('st.offline');
     }
-    setMessage(rosStatusMessage);
+    setMessage(rosStatusMessage, false);
   }
 
-  function setMessage(message) {
+  function setMessage(message, showInVision = true) {
     if (els.message) els.message.textContent = message || '';
+    if (showInVision && els.visionMessage && visionSequenceBusy) {
+      els.visionMessage.hidden = !message;
+      els.visionMessage.textContent = message || '';
+    }
   }
 
   function writeLog(message, level) {
@@ -4587,6 +4914,7 @@
 
   if (window.rebotI18n) {
     window.rebotI18n.onLangChange(() => {
+      updateSelectedVisionTarget();
       if (els.visionPickDemo && !visionSequenceBusy) {
         els.visionPickDemo.textContent = t('camera.pick');
       }

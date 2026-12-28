@@ -59,6 +59,9 @@ _VISION_SAFE_GRASP_Z_BY_COLOR_M = {
 _STORAGE_ZONES = {"red": (0.49, -0.16, 0.1225), "blue": (0.49, 0.0, 0.119), "yellow": (0.49, 0.16, 0.126)}
 _FEEDBACK_MAX_AGE_SEC = 1.0
 _VISION_MAX_AGE_SEC = 0.8
+_YOLO_SOURCE = "yolo-rgbd"
+_YOLO_MAX_AGE_SEC = 1.5
+_SIM_OBJECTS = {"red": "red_cube", "blue": "blue_block", "yellow": "yellow_cylinder"}
 
 
 class _MissingFastMCP:
@@ -96,6 +99,8 @@ class ReBotArmToolBridge(Node):
         self.action_timeout_padding_sec = max(float(action_timeout_padding_sec), 1.0)
 
         self._lock = threading.RLock()
+        self._pick_lock = threading.Lock()
+        self._held_sim_color = None
         self._joint_state: dict[str, Any] | None = None
         self._joint_state_at = 0.0
         self._mujoco_joint_state: dict[str, Any] | None = None
@@ -107,6 +112,9 @@ class ReBotArmToolBridge(Node):
         self._vision_payload: dict[str, Any] | None = None
         self._vision_payload_at = 0.0
         self._vision_parse_error: str | None = None
+        self._object_feedback: dict[str, dict[str, Any]] = {}
+        self._object_feedback_at = 0.0
+        self._simulation_mode = ""
 
         self._trigger_clients = {
             "enable": self.create_client(Trigger, self._srv("enable")),
@@ -136,16 +144,16 @@ class ReBotArmToolBridge(Node):
         self._follow_joint_trajectory_action = ActionClient(
             self, FollowJointTrajectory, f"/{self.namespace}/follow_joint_trajectory"
         )
-        self._sim_animation_pub = self.create_publisher(
-            String,
-            f"/{self.namespace}/{_SIM_ANIMATION_TOPIC_SUFFIX}",
-            10,
-        )
-
         latched_status_qos = QoSProfile(
             depth=1,
             durability=DurabilityPolicy.TRANSIENT_LOCAL,
             reliability=ReliabilityPolicy.RELIABLE,
+        )
+        # Keep the last verified hold/release for a reconnecting simulation console.
+        self._sim_animation_pub = self.create_publisher(
+            String,
+            f"/{self.namespace}/{_SIM_ANIMATION_TOPIC_SUFFIX}",
+            latched_status_qos if self.namespace == "rebot_arm_rs_sim" else 10,
         )
 
         self.create_subscription(
@@ -177,8 +185,12 @@ class ReBotArmToolBridge(Node):
             String,
             f"/{self.namespace}/vision/color_blocks/detections",
             self._vision_callback,
-            10,
+            1,
         )
+        if self.namespace == "rebot_arm_rs_sim":
+            self.create_subscription(
+                String, self._srv("mujoco/object_states"), self._object_feedback_callback, 1
+            )
 
     def _srv(self, name: str) -> str:
         return f"/{self.namespace}/{name}"
@@ -242,6 +254,11 @@ class ReBotArmToolBridge(Node):
     def _vision_callback(self, msg: String) -> None:
         try:
             payload = json.loads(msg.data or "{}")
+            detections = payload.get("detections")
+            if not isinstance(detections, list) or not all(isinstance(d, dict) for d in detections):
+                raise ValueError("Expected a list of detections")
+            if self.namespace == "rebot_arm_rs_sim":
+                self._validate_yolo_frame(payload, detections)
             parse_error = None
         except Exception as exc:
             payload = None
@@ -250,6 +267,51 @@ class ReBotArmToolBridge(Node):
             self._vision_payload = payload
             self._vision_parse_error = parse_error
             self._vision_payload_at = time.monotonic()
+
+    def _validate_yolo_frame(self, payload, detections):
+        if payload.get("source") != _YOLO_SOURCE:
+            raise ValueError("Simulation requires the YOLOE RGB-D detector")
+        if payload.get("status") != "ok":
+            payload.update(target=None, detections=[])
+            return
+        age = self._finite_float(payload.get("age_sec"), -1)
+        stamp = self._finite_float(payload.get("stamp_ms"), 0)
+        elapsed = self.get_clock().now().nanoseconds / 1e9 - stamp / 1000
+        if age < 0 or stamp <= 0 or elapsed < 0:
+            raise ValueError("Invalid camera timestamp")
+        payload["age_sec"] = max(age, elapsed)
+        keys = ("x", "y", "z", "grasp_yaw_rad", "width_m", "height_m", "confidence")
+        for item in detections:
+            if (item.get("source") != _YOLO_SOURCE or item.get("color") not in _SIM_OBJECTS
+                    or not all(isinstance(item.get(k), (int, float)) and math.isfinite(item[k]) for k in keys)
+                    or not 0 < item["confidence"] <= 1 or min(item["width_m"], item["height_m"]) <= 0):
+                raise ValueError("Invalid YOLOE measurement")
+        payload["target"] = next((d for d in detections if d["color"] == payload.get("target_color")),
+                                 detections[0] if detections else None)
+
+    def _object_feedback_callback(self, msg: String) -> None:
+        """Use contact physics only for post-grasp verification."""
+        try:
+            payload = json.loads(msg.data)
+            objects = payload["objects"]
+            if not isinstance(objects, list) or not all(isinstance(o, dict) for o in objects):
+                raise ValueError("Invalid object feedback")
+            feedback = {
+                obj["name"]: obj for obj in objects
+                if obj["name"] in _SIM_OBJECTS.values() and len(obj["position"]) == 3
+                and all(math.isfinite(v) for v in obj["position"])
+            }
+        except (KeyError, TypeError, ValueError):
+            payload, feedback = {}, {}
+        with self._lock:
+            self._simulation_mode = str(payload.get("simulation_mode", ""))
+            self._object_feedback = feedback
+            self._object_feedback_at = time.monotonic()
+            # A web placement or a manual release also ends an Agent pick.
+            held = feedback.get(_SIM_OBJECTS.get(self._held_sim_color))
+            if held and held.get("table_contact") is True and not held.get("grasped"):
+                self._held_sim_color = None
+                self._publish_sim_animation("release_object", source_tool="table_contact")
 
     def get_status(self) -> dict[str, Any]:
         with self._lock:
@@ -279,7 +341,7 @@ class ReBotArmToolBridge(Node):
                 "driver_joint_state": self._joint_state,
                 "mujoco_joint_state": self._mujoco_joint_state,
                 "gripper_state": self._gripper_state,
-                "vision": self._vision_summary_locked(now),
+                "vision": self._vision_summary_locked(),
             }
 
     def diagnose_ros(self) -> dict[str, Any]:
@@ -474,6 +536,7 @@ class ReBotArmToolBridge(Node):
         *,
         tool: str,
         strict_ik: bool = False,
+        deadline: float = math.inf,
     ) -> dict[str, Any]:
         ik = self._solve_pose_ik(pose, tool=f"{tool}.ik")
         if not ik.get("ok"):
@@ -490,10 +553,13 @@ class ReBotArmToolBridge(Node):
                 "ik": ik,
             }
 
+        if time.monotonic() >= deadline:
+            return {"ok": False, "tool": tool, "message": "YOLOE observation expired before descent."}
         result = self._send_joint_positions(
             [float(value) for value in q_solution[: len(_ARM_JOINTS)]],
             max(float(duration), 0.2),
             tool=tool,
+            deadline=deadline,
         )
         result["ik_ros_success"] = bool(ik.get("ros_success"))
         result["ik_best_effort"] = not bool(ik.get("ros_success"))
@@ -527,6 +593,7 @@ class ReBotArmToolBridge(Node):
         duration: float,
         *,
         tool: str,
+        deadline: float = math.inf,
     ) -> dict[str, Any]:
         if not self._follow_joint_trajectory_action.wait_for_server(
             timeout_sec=self.service_timeout_sec
@@ -553,6 +620,8 @@ class ReBotArmToolBridge(Node):
             self._trajectory_point(target, duration),
         ]
 
+        if time.monotonic() >= deadline:
+            return {"ok": False, "tool": tool, "message": "YOLOE observation expired before descent."}
         send_future = self._follow_joint_trajectory_action.send_goal_async(goal)
         try:
             goal_handle = self._wait_future(
@@ -702,6 +771,16 @@ class ReBotArmToolBridge(Node):
                 "age_sec": age,
             }
 
+        if payload.get("source") == _YOLO_SOURCE:
+            status = payload.get("status")
+            if status == "ok" and (age is None or age >= _YOLO_MAX_AGE_SEC):
+                status = "stale_frame"
+            if status != "ok":
+                return {
+                    "ok": False, "tool": "detect_blocks", "source": _YOLO_SOURCE, "status": status,
+                    "age_sec": age, "count": 0, "target": None, "detections": [],
+                    "message": f"YOLOE camera unavailable ({status})",
+                }
         detections = payload.get("detections") or []
         color = str(preferred_color or "auto").lower()
         if color != "auto":
@@ -713,6 +792,9 @@ class ReBotArmToolBridge(Node):
             "ok": True,
             "tool": "detect_blocks",
             "age_sec": age,
+            "source": payload.get("source"),
+            "status": payload.get("status"),
+            "stamp_ms": payload.get("stamp_ms"),
             "target_color": payload.get("target_color"),
             "preferred_color": color,
             "count": len(detections),
@@ -731,10 +813,28 @@ class ReBotArmToolBridge(Node):
         blocked = self._motion_blocked("pick_color")
         if blocked is not None:
             return blocked
+        if not self._pick_lock.acquire(blocking=False):
+            return {"ok": False, "tool": "pick_color", "failed_step": "busy",
+                    "message": "A pick is already in progress."}
+        try:
+            return self._pick_color_once(color, approach_z, grasp_z, lift_z, duration)
+        finally:
+            self._pick_lock.release()
 
-        detection_result = self._wait_for_detection(color, timeout_sec=0.8)
+    def _pick_color_once(self, color, approach_z, grasp_z, lift_z, duration):
+        simulation = self.namespace == "rebot_arm_rs_sim"
+        if simulation and self._simulation_mode != "physics":
+            return {"ok": False, "tool": "pick_color", "failed_step": "physics_mode",
+                    "message": "Picking requires MuJoCo physics mode."}
+        with self._lock:
+            if simulation and self._held_sim_color:
+                return {"ok": False, "tool": "pick_color", "failed_step": "already_holding",
+                        "held_color": self._held_sim_color,
+                        "message": "Place the held object before picking another one."}
+        detection_result = self._wait_for_detection(color, timeout_sec=4.0 if simulation else 0.8)
         if not detection_result.get("ok"):
-            return detection_result
+            return {**detection_result, "tool": "pick_color", "color": color,
+                    "failed_step": "detect_blocks"}
         target = detection_result.get("target")
         if not isinstance(target, dict):
             return {
@@ -751,6 +851,8 @@ class ReBotArmToolBridge(Node):
         )
         duration = max(float(duration), 0.3)
         steps = []
+        descent_deadline = math.inf
+        observation_pose = self._pitched_pose(0.18, 0.0, 0.30, 0.0, math.radians(50))
 
         for label, action in [
             (
@@ -762,10 +864,10 @@ class ReBotArmToolBridge(Node):
             (
                 "high_align",
                 lambda: self._move_to_pose_via_ik_trajectory(
-                    plan["transit_pose"],
+                    observation_pose if simulation else plan["transit_pose"],
                     max(duration, 1.4),
                     tool="pick_color.high_align",
-                    strict_ik=plan["storage_pick"],
+                    strict_ik=simulation,
                 ),
             ),
             (
@@ -774,7 +876,8 @@ class ReBotArmToolBridge(Node):
                     plan["vertical_align_pose"],
                     max(duration * 0.75, 0.9),
                     tool="pick_color.vertical_align",
-                    strict_ik=plan["storage_pick"],
+                    strict_ik=simulation,
+                    deadline=descent_deadline,
                 ),
             ),
             (
@@ -783,7 +886,7 @@ class ReBotArmToolBridge(Node):
                     plan["pregrasp_pose"],
                     max(duration * 0.6, 0.8),
                     tool="pick_color.pregrasp",
-                    strict_ik=plan["storage_pick"],
+                    strict_ik=simulation,
                 ),
             ),
             (
@@ -792,7 +895,8 @@ class ReBotArmToolBridge(Node):
                     plan["grasp_pose"],
                     max(duration * 0.65, 0.9),
                     tool="pick_color.move_down",
-                    strict_ik=plan["storage_pick"],
+                    strict_ik=simulation,
+                    deadline=descent_deadline,
                 ),
             ),
             (
@@ -811,7 +915,7 @@ class ReBotArmToolBridge(Node):
                     plan["first_lift_pose"],
                     max(duration * 0.75, 1.1),
                     tool="pick_color.first_lift",
-                    strict_ik=plan["storage_pick"],
+                    strict_ik=simulation,
                 ),
             ),
             (
@@ -820,14 +924,18 @@ class ReBotArmToolBridge(Node):
                     plan["lift_pose"],
                     max(duration, 1.2),
                     tool="pick_color.lift",
-                    strict_ik=plan["storage_pick"],
+                    strict_ik=simulation,
                 ),
             ),
         ]:
+            if simulation and label in ("pregrasp", "lift"):
+                # The RS approach goes directly to the grasp and lifts in one move.
+                continue
             if label == "vertical_align":
                 refined = self._wait_for_detection(
                     str(target.get("color") or color),
-                    timeout_sec=0.35,
+                    timeout_sec=4.0 if simulation else 0.35,
+                    after=time.monotonic() if simulation else -math.inf,
                 )
                 if not refined.get("ok"):
                     return {
@@ -839,8 +947,16 @@ class ReBotArmToolBridge(Node):
                         "steps": steps,
                     }
                 refined_target = refined.get("target")
-                if isinstance(refined_target, dict) and self._target_shifted(
-                    target, refined_target, 0.008
+                if simulation:
+                    if not self._same_yolo_observation(target, refined_target):
+                        return {
+                            "ok": False, "tool": "pick_color", "failed_step": "refresh_detection",
+                            "message": "YOLOE position or orientation changed before descent.",
+                            "target": target, "steps": steps,
+                        }
+                    descent_deadline = time.monotonic() - refined["age_sec"] + 4.0
+                if isinstance(refined_target, dict) and (
+                    simulation or self._target_shifted(target, refined_target, 0.008)
                 ):
                     target = refined_target
                     plan = self._build_pick_plan(
@@ -860,10 +976,13 @@ class ReBotArmToolBridge(Node):
                     "steps": steps,
                 }
 
-        verification = self._wait_for_detection(
-            str(target.get("color") or color), timeout_sec=0.5
-        )
-        verified_target = verification.get("target") if verification.get("ok") else None
+        if simulation:
+            verified_target = self._wait_for_lift_feedback(target["color"])
+        else:
+            verification = self._wait_for_detection(
+                str(target.get("color") or color), timeout_sec=0.5
+            )
+            verified_target = verification.get("target") if verification.get("ok") else None
         start_z = self._finite_float(target.get("z"), 0.0)
         final_z = (
             self._finite_float(verified_target.get("z"), start_z)
@@ -871,21 +990,31 @@ class ReBotArmToolBridge(Node):
             else start_z
         )
         lift_delta = final_z - start_z
-        if lift_delta < 0.035:
+        stable_lift = lift_delta >= 0.035
+        if simulation and verified_target:
+            stable_lift = (
+                stable_lift
+                and verified_target.get("grasped") is True
+                and verified_target.get("table_contact") is False
+                and math.hypot(verified_target["x"] - target["x"], verified_target["y"] - target["y"]) <= 0.030
+            )
+        if not stable_lift:
             return {
                 "ok": False,
                 "tool": "pick_color",
                 "target": target,
                 "failed_step": "verify_physical_lift",
-                "message": (
-                    "Motion completed, but MuJoCo did not observe the object "
-                    f"being lifted (delta_z={lift_delta:.4f} m)."
-                ),
+                "message": f"Could not confirm a stable grasp after lifting (delta_z={lift_delta:.4f} m).",
                 "final_target": verified_target,
                 "steps": steps,
             }
 
-        self._publish_sim_animation("attach_object", target=verified_target, source_tool="pick_color")
+        if simulation:
+            with self._lock:
+                self._held_sim_color = target["color"]
+        # The web "place" command needs the original table pose, not the lifted height.
+        self._publish_sim_animation("attach_object", target=target if simulation else verified_target,
+                                    source_tool="pick_color")
 
         return {
             "ok": True,
@@ -901,6 +1030,7 @@ class ReBotArmToolBridge(Node):
             },
             "steps": steps,
             "verified_lift_m": round(lift_delta, 4),
+            "grasped": verified_target.get("grasped"),
         }
 
     def _call_service(self, client, request, name: str):
@@ -986,27 +1116,16 @@ class ReBotArmToolBridge(Node):
                     return {name: float(positions[name]) for name in _ARM_JOINTS}
             return None
 
-    def _vision_summary_locked(self, now: float) -> dict[str, Any]:
+    def _vision_summary_locked(self) -> dict[str, Any]:
+        # Apply the same source and freshness checks as the pick tool.
+        summary = self.detect_blocks()
+        for field in ("detections", "tool", "preferred_color"):
+            summary.pop(field, None)
         if self._vision_parse_error:
-            return {
-                "ok": False,
-                "parse_error": self._vision_parse_error,
-                "age_sec": self._age(now, self._vision_payload_at),
-            }
-        if not self._vision_payload:
-            return {
-                "ok": False,
-                "message": "no detections yet",
-                "age_sec": self._age(now, self._vision_payload_at),
-            }
-        detections = self._vision_payload.get("detections") or []
-        return {
-            "ok": True,
-            "age_sec": self._age(now, self._vision_payload_at),
-            "target_color": self._vision_payload.get("target_color"),
-            "count": len(detections),
-            "target": self._vision_payload.get("target"),
-        }
+            summary["parse_error"] = self._vision_parse_error
+        if self.namespace == "rebot_arm_rs_sim":
+            summary["held_color"] = self._held_sim_color
+        return summary
 
     @staticmethod
     def _choose_detection(payload: dict[str, Any], preferred_color: str) -> dict[str, Any] | None:
@@ -1030,18 +1149,52 @@ class ReBotArmToolBridge(Node):
         preferred_color: str,
         *,
         timeout_sec: float,
+        after: float = -math.inf,
     ) -> dict[str, Any]:
         deadline = time.monotonic() + max(float(timeout_sec), 0.0)
-        last = self.detect_blocks(preferred_color)
-        while time.monotonic() < deadline:
+        max_age = _YOLO_MAX_AGE_SEC if self.namespace == "rebot_arm_rs_sim" else _VISION_MAX_AGE_SEC
+        while True:
+            now = time.monotonic()
             result = self.detect_blocks(preferred_color)
             if result.get("ok") and isinstance(result.get("target"), dict):
                 age = result.get("age_sec")
-                if age is not None and float(age) <= _VISION_MAX_AGE_SEC:
+                if (age is not None and 0 <= float(age) < max_age
+                        and now - float(age) > after):
                     return result
-            last = result
-            time.sleep(0.08)
-        return {"ok": False, "tool": "detect_blocks", "message": "No fresh color detection available.", "age_sec": last.get("age_sec")}
+            if now >= deadline:
+                return {"ok": False, "tool": "detect_blocks", "age_sec": result.get("age_sec"),
+                        "source": result.get("source"), "status": result.get("status"),
+                        "message": result.get("message") or "No fresh color detection available."}
+            time.sleep(min(0.08, deadline - now))
+
+    @staticmethod
+    def _same_yolo_observation(first, second):
+        if (not second or first.get("color") != second.get("color")
+                or first.get("source") != _YOLO_SOURCE or second.get("source") != _YOLO_SOURCE):
+            return False
+        period = math.pi / 2 if first["color"] == "red" else math.pi
+        angle = math.remainder(second["grasp_yaw_rad"] - first["grasp_yaw_rad"], period)
+        return (math.hypot(first["x"] - second["x"], first["y"] - second["y"]) <= 0.025
+                and abs(first["z"] - second["z"]) <= 0.006
+                and (first["color"] == "yellow" or abs(angle) <= math.radians(20)))
+
+    def _wait_for_lift_feedback(self, color):
+        start = time.monotonic()
+        name = _SIM_OBJECTS[color]
+        latest = None
+        while time.monotonic() - start < 0.9:
+            with self._lock:
+                # Use a fresh measurement after the trajectory has settled.
+                obj = self._object_feedback.get(name)
+                if self._object_feedback_at > start + 0.25 and obj:
+                    x, y, z = obj["position"]
+                    latest = {"name": name, "color": color, "x": x, "y": y, "z": z,
+                              "source": "mujoco_feedback", "grasped": obj.get("grasped"),
+                              "table_contact": obj.get("table_contact")}
+                    if latest["grasped"] is True and latest["table_contact"] is False:
+                        return latest
+            time.sleep(0.03)
+        return latest
 
     def _build_pick_plan(
         self,
@@ -1097,17 +1250,22 @@ class ReBotArmToolBridge(Node):
             0.35,
         )
 
-        if storage_pick:
+        simulation = self.namespace == "rebot_arm_rs_sim"
+        if simulation:
             approach_z = max(approach_z, detected_z + 0.10)
             lift_z = max(lift_z, detected_z + 0.13)
             first_lift_z = lift_z
-            # Match the reachable web route: approach and lift at 50 degrees,
-            # then descend directly at 65 degrees to the object.
+            # The RS wrist cannot stay vertical at this clearance height.
             vertical_align_z = approach_z
             pregrasp_z = grasp_z
         pose = lambda z, pitch: self._pitched_pose(x, y, z, yaw_rad, pitch)
         transit_pitch = math.radians(50) if storage_pick else math.pi / 2
-        grasp_pitch = math.radians(65) if storage_pick else math.pi / 2
+        if simulation and not storage_pick:
+            transit_pitch = math.radians(70)
+        lift_pitch = math.radians(60) if simulation and not storage_pick else transit_pitch
+        # Match the web placement angle so a cylinder can be returned upright.
+        tilted_grasp = storage_pick or (simulation and color == "yellow")
+        grasp_pitch = math.radians(65) if tilted_grasp else math.pi / 2
 
         return {
             "x": x,
@@ -1125,8 +1283,8 @@ class ReBotArmToolBridge(Node):
             "vertical_align_pose": pose(vertical_align_z, transit_pitch),
             "pregrasp_pose": pose(pregrasp_z, grasp_pitch),
             "grasp_pose": pose(grasp_z, grasp_pitch),
-            "first_lift_pose": pose(first_lift_z, transit_pitch),
-            "lift_pose": pose(lift_z, transit_pitch),
+            "first_lift_pose": pose(first_lift_z, lift_pitch),
+            "lift_pose": pose(lift_z, lift_pitch),
         }
 
     @staticmethod
@@ -1209,12 +1367,12 @@ class ReBotArmToolBridge(Node):
         width = ReBotArmToolBridge._finite_float(target.get("width_m"), math.nan)
         height = ReBotArmToolBridge._finite_float(target.get("height_m"), math.nan)
         shortest = ReBotArmToolBridge._finite_float(target.get("shortest_m"), math.nan)
-        yaw_rad = 0.0
+        yaw_rad = ReBotArmToolBridge._finite_float(target.get("grasp_yaw_rad"), 0.0)
 
         if width > 0 and height > 0:
             candidates = [
-                {"cross_section": height, "yaw_rad": 0.0},
-                {"cross_section": width, "yaw_rad": -math.pi / 2.0},
+                {"cross_section": height, "yaw_rad": yaw_rad},
+                {"cross_section": width, "yaw_rad": yaw_rad - math.pi / 2.0},
             ]
             candidates.sort(
                 key=lambda item: (
@@ -1228,12 +1386,6 @@ class ReBotArmToolBridge(Node):
             cross_section = shortest
             if not math.isfinite(cross_section) or cross_section <= 0:
                 cross_section = fallback_by_color.get(color, 0.05)
-            reported_yaw = ReBotArmToolBridge._finite_float(
-                target.get("grasp_yaw_rad"),
-                math.nan,
-            )
-            if math.isfinite(reported_yaw):
-                yaw_rad = reported_yaw
 
         physical_gap = ReBotArmToolBridge._clamp(
             float(cross_section) - _GRIPPER_SQUEEZE_M,
@@ -1272,9 +1424,10 @@ class ReBotArmToolBridge(Node):
             x,
             y,
             z,
-            qx=-sy * sp,
+            # Rotate the jaws around the tool axis without swinging the wrist.
+            qx=-sy * cp,
             qy=cy * sp,
-            qz=sy * cp,
+            qz=sy * sp,
             qw=cy * cp,
         )
 
@@ -1509,7 +1662,7 @@ def move_joints(
 
 @mcp.tool()
 def detect_blocks(preferred_color: str = "auto") -> dict[str, Any]:
-    """Return the latest simulated color-block detections, optionally filtered by color."""
+    """Get fresh YOLOE RGB-D detections. preferred_color is red, blue, yellow or auto."""
     return _require_bridge().detect_blocks(preferred_color)
 
 
@@ -1521,7 +1674,7 @@ def pick_color(
     lift_z: float = 0.18,
     duration: float = 1.4,
 ) -> dict[str, Any]:
-    """Pick the latest detected color block with a simple open-approach-close-lift sequence. Requires motion_mode=allow."""
+    """Pick and hold one object using YOLOE, then verify lift. color is red (cube), blue (block), yellow (cylinder) or auto. Requires motion_mode=allow."""
     return _require_bridge().pick_color(color, approach_z, grasp_z, lift_z, duration)
 
 

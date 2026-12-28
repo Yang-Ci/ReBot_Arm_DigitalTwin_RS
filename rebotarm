@@ -15,6 +15,10 @@ Usage:
   ./rebotarm start camera       # USB camera preview only, without CAN or arm control
   ./rebotarm start rs           # Start RS hardware controller (requires confirmation)
   ./rebotarm start rs_sim       # Start RS MuJoCo simulation
+  ./rebotarm setup local        # Cache and verify Qwen3 + llama.cpp for offline use
+  ./rebotarm start agent local  # Start the agent and local Qwen (no cloud key)
+  ./rebotarm start agent cloud  # Use the configured cloud API (DeepSeek by default)
+  ./rebotarm start agent both   # Enable the web model selector, default to local
   ./rebotarm doctor             # Check dependencies and generated files
   ./rebotarm stop               # Stop managed processes
   ./rebotarm status             # Show managed process status
@@ -112,7 +116,7 @@ show_status() {
     printf 'none\n'
   fi
   printf '%s\n' '[ports]'
-  ss -ltnp 2>/dev/null | grep -E ':3002|:9090|:8081' || true
+  ss -ltnp 2>/dev/null | grep -E ':3002|:9090|:8081|:8082|:18088' || true
   printf '%s\n' '[CAN]'
   ip -details link show can0 2>/dev/null || printf 'no can0 interface\n'
 }
@@ -124,8 +128,18 @@ case "${1:-}" in
       camera) load_ros; exec ros2 run rebotarmcontroller UsbCamera ;;
       rs) start_rs ;;
       rs_sim) shift 2; start_rs_sim "$@" ;;
+      agent)
+        shift 2
+        provider="${1:-local}"
+        if (( $# )); then shift; fi
+        exec "${SCRIPTS_DIR}/start_rs_text_agent.sh" --provider "${provider}" "$@"
+        ;;
       *) echo "Unknown start target: ${2:-}" >&2; usage; exit 1 ;;
     esac
+    ;;
+  setup)
+    [[ "${2:-}" == local ]] || { usage; exit 1; }
+    exec python3 "${ROOT_DIR}/rebotarm_ros2_RS/src/rebotarm_agent/rebotarm_agent/local_qwen.py"
     ;;
   doctor) run_doctor ;;
   stop) stop_managed ;;

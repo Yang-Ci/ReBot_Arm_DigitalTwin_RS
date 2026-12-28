@@ -73,7 +73,8 @@
  }
 
     subscribe(topic, type, callback, options) {
-      const throttleRate = options && options.throttleRate ? options.throttleRate : 80;
+      // rosbridge uses zero to request every sample, including brief contacts.
+      const throttleRate = options?.throttleRate ?? 80;
       const queueLength = options?.queueLength;
       this._subscriptions.set(topic, { topic, type, callback, throttleRate, queueLength });
       if (this.connected) this._sendSubscribe(topic, type, throttleRate, queueLength);

@@ -1,20 +1,20 @@
-const CACHE_NAME = 'rebot-arm-rs-pwa-v164-studio-select';
+const CACHE_NAME = 'rebot-arm-rs-pwa-v176-yolo-qwen-wrist';
 // Cache optional 3D assets only when the user actually opens the console.
 const APP_SHELL = [
   '/', '/index.html', '/manifest.webmanifest', '/favicon.png',
   '/models/rs-poses.png',
-  '/css/rebot-sim.css?v=20261228-studio1',
+  '/css/rebot-sim.css?v=20261228-chat4-wrist2',
   '/css/leader-teleop.css?v=20261227-studio1',
   '/js/appearance.js?v=20261227-studio1',
   '/js/pwa.js?v=20261103-deepseek01',
-  '/js/i18n.js?v=20261228-studio1',
+  '/js/i18n.js?v=20261228-chat4-tcp2-wrist2',
   '/js/pose-library.js?v=20261227-studio3',
-  '/js/ros/rebot-ros-client.js?v=20261227-rs2',
+  '/js/ros/rebot-ros-client.js?v=20261227-rs2-wrist1',
   '/js/control-mode.js?v=20261228-studio1',
   '/js/camera-window.js?v=20261227-console1',
-  '/js/ros/rebot-ros-ui.js?v=20261228-studio1',
+  '/js/ros/rebot-ros-ui.js?v=20261228-yolo4-tcp3-wrist1',
   '/js/ros/rebot-leader-ui.js?v=20261228-studio1',
-  '/js/rebot-llm.js?v=20261228-studio1',
+  '/js/rebot-llm.js?v=20261228-chat4',
   '/js/boot.js?v=20261227-console1'
 ];
 

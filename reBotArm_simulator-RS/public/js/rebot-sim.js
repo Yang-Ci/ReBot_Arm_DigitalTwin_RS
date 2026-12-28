@@ -18,6 +18,7 @@
   const TABLE_DEPTH = 0.90;
   const TABLE_SURFACE_Y = 0.10;
   const TABLE_THICKNESS = 0.03;
+  const LANDING_MARKER_MS = 250;
   const MUJOCO_OBJECT_COLORS = Object.freeze({
     red_cube: 'red',
     blue_block: 'blue',
@@ -86,7 +87,7 @@
   let wristCamera;
   let ghostDisplayActive = false;
   let hardwareFeedbackDriven = false;
-  let simulationPresetFeedbackDriven = false;
+  let simulationFeedbackDriven = false;
   let mujocoSceneGroup;
   let envelopeGroup;
   let workspacePlanarReach = NOMINAL_REACH;
@@ -94,6 +95,13 @@
   let targetGhost;
   let tcpMarker;
   let dragErrorLine;
+  let tableContactMarker;
+  let contactAt = 0;
+  let objectContact = null;
+  let measuredGrasp = null;
+  let physicalObjects = false;
+  const contactMarkers = [];
+  let dragStatus = { text: '', action: '', limited: false };
   let animation = null;
   let currentAngles = {};
   let targetAngles = {};
@@ -105,6 +113,7 @@
   let rosMotionActive = false;
   let dragMode = false;
   let draggingTcp = false;
+  let holdDragView = false;
   let tcpGizmo;
   const tcpOrientation = new THREE.Quaternion();
   const tcpRpy = new THREE.Euler();
@@ -123,9 +132,8 @@
   let dragSettling = false;
   let dragSettleStart = 0;
   let dragSettleLastTime = 0;
-  // In hardware mode currentAngles is continuously replaced by measured ROS
-  // feedback.  Keep the last IK output separately so pointer-up cannot resend
-  // a slightly older measured pose as the final command.
+  // The IK reference and the measured arm can diverge at a physical contact.
+  // Always continue solving from the previous command in mirrored simulation.
   let dragCommandAngles = null;
   const DRAG_SETTLE_TIMEOUT_MS = 1400;
   const DRAG_SETTLE_TARGET_ERROR = 0.002;
@@ -232,7 +240,7 @@
     cancelTcpDrag();
     if (phase === 'input') stopPath();
     setGhostDisplay(false);
-    if (hardwareFeedbackDriven || (name === 'gripper' && simulationPresetFeedbackDriven)) {
+    if (hardwareFeedbackDriven || (name === 'gripper' && simulationFeedbackDriven)) {
       emitCommand({ type: 'joint', name, value, source: 'slider', phase, stamp: performance.now() });
       return;
     }
@@ -381,6 +389,15 @@
     table.receiveShadow = true;
     table.userData.collisionKind = 'table';
     mujocoSceneGroup.add(table);
+
+    tableContactMarker = new THREE.Mesh(
+      new THREE.SphereGeometry(0.007, 16, 12),
+      new THREE.MeshBasicMaterial({ color: 0xff6b35, depthTest: false, depthWrite: false, transparent: true })
+    );
+    tableContactMarker.name = 'arm-table-contact';
+    tableContactMarker.renderOrder = 100;
+    tableContactMarker.visible = false;
+    mujocoSceneGroup.add(tableContactMarker);
 
     const tableOutline = new THREE.LineSegments(
       new THREE.EdgesGeometry(table.geometry, 28),
@@ -705,9 +722,10 @@
   function styleRobot(root, ghost) {
     const materials = new Map();
     const ghostMaterial = ghost && new THREE.MeshStandardMaterial({
-      color: 0x33d6b0, roughness: 0.28, metalness: 0.05,
+      color: hardwareFeedbackDriven ? 0x33d6b0 : new THREE.Color(0x069e89).convertSRGBToLinear(),
+      roughness: 0.28, metalness: 0.05,
       flatShading: renderer.capabilities.isWebGL2 || renderer.extensions.has('OES_standard_derivatives'),
-      transparent: true, opacity: 0.22, side: THREE.DoubleSide
+      transparent: true, opacity: hardwareFeedbackDriven ? 0.22 : 0.34, side: THREE.DoubleSide
     });
     // Collect the palette before replacing any shared URDF material.
     if (!ghost) root.traverse(child => {
@@ -832,6 +850,7 @@
     });
     document.getElementById('toggle-mujoco-scene')?.addEventListener('change', (event) => {
       if (mujocoSceneGroup) mujocoSceneGroup.visible = event.target.checked;
+      renderDragStatus();
       invalidateScene(true);
     });
     els.showGhost.addEventListener('change', updateGhostVisibility);
@@ -854,12 +873,16 @@
     const transitionDuration = presetTransitionDurationMs(next);
     // When connected feedback drives the robot, show the preset as a target
     // and let measured joint positions move the solid model.
-    if (hardwareFeedbackDriven || simulationPresetFeedbackDriven) {
+    if (hardwareFeedbackDriven || simulationFeedbackDriven) {
       teachingPlayback = null;
       moveStart = 0;
       targetAngles = { ...next };
-      updateGhostTarget(next);
-      setGhostDisplay(true);
+      // The simulation bridge displays the accepted endpoint. A second click
+      // during a running preset must not replace that target.
+      if (hardwareFeedbackDriven) {
+        updateGhostTarget(next);
+        setGhostDisplay(true);
+      } else gripperMotion = null;
       emitJointBatch(next, 'preset', label, {
         durationMs: transitionDuration
       });
@@ -905,15 +928,12 @@
 
     const source = options && options.source ? options.source : (fromUser ? 'user' : 'sim');
     if (source !== 'ros' && !(options && options.emit === false)) {
-      emitCommand({
-        type: 'joint',
-        name,
-        value,
-        source,
-        phase: options && options.phase ? options.phase : 'commit',
-        stamp: performance.now()
-      });
+      emitJointCommand(name, value, source, options?.phase || 'commit');
     }
+  }
+
+  function emitJointCommand(name, value, source, phase, stamp = performance.now()) {
+    emitCommand({ type: 'joint', name, value, source, phase, stamp });
   }
 
   function setGhostJoint(name, rad) {
@@ -1005,6 +1025,7 @@
 
   function toggleDragMode() {
     dragMode = !dragMode;
+    holdDragView = false;
     cancelTcpDrag();
     setGhostDisplay(false);
 
@@ -1089,14 +1110,23 @@
 
   function advanceDrag(dt, source, constraint) {
     if (!kinematics) return null;
-    const result = kinematics.step(currentAngles, dragTarget, dt, constraint?.orientation, constraint?.kind === 'rotate');
+    const seed = simulationFeedbackDriven ? dragCommandAngles : currentAngles;
+    const result = kinematics.step(seed, dragTarget, dt, constraint?.orientation, constraint?.kind === 'rotate');
     // The ROS bridge throttles input per joint. Only publish the final
     // substep so a slow frame cannot leave the bridge on the first sample.
-    if (result.angles) {
-      const options = { source, emit: true, phase: 'input' };
-      for (const name of armNames) setJoint(name, result.angles[name], false, options);
+    if (result.angles && simulationFeedbackDriven) {
+      // The mouse drives the reference; MuJoCo drives the solid arm and
+      // recorded waypoints. Never overwrite contact motion with an IK trial.
+      dragCommandAngles = result.angles;
+      const stamp = performance.now();
+      for (const name of armNames) emitJointCommand(name, result.angles[name], source, 'input', stamp);
+    } else if (!simulationFeedbackDriven) {
+      if (result.angles) {
+        const options = { source, emit: true, phase: 'input' };
+        for (const name of armNames) setJoint(name, result.angles[name], false, options);
+      }
+      dragCommandAngles = { ...currentAngles };
     }
-    dragCommandAngles = { ...currentAngles };
     syncGhostToRobot();
     recordTeachingWaypoint(false);
     return result;
@@ -1133,6 +1163,8 @@
       const dt = Math.min(0.05, Math.max(0.012, (now - dragLastTime) / 1000 || 0.016));
       dragLastTime = now;
       const result = advanceDrag(dt, 'drag');
+      dragPending = simulationFeedbackDriven && result && !dragReached(result);
+      dragSettleStart = now;
       if (result) setDragStatus((dragTargetClamped ? t('sim.edgeSnap') : '') +
         t('sim.errorMm', { mm: (result.error * 1000).toFixed(1) }));
     }
@@ -1171,9 +1203,13 @@
       cancelTcpDrag();
       return;
     }
+    // Keep a raised TCP under the pointer after release. Reframing at this
+    // instant looks like a reverse movement even when every joint is still.
+    holdDragView = true;
     releaseDragPointer();
     invalidateScene();
-    const result = kinematics.step(currentAngles, dragTarget, 0, dragConstraint?.orientation);
+    const seed = simulationFeedbackDriven ? dragCommandAngles : currentAngles;
+    const result = kinematics.step(seed, dragTarget, 0, dragConstraint?.orientation);
     if (!dragReached(result)) {
       dragSettling = true;
       dragSettleStart = performance.now();
@@ -1188,7 +1224,8 @@
     if (!dragMode || !els.dragMarker || !camera || !robot) return;
     // The full-size scene host and marker share the viewport's origin. Read
     // the renderer's CSS size without forcing layout after updating the HUD.
-    const pos = (draggingTcp || dragSettling) ? dragTarget : tcpMarker.position;
+    const preview = (draggingTcp || dragSettling) && !simulationFeedbackDriven;
+    const pos = preview ? dragTarget : tcpMarker.position;
     renderer.getSize(viewSize);
     const projected = pos.clone().project(camera);
     const x = ((projected.x + 1) / 2) * viewSize.x;
@@ -1197,7 +1234,7 @@
     els.dragMarker.style.display = visible ? 'block' : 'none';
     if (!visible) return;
     els.dragMarker.style.transform = `translate3d(${x}px, ${y}px, 0)`;
-    tcpGizmo.layout(camera, viewSize, pos, dragConstraint?.orientation || tcpOrientation, x, y);
+    tcpGizmo.layout(camera, viewSize, pos, (preview && dragConstraint?.orientation) || tcpOrientation, x, y);
   }
 
   function dragReached(result) {
@@ -1207,7 +1244,8 @@
   function showDragProgress(result, phase) {
     const mm = (result.error * 1000).toFixed(1);
     if (!dragConstraint) {
-      const key = phase === 'done' ? 'sim.doneMm' : phase === 'limited' ? 'sim.bestEffortMm' : 'sim.converging';
+      const key = phase === 'input' ? 'sim.errorMm' : phase === 'done' ? 'sim.doneMm' :
+        phase === 'limited' ? 'sim.bestEffortMm' : 'sim.converging';
       setDragStatus(t(key, { mm }));
       return;
     }
@@ -1235,15 +1273,15 @@
 
   function updateDragSettling(now) {
     if (!dragMode || !robot) return;
-    // Move towards an axis/rotation target once per frame, even if the
-    // pointer pauses. A high polling-rate mouse must not speed up the arm.
+    // Continue towards the requested pose even while the pointer pauses.
     if (draggingTcp && dragPending) {
       const dt = clamp((now - dragLastTime) / 1000, 0, 0.05);
       if (!dt) return;
       dragLastTime = now;
       const result = advanceDrag(dt, 'drag', dragConstraint);
-      const stalled = result.blocked || (now - dragSettleStart >= DRAG_SETTLE_TIMEOUT_MS && !result.reached);
-      dragPending = !result.reached && !stalled;
+      const reached = dragReached(result);
+      const stalled = result.blocked || (now - dragSettleStart >= DRAG_SETTLE_TIMEOUT_MS && !reached);
+      dragPending = !reached && !stalled;
       showDragProgress(result, stalled ? 'limited' : 'input');
       invalidateScene();
       return;
@@ -1273,10 +1311,8 @@
     // pointer-up can wake the J7 stream even though the user never touched it.
     delete finalAngles.gripper;
     emitJointBatch(finalAngles, 'tcp-drag-commit', 'TCP 拖拽', {
-      // All intermediate commands have already been streamed.  This batch is
-      // only the exact final endpoint; after publishing it, the solid model
-      // must stay on measured feedback and the target ghost must not re-open.
-      handoffToFeedback: hardwareFeedbackDriven || simulationPresetFeedbackDriven
+      // Confirm the exact IK endpoint once, keeping the solid arm on feedback.
+      handoffToFeedback: hardwareFeedbackDriven || simulationFeedbackDriven
     });
     dragCommandAngles = null;
   }
@@ -1356,9 +1392,102 @@
   }
 
   function setDragStatus(text, action = '', limited = false) {
+    dragStatus = { text, action, limited };
+    renderDragStatus();
+  }
+
+  function renderDragStatus() {
+    let { text, action, limited } = dragStatus;
+    const showContact = mujocoSceneGroup?.visible !== false;
+    const hit = showContact && objectContact;
+    const table = showContact && tableContactMarker?.visible;
+    if (hit) {
+      const object = t('camera.' + hit.color);
+      const key = hit.grasped ? (hit.lifted ? 'sim.lifted' : 'sim.gripping')
+        : hit.landing ? 'sim.landing' : 'sim.touching';
+      action = hit.other ? object + ' ↔ ' + t('camera.' + hit.other) : t(key) + ' · ' + object;
+      text = t('sim.normalForce', { force: hit.force.toFixed(1) });
+      limited = !hit.grasped;
+    } else if (table) {
+      action = t('sim.tableContact');
+      text = t('sim.normalForce', { force: tableContactMarker.userData.force.toFixed(1) });
+      limited = true;
+    }
+    els.dragHud.classList.toggle('contact', Boolean(hit || table));
+    els.dragHud.classList.toggle('gripping', Boolean(hit?.grasped));
     if (els.dragAction.textContent !== action) els.dragAction.textContent = action;
     els.dragHud.classList.toggle('limited', limited);
     if (els.dragStatus && els.dragStatus.textContent !== text) els.dragStatus.textContent = text;
+  }
+
+  function validContact(contact) {
+    const force = contact?.normal_force_n;
+    const point = contact?.position;
+    return Number.isFinite(force) && force > 0 &&
+      Array.isArray(point) && point.length === 3 && point.every(Number.isFinite);
+  }
+
+  function updateContacts(table, contacts, objects) {
+    if (!tableContactMarker) return;
+    const wasActive = tableContactMarker.visible || objectContact;
+    tableContactMarker.visible = simulationFeedbackDriven && validContact(table);
+    if (tableContactMarker.visible) {
+      const [x, y, z] = table.position;
+      tableContactMarker.position.set(x, z, -y);
+      tableContactMarker.userData.force = table.normal_force_n;
+    }
+    // Keep a short impact visible across otherwise empty scene updates. Any
+    // new contact takes priority, and the object pose is never held here.
+    const lastLanding = objectContact?.landing;
+    const keepLanding = lastLanding && !tableContactMarker.visible &&
+      contacts?.length === 0 && performance.now() - contactAt < LANDING_MARKER_MS;
+    objectContact = null;
+    let used = 0;
+    if (simulationFeedbackDriven && Array.isArray(contacts) && Array.isArray(objects)) {
+      const hits = new Map();
+      for (const contact of keepLanding ? [lastLanding] : contacts) {
+        const color = MUJOCO_OBJECT_COLORS[contact?.object];
+        const mesh = taskObjects.get(color);
+        if (!mesh || !validContact(contact)) continue;
+        const state = objects.find(item => item?.name === contact.object);
+        if (!Array.isArray(state?.position) || state.position.length !== 3 ||
+            !state.position.every(Number.isFinite)) continue;
+        const other = Object.hasOwn(MUJOCO_OBJECT_COLORS, contact.link) && MUJOCO_OBJECT_COLORS[contact.link];
+        const finger = contact.link === 'gripper_left' || contact.link === 'gripper_right';
+        const grasped = state.grasped === true && finger;
+        const landing = contact.link === 'task_table' ? contact : null;
+        // A tiny bounce during closure can briefly unload the table.
+        const lifted = state.table_contact === false && mesh.position.y > mesh.userData.tableY + 0.002;
+        const key = color + (other || (landing ? '-table' : grasped ? '-grip' : ''));
+        if (!hits.has(key)) hits.set(key, { color, other, landing, grasped, lifted, force: 0 });
+        const hit = hits.get(key);
+        hit.force += contact.normal_force_n;
+        if (!contactMarkers[used]) {
+          const marker = new THREE.Mesh(tableContactMarker.geometry, tableContactMarker.material.clone());
+          marker.name = 'object-contact';
+          marker.renderOrder = tableContactMarker.renderOrder;
+          marker.scale.setScalar(0.73);
+          mujocoSceneGroup.add(marker);
+          contactMarkers.push(marker);
+        }
+        const marker = contactMarkers[used++];
+        const [x, y, z] = contact.position;
+        marker.position.set(x, z, -y);
+        marker.material.color.set(grasped ? 0x00ce86 : 0xff6b35);
+        marker.visible = true;
+      }
+      // Show a single readout for the held object, otherwise the strongest hit.
+      for (const hit of hits.values()) {
+        if (!objectContact || (hit.grasped && !objectContact.grasped) ||
+            (hit.grasped === objectContact.grasped && hit.force > objectContact.force)) objectContact = hit;
+      }
+    }
+    for (; used < contactMarkers.length; used++) contactMarkers[used].visible = false;
+    if (objectContact || tableContactMarker.visible) {
+      if (!keepLanding) contactAt = performance.now();
+    } else if (!wasActive) return;
+    renderDragStatus();
+    invalidateScene();
   }
 
   let hardwareTeachLastStatusAt = 0;
@@ -1542,6 +1671,7 @@
     teachingRecording = false;
     stopPath();
     moveStart = 0;
+    gripperMotion = null;
     const replayPoints = prepareTeachingReplay(teachingWaypoints);
     const playback = {
       points: replayPoints,
@@ -1553,17 +1683,14 @@
       smoothed: true
     };
     teachingPlayback = playback;
-    let claimedByController = false;
     emitCommand({
       type: 'teaching-replay',
       mode: teachingMode,
       waypoints: replayPoints,
       claim(options) {
-        claimedByController = true;
         playback.rosControlled = true;
         playback.progressMs = 0;
         playback.feedbackDriven = Boolean(options && options.feedbackDriven);
-        updateTeachingStatus('示教轨迹已交给 ROS 执行');
       },
       progress(ms) {
         if (teachingPlayback === playback) playback.progressMs = ms;
@@ -1573,19 +1700,21 @@
         playback.complete = true;
         if (playback.feedbackDriven || !success) teachingPlayback = null;
         updateTeachingStatus(
-          message || (success ? '真机示教回放完成' : '真机示教回放失败')
+          message || (success ? t('sim.replayDone') : '示教回放失败')
         );
       },
       stamp: performance.now()
     });
-    updateTeachingStatus(
-      claimedByController ? '正在同步回放网页动画和真机轨迹' : '正在回放示教轨迹'
-    );
+    if (!playback.rosControlled && !hardwareFeedbackDriven && replayPoints.length) {
+      window.reBotSim.setFeedbackTarget(replayPoints[replayPoints.length - 1].joints);
+    }
+    updateTeachingStatus();
   }
 
   function stopTeachingReplay() {
     if (!teachingPlayback) return;
     teachingPlayback = null;
+    setGhostDisplay(false);
     updateTeachingStatus('示教回放已停止');
   }
 
@@ -1756,9 +1885,7 @@
   function updateTeachingPlayback(now) {
     if (!teachingPlayback) return;
     const playback = teachingPlayback;
-    // In hardware mode the solid robot follows interpolated /joint_states.
-    // Keep this object only as replay lifecycle state; never overwrite actual
-    // feedback with the ideal local trajectory.
+    // A mirrored replay tracks progress but draws only the measured pose.
     if (playback.feedbackDriven) return;
     const points = playback.points;
     if (!points.length) {
@@ -1784,7 +1911,8 @@
       });
       teachingPlayback = null;
       syncGhostToRobot();
-      updateTeachingStatus('回放完成');
+      setGhostDisplay(false);
+      updateTeachingStatus(t('sim.replayDone'));
       return;
     }
 
@@ -1794,12 +1922,12 @@
       : { t: 0, joints: playback.startAngles };
     const leftTime = Math.max(0, Number(left.t) || 0);
     const rightTime = Math.max(leftTime + 1, Number(right.t) || leftTime + 1);
-    const t = clamp((elapsed - leftTime) / (rightTime - leftTime), 0, 1);
+    const ratio = clamp((elapsed - leftTime) / (rightTime - leftTime), 0, 1);
     const eased = playback.smoothed
-      ? t
-      : t < 0.5
-        ? 2 * t * t
-        : 1 - Math.pow(-2 * t + 2, 2) / 2;
+      ? ratio
+      : ratio < 0.5
+        ? 2 * ratio * ratio
+        : 1 - Math.pow(-2 * ratio + 2, 2) / 2;
     jointDefs.forEach((joint) => {
       const start = left.joints[joint.name] ?? currentAngles[joint.name] ?? 0;
       const end = right.joints[joint.name] ?? start;
@@ -2226,7 +2354,7 @@
 
   function updateCarriedObject() {
     if (!carriedObject || !carriedObject.mesh || !robot) return;
-    if (hasFreshMujocoObjectFeedback()) return;
+    if (physicalObjects || hasFreshMujocoObjectFeedback()) return;
     const grip = getFakeGraspPosition(robot) || getTcpPosition(robot);
     if (!grip) return;
     if (carriedObject.mesh.position.distanceToSquared(grip) < 1e-14) return;
@@ -2242,6 +2370,8 @@
     const key = String(color || '').toLowerCase();
     const mesh = taskObjects.get(key);
     if (!mesh) return false;
+    // A visual attachment cannot override physics, even during a ROS gap.
+    if (physicalObjects) return hasFreshMujocoObjectFeedback() && measuredGrasp === key;
     if (carriedObject && carriedObject.mesh !== mesh) {
       releaseObject({ settleOnTable: true });
     }
@@ -2271,44 +2401,41 @@
   function applyMujocoObjectStates(objects) {
     if (!Array.isArray(objects)) return;
     let updated = false;
+    measuredGrasp = null;
     objects.forEach((state) => {
       const color = MUJOCO_OBJECT_COLORS[String(state && state.name || '')];
       const mesh = color ? taskObjects.get(color) : null;
       const position = state && state.position;
-      if (!mesh || !Array.isArray(position) || position.length < 3) return;
-      const rosX = Number(position[0]);
-      const rosY = Number(position[1]);
-      const rosZ = Number(position[2]);
+      if (!mesh || !Array.isArray(position) || position.length !== 3) return;
+      const [rosX, rosY, rosZ] = position;
       if (![rosX, rosY, rosZ].every(Number.isFinite)) return;
+      if (physicalObjects && state.grasped === true) measuredGrasp = color;
       if (mesh.position.x !== rosX || mesh.position.y !== rosZ || mesh.position.z !== -rosY) {
         invalidateScene(true);
       }
       mesh.position.set(rosX, rosZ, -rosY);
 
       const quat = state.quat_wxyz || state.quaternion;
-      if (Array.isArray(quat) && quat.length >= 4) {
-        const rosQuat = new THREE.Quaternion(
-          Number(quat[1]),
-          Number(quat[2]),
-          Number(quat[3]),
-          Number(quat[0])
-        );
-        if ([rosQuat.x, rosQuat.y, rosQuat.z, rosQuat.w].every(Number.isFinite)) {
+      if (Array.isArray(quat) && quat.length === 4 && quat.every(Number.isFinite)) {
+        const rosQuat = new THREE.Quaternion(quat[1], quat[2], quat[3], quat[0]);
+        if (rosQuat.lengthSq() > 1e-16) {
           rosQuat.normalize().premultiply(ROS_TO_THREE_FRAME).multiply(THREE_TO_ROS_FRAME);
           if (!mesh.quaternion.equals(rosQuat)) invalidateScene(true);
           mesh.quaternion.copy(rosQuat);
         }
       }
-      mesh.userData.restPosition = mesh.position.clone();
+      mesh.userData.restPosition.copy(mesh.position);
       updated = true;
     });
-    if (updated) mujocoObjectFeedbackAt = performance.now();
+    mujocoObjectFeedbackAt = updated ? performance.now() : 0;
   }
 
   function animate(now) {
     requestAnimationFrame(animate);
     if (!robot) return;
     const frameNow = now || performance.now();
+    const contactLifetime = objectContact?.landing ? LANDING_MARKER_MS : 500;
+    if ((tableContactMarker?.visible || objectContact) && frameNow - contactAt > contactLifetime) updateContacts(null);
     updateMotion(frameNow);
     updateGripperMotion(frameNow);
     updatePath(frameNow);
@@ -2334,6 +2461,7 @@
 
   function resize() {
     dragBounds = null;
+    holdDragView = false;
     camera.aspect = getAspect();
     // The bottom controls take vertical space on wide screens. Keep the same
     // horizontal clearance for the joint readouts in narrow views.
@@ -2345,6 +2473,7 @@
 
   function resetCamera() {
     if (!camera) return;
+    holdDragView = false;
     invalidateScene();
     // Look across the bins toward the base, with the gripper facing the viewer.
     camera.position.set(1.30, 0.635, -0.524);
@@ -2401,6 +2530,11 @@
     if (t >= 1) gripperMotion = null;
   }
 
+  function localMotionOwnsPose() {
+    return (teachingPlayback && !teachingPlayback.feedbackDriven) ||
+      moveStart || animation || (!simulationFeedbackDriven && (draggingTcp || dragSettling)) || gripperMotion;
+  }
+
   window.reBotSim = {
     getAngles() {
       return { ...currentAngles };
@@ -2428,12 +2562,7 @@
     setAngles(angles, options) {
       if (!angles || typeof angles !== 'object') return;
       const source = options && options.source ? options.source : 'api';
-      const forceFeedback = Boolean(options && options.forceFeedback);
-      if (
-        source === 'ros' &&
-        !forceFeedback &&
-        (teachingPlayback || moveStart || animation || draggingTcp || dragSettling || gripperMotion)
-      ) return;
+      if (source === 'ros' && !options?.forceFeedback && localMotionOwnsPose()) return;
       if (options && options.animate) {
         if (source !== 'ros') {
           stopPath();
@@ -2463,12 +2592,7 @@
     },
     setGripperWidth(widthM, options) {
       const source = options && options.source ? options.source : 'api';
-      const forceFeedback = Boolean(options && options.forceFeedback);
-      if (
-        source === 'ros' &&
-        !forceFeedback &&
-        (teachingPlayback || moveStart || animation || draggingTcp || dragSettling || gripperMotion)
-      ) return;
+      if (source === 'ros' && !options?.forceFeedback && localMotionOwnsPose()) return;
       if (source !== 'ros') {
         stopPath();
         teachingPlayback = null;
@@ -2503,7 +2627,11 @@
       if (hardwareFeedbackDriven) setGhostDisplay(false);
     },
     setSimulationPresetFeedbackDriven(enabled) {
-      simulationPresetFeedbackDriven = Boolean(enabled);
+      simulationFeedbackDriven = Boolean(enabled);
+      if (!simulationFeedbackDriven) updateContacts(null);
+      if (!hardwareFeedbackDriven && teachingPlayback?.rosControlled && !teachingPlayback.complete) {
+        teachingPlayback.feedbackDriven = simulationFeedbackDriven;
+      }
     },
     setRosMotionActive(active) {
       rosMotionActive = Boolean(active);
@@ -2554,10 +2682,15 @@
       return releaseObject(options || {});
     },
     getCarriedObject() {
+      if (physicalObjects) return hasFreshMujocoObjectFeedback() ? measuredGrasp : null;
       return carriedObject ? carriedObject.color : null;
     },
-    syncMujocoObjectStates(objects) {
+    syncMujocoObjectStates(objects, tableContact, objectContacts, physics, wristModel = '') {
+      wristCamera?.setSimulationModel(wristModel);
+      physicalObjects = Boolean(physics);
+      if (physicalObjects && carriedObject) releaseObject({ settleOnTable: false });
       applyMujocoObjectStates(objects);
+      updateContacts(tableContact, objectContacts, objects);
     },
     getTcpPosition() {
       if (!robot) return null;
@@ -2630,6 +2763,10 @@
       renderer.getSize(viewSize);
       const { x: width, y: height } = viewSize;
       if (!height || !width) return;
+      // Still recover an off-screen handle, and refit for the next motion.
+      if (holdDragView && !rosMotionActive && !teachingPlayback && !moveStart &&
+          toolOffset.copy(tcpMarker.position).project(cam).y < 1 - 26 / height) return;
+      holdDragView = false;
       // View tools live in the app bar. Only the narrow drag hint sits above the TCP.
       const toolbar = width <= 534 ? 52 : 8;
       const focal = height * 0.5 * cam.projectionMatrix.elements[5];

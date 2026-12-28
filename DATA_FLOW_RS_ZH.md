@@ -182,15 +182,21 @@ flowchart LR
     G --> I[俯视和腕部相机]
     H --> I
     I -->|图像| K
-    H --> J[颜色检测 10 Hz]
-    J --> K
-    J --> L[MCP 抓取 Agent]
+    I -->|同帧俯视 RGB、深度、内外参| J[YOLOE 分割和三维定位]
+    J -->|检测结果和标注图| K
+    J -->|检测结果| L[MCP 抓取 Agent]
+    H -.->|夹紧后验证抬升| L
 ```
 
-[场景检测节点](rebotarm_ros2_RS/src/rebotarm_mujoco_rs/rebotarm_mujoco_rs/scene_detector.py)
-订阅物体状态，根据场景物体名称生成颜色、尺寸和位姿。
+[接触采样](rebotarm_ros2_RS/src/rebotarm_mujoco_rs/rebotarm_mujoco_rs/contacts.py)在每个物理步读取 MuJoCo 接触约束。`object_states` 同步物体位姿、桌面支撑、双指夹持状态、`arm_table_contact` 和 `object_contacts`。两次发布之间的短碰撞会保留到下一帧，夹持状态只看最后一个物理步。网页收到松爪反馈后继续按物体实际位姿绘制。
+
 [相机节点](rebotarm_ros2_RS/src/rebotarm_mujoco_rs/rebotarm_mujoco_rs/scene_camera.py)
-独立渲染俯视图和腕部图。两条链路可分别排查。
+利用仿真关节和物体状态重建可见场景。俯视相机一次渲染读取 RGB 和深度，连同内参及光学坐标系位姿共享一个采集时间戳。腕部相机按需发布原始 RGB 和 JPEG。网页单独订阅 `mujoco/wrist_rgb/image_raw/compressed`，关闭这路预览不影响俯视检测。
+
+[场景检测节点](rebotarm_ros2_RS/src/rebotarm_mujoco_rs/rebotarm_mujoco_rs/scene_detector.py)
+只订阅这四路俯视数据，按时间戳精确配对，最多每秒处理 5 帧。它对最近的完整帧执行
+[YOLOE 分割和 RGB-D 定位](rebotarm_ros2_RS/src/rebotarm_mujoco_rs/rebotarm_mujoco_rs/yolo_rgbd.py)。
+抓取前，网页和 MCP 均要求新图像复核。夹爪遮挡被抓物后，网页使用物理状态验证抬升、落桌接触和入仓偏差，MCP 使用物理状态验证抬升。
 
 默认 `physics` 模式下，MuJoCo 机械臂采用 PD + bias/gravity 的动力学控制：
 

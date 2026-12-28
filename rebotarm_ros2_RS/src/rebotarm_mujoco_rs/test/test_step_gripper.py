@@ -6,6 +6,8 @@ import mujoco as mj
 import numpy as np
 import pytest
 
+from rebotarm_mujoco_rs.arm_tracking import ARM_KD, ARM_KP, ArmTracker
+from rebotarm_mujoco_rs.contacts import SceneContacts
 from rebotarm_mujoco_rs.gripper import Pinion
 
 MODELS = Path(__file__).resolve().parents[4] / "Rebot_Arm_description/RS/mjcf"
@@ -71,10 +73,9 @@ def test_closure_phase_and_rack_travel(model):
             assert min(side * (world - palm.xpos) @ frame[:, 1]) == pytest.approx(travel, abs=1e-6)
 
 
-def advance(model, data, target):
+def advance(model, data, tracker, target):
     drive = data.joint("joint7")
-    data.ctrl[:6] = (data.qfrc_bias[:6] - data.qpos[:6] * [80, 100, 100, 35, 25, 18]
-                     - data.qvel[:6] * [8, 10, 10, 4, 3, 2.5])
+    data.ctrl[:6] = tracker.torque(data, np.zeros(6))
     force = 1800 * (target - drive.qpos[0]) - 18 * drive.qvel[0]
     data.actuator("joint7_motor").ctrl[0] = np.clip(force, -64, 64)
     mj.mj_step(model, data)
@@ -91,9 +92,10 @@ def test_dynamic_transmission(filename, model):
     assert damping == pytest.approx(11., abs=1e-5)
     data = mj.MjData(model)
     set_pose(model, data, 0)
+    tracker = ArmTracker(model, data, np.arange(6), ARM_KP, ARM_KD)
     for target in (.05, 0):
         for _ in range(400):
-            advance(model, data, target)
+            advance(model, data, tracker, target)
             predicted = data.joint("pinion_joint").qpos[0] / ratio
             for rack in slides:
                 travel = data.joint(rack).qpos[0]
@@ -102,21 +104,104 @@ def test_dynamic_transmission(filename, model):
         assert data.joint("joint_left").qpos[0] == pytest.approx(target, abs=.00005)
 
 
+def test_two_separate_finger_taps_in_one_message_are_not_a_grasp(model):
+    data = mj.MjData(model)
+    set_pose(model, data, .04)
+    contacts = SceneContacts(model, [model.body("red_cube").id])
+    palm = data.body("gripper_end")
+    cube = data.joint("red_cube_freejoint")
+    for y in (-.0178, .0178):
+        # Offset by the open clearance plus 0.3 mm into a single pad.
+        cube.qpos[:3] = palm.xpos + palm.xmat.reshape(3, 3) @ [-.032, y, 0.]
+        mj.mj_forward(model, data)
+        contacts.sample(data)
+        assert not contacts.grasped
+    table, taps = contacts.consume()
+    assert table is None
+    assert {tap["link"] for tap in taps} == {"gripper_left", "gripper_right"}
+    assert all(tap["normal_force_n"] > 0 for tap in taps)
+    assert contacts.consume() == (None, [])
+
+
+def test_block_collision_is_a_single_pair_and_disappears_after_reset(model):
+    data = mj.MjData(model)
+    names = {"red_cube", "blue_block"}
+    contacts = SceneContacts(model, [model.body(name).id for name in names])
+    red = data.joint("red_cube_freejoint")
+    data.joint("blue_block_freejoint").qpos[:3] = red.qpos[:3] + [.047, 0, 0]
+    mj.mj_forward(model, data)
+    contacts.sample(data)
+    table, (impact,) = contacts.consume()
+    assert table is None
+    assert {impact["object"], impact["link"]} == names
+    assert impact["normal_force_n"] > 0
+    assert not contacts.grasped
+    contacts.sample(data)
+    contacts.reset()
+    assert contacts.consume() == (None, [])
+
+
+def test_table_impact_survives_a_bounce_but_resting_weight_is_silent(model):
+    data = mj.MjData(model)
+    body_id = model.body("red_cube").id
+    contacts = SceneContacts(model, [body_id])
+    cube = data.joint("red_cube_freejoint")
+    for _ in range(100):
+        mj.mj_step(model, data)
+        contacts.sample(data)
+    assert contacts.consume()[1] == []
+    cube.qpos[2] += .09
+    # Physics steps continue across publication boundaries.
+    impacts = []
+    for i in range(900):
+        mj.mj_step(model, data)
+        contacts.sample(data)
+        if i % 33 == 32:
+            _, hits = contacts.consume()
+            impacts.extend(hits)
+            if i > 600:
+                assert not hits
+    assert impacts
+    assert all(c["object"] == "red_cube" and c["link"] == "task_table" for c in impacts)
+    assert impacts[0]["normal_force_n"] > 0
+    assert impacts[0]["position"][2] == pytest.approx(.1, abs=.001)
+    assert body_id in contacts.supported(data)
+    assert not contacts.grasped
+
+
 def test_cube_grasp(model):
     data = mj.MjData(model)
+    cube_id = model.body("red_cube").id
+    contacts = SceneContacts(model, [cube_id])
     left, right = data.joint("joint_left"), data.joint("joint_right")
     set_pose(model, data, .028)
+    tracker = ArmTracker(model, data, np.arange(6), ARM_KP, ARM_KD)
     palm = data.body("gripper_end")
     cube = data.joint("red_cube_freejoint")
     offset = np.array([-.032, 0., 0.])
     cube.qpos[:3] = palm.xpos + palm.xmat.reshape(3, 3) @ offset
     mj.mj_forward(model, data)
     for _ in range(700):
-        advance(model, data, 0)
+        advance(model, data, tracker, 0)
+        contacts.sample(data)
+    assert contacts.grasped == {cube_id}
+    assert cube_id not in contacts.supported(data)
+    _, hits = contacts.consume()
+    assert {hit["link"] for hit in hits} == {"gripper_left", "gripper_right"}
+    assert all(hit["object"] == "red_cube" and hit["normal_force_n"] > 0 for hit in hits)
     pairs = [{model.geom(i).name for i in c.geom} for c in data.contact]
     assert all({"red_cube_geom", pad} in pairs for pad in PADS)
     assert left.qpos[0] + right.qpos[0] == pytest.approx(.045, abs=.0002)
     np.testing.assert_allclose((cube.qpos[:3] - palm.xpos) @ palm.xmat.reshape(3, 3), offset, atol=.001)
+    # A verified Agent pick stays between the pads until the user asks to place it.
+    held = (cube.qpos[:3] - palm.xpos) @ palm.xmat.reshape(3, 3)
+    for _ in range(round(2 / model.opt.timestep)):
+        advance(model, data, tracker, 0)
+    np.testing.assert_allclose((cube.qpos[:3] - palm.xpos) @ palm.xmat.reshape(3, 3), held, atol=.0001)
+    contacts.sample(data)
     for _ in range(100):
-        advance(model, data, .05)
+        advance(model, data, tracker, .05)
+        contacts.sample(data)
     assert cube.qpos[2] < palm.xpos[2] - .02
+    assert not contacts.grasped
+    assert contacts.consume()[1]  # The final push survives until the next publication.

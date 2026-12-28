@@ -2,9 +2,16 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from contextlib import ExitStack
+from copy import copy
 import json
+import math
 import os
+import re
+import signal
+import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -14,10 +21,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from fastmcp import Client
 
+from . import local_qwen
+
 
 DEFAULT_MCP_URL = "http://127.0.0.1:8081/mcp"
 DEFAULT_BASE_URL = "https://api.deepseek.com"
 DEFAULT_MODEL = "deepseek-flash"
+LOOPBACK = ("localhost", "127.0.0.1", "::1")
 MOTION_TOOLS = {
     "safe_home",
     "gravity_compensation_start",
@@ -55,7 +65,7 @@ SYSTEM_PROMPT = """你是 reBotArm 机械臂的智能控制助手。你必须使
 1. **直接执行，不要解释**：用户说"摆姿势"就调用 move_to_pose，说"抓红色"就调用 pick_color，不要输出步骤说明或教程。
 2. **使用工具获取真实信息**：用户问状态、问看到什么、问色块位置，必须调用 get_robot_status 或 detect_blocks，禁止编造数据。
 3. **参数必须合理**：move_to_pose 的 x 在 [-0.4, 0.4] 之间，y 在 [-0.3, 0.3] 之间，z 在 [0.1, 0.5] 之间。
-4. **抓取流程**：明确颜色时直接 pick_color；颜色不明确时先 detect_blocks。
+4. **抓取流程**：明确颜色时调用一次 pick_color，color 只能用 red、blue、yellow。颜色不明确时先 detect_blocks。只在工具返回 ok=true 时报告抓取成功，依据 verified_lift_m 报告实测抬升。抓取成功后保持夹持，不能宣称已经入仓。
 5. **安全第一**：未知的目标或危险操作先询问用户确认。
 6. **随机生成**：用户要求"摆姿势"、"动一动"等非具体指令时，每次生成不同的随机坐标，不要重复使用相同的数值。
 
@@ -77,7 +87,50 @@ SYSTEM_PROMPT = """你是 reBotArm 机械臂的智能控制助手。你必须使
 """
 
 
+def _local_chat_request(messages, tools):
+    """Keep the CPU context small and expose only tools relevant to this turn."""
+    i = max(idx for idx, item in enumerate(messages) if item["role"] == "user")
+    request = messages[i]["content"].lower()
+    topics = {
+        "get_robot_status": r"状态|关节角|开度|反馈|在线|status",
+        "diagnose_ros": r"诊断|连接|ros",
+        "detect_blocks": r"看到|看见|桌面|物体|颜色|方块|圆柱|block",
+        "safe_home": r"回零|零位|归零|复位|home",
+        "set_gripper_opening_mm": r"夹爪|gripper",
+        "move_to_pose": r"移动到|移到|坐标|位姿|move to|pose",
+        "move_joints": r"关节|joint|\bj[1-6]\b",
+        "ik_check": r"可达|逆解|\bik\b",
+        "enable_robot": r"使能|enable",
+        "disable_robot": r"失能|断使能|disable",
+        "gravity_compensation": r"重力|gravity",
+        "record": r"录制|回放|record|replay",
+    }
+    allowed = {name for name, pattern in topics.items() if re.search(pattern, request)}
+    chosen = []
+    for tool in tools:
+        name = tool["function"]["name"]
+        if _inspection_only(request) and name not in ("get_robot_status", "diagnose_ros", "detect_blocks", "ik_check",
+                                                       "gravity_compensation_status"):
+            continue
+        if any(name == key or name.startswith(key + "_") for key in allowed):
+            chosen.append(tool)
+    if chosen:
+        prompt = "你是机械臂助手。只调用一次匹配的工具，不可编造参数，信息不足请询问。使用工具反馈，用一句中文回复。"
+        recent = messages[i:]
+    else:
+        prompt = ("你是 reBotArm 助手。用一句简短中文回答。这是问答，未执行动作。"
+                  "可提示用户发送“查询机械臂状态”“检测桌面的色块”“把蓝色长方体提起来”。")
+        recent = [m for m in messages[1:] if m["role"] in ("user", "assistant") and not m.get("tool_calls")][-5:]
+    return [{"role": "system", "content": prompt}, *recent], chosen
+
+
 class ChatCompletionsLLM:
+    @classmethod
+    def from_args(cls, args: argparse.Namespace) -> "ChatCompletionsLLM":
+        return cls(base_url=args.base_url, api_key=args.api_key, model=args.model,
+                   timeout_sec=args.timeout_sec, temperature=args.temperature,
+                   local_qwen=getattr(args, "local_qwen", False))
+
     def __init__(
         self,
         *,
@@ -86,25 +139,39 @@ class ChatCompletionsLLM:
         model: str,
         timeout_sec: float,
         temperature: float,
+        local_qwen: bool = False,
     ) -> None:
         self.base_url = base_url.rstrip("/")
-        self.api_key = api_key or "local"
+        self.api_key = api_key
         self.model = model
         self.timeout_sec = max(float(timeout_sec), 5.0)
         self.temperature = float(temperature)
+        self.local_qwen = local_qwen
+        self.elapsed_sec = 0.
+        self.calls = 0
 
     def complete(
         self,
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]],
+        *,
+        grammar: str | None = None,
+        max_tokens: int | None = None,
     ) -> dict[str, Any]:
+        if self.local_qwen and not grammar:
+            messages, tools = _local_chat_request(messages, tools)
+            max_tokens = 96 if tools else 64
         payload = {
             "model": self.model,
             "messages": messages,
-            "tools": tools,
-            "tool_choice": "auto",
             "temperature": self.temperature,
         }
+        if tools:
+            payload.update(tools=tools, tool_choice="auto")
+        if grammar:
+            payload["grammar"] = grammar
+        if max_tokens:
+            payload["max_tokens"] = max_tokens
         if urlparse(self.base_url).hostname == "api.deepseek.com":
             # This client stores regular assistant/tool messages only. Disable
             # thinking so DeepSeek does not require reasoning_content on each
@@ -115,29 +182,47 @@ class ChatCompletionsLLM:
             f"{self.base_url}/chat/completions",
             data=body,
             headers={
-                "Authorization": f"Bearer {self.api_key}",
+                "Authorization": f"Bearer {self.api_key or 'local'}",
                 "Content-Type": "application/json",
             },
             method="POST",
         )
+        open_url = urllib.request.urlopen
+        if self.local_qwen:
+            open_url = urllib.request.build_opener(urllib.request.ProxyHandler({})).open
+        start = time.monotonic()
+        self.calls += 1
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout_sec) as response:
-                return json.loads(response.read().decode("utf-8"))
+            with open_url(request, timeout=self.timeout_sec) as response:
+                reply = json.loads(response.read().decode("utf-8"))
+            if self.local_qwen and not grammar:
+                message = (reply.get("choices") or [{}])[0].get("message") or {}
+                calls = message.get("tool_calls") or []
+                permitted = {tool["function"]["name"] for tool in tools}
+                if len(calls) > 1 or any((c.get("function") or {}).get("name") not in permitted for c in calls):
+                    raise ValueError("本地模型未给出单个匹配的工具，本次指令未执行。")
+                if not calls and (message.get("content") or "").lstrip().startswith(("{", "<tool_call>")):
+                    raise ValueError("本地模型未生成有效的工具调用，本次指令未执行。")
+            return reply
         except urllib.error.HTTPError as exc:
-            detail = exc.read().decode("utf-8", errors="replace")
-            raise RuntimeError(f"LLM HTTP {exc.code}: {detail}") from exc
-        except urllib.error.URLError as exc:
-            raise RuntimeError(f"LLM request failed: {exc}") from exc
+            advice = {
+                400: "请检查模型名称和请求参数。",
+                401: "请检查 API 密钥。",
+                402: "请检查 API 账户余额。",
+                403: "当前 API 密钥无权使用该模型。",
+                404: "请检查 API 地址和模型名称。",
+                429: "请求过于频繁，请稍后再试。",
+            }.get(exc.code, "模型服务暂不可用，请稍后再试。")
+            raise RuntimeError(f"模型请求失败（HTTP {exc.code}）。{advice}") from exc
+        except (urllib.error.URLError, TimeoutError) as exc:
+            reason = "本地 Qwen 服务未响应，请重启本地助手。" if self.local_qwen else "模型服务未响应，请检查网络和 API 地址。"
+            raise RuntimeError(reason) from exc
+        finally:
+            self.elapsed_sec += time.monotonic() - start
 
 
 async def run_repl(args: argparse.Namespace) -> int:
-    llm = ChatCompletionsLLM(
-        base_url=args.base_url,
-        api_key=args.api_key,
-        model=args.model,
-        timeout_sec=args.timeout_sec,
-        temperature=args.temperature,
-    )
+    llm = ChatCompletionsLLM.from_args(args)
 
     async with Client(args.mcp_url) as mcp:
         mcp_tools = await mcp.list_tools()
@@ -179,6 +264,7 @@ async def run_repl(args: argparse.Namespace) -> int:
             if await _try_local_command(
                 mcp,
                 user_text,
+                llm=llm,
                 confirm_motion=not args.yes,
                 result_chars=args.result_chars,
                 verbose_tools=args.verbose_tools,
@@ -225,17 +311,23 @@ async def _run_agent_turn(
         content = message.get("content") or ""
         tool_calls = message.get("tool_calls") or []
 
-        if content:
-            print(f"\n助手 > {content}")
-
         if not tool_calls:
-            parsed_calls = _parse_tool_calls_from_text(content)
+            parsed_calls = [] if llm.local_qwen else _parse_tool_calls_from_text(content)
             if parsed_calls:
                 tool_calls = parsed_calls
             else:
+                print(f"\n助手 > {content}")
                 messages.append({"role": "assistant", "content": content})
                 return
 
+        user_text = next((m["content"] for m in reversed(messages) if m["role"] == "user"), "")
+        error = _pick_call_error(user_text, tool_calls)
+        if error:
+            print(f"\n助手 > {error}")
+            messages.append({"role": "assistant", "content": error})
+            return
+        if content and not _includes_pick(tool_calls):
+            print(f"\n助手 > {content}")
         assistant_message = {"role": "assistant", "content": content, "tool_calls": tool_calls}
         messages.append(assistant_message)
 
@@ -269,6 +361,9 @@ async def _run_agent_turn(
                     "content": _compact_json(tool_result, limit=result_chars),
                 }
             )
+            if name == "pick_color":
+                print(_summarize_pick_color(tool_result))
+                return
 
     print("\n助手 > 工具调用轮次已到上限，我先停在这里。")
 
@@ -277,6 +372,7 @@ async def _try_local_command(
     mcp: Client,
     text: str,
     *,
+    llm: ChatCompletionsLLM,
     confirm_motion: bool,
     result_chars: int,
     verbose_tools: bool,
@@ -287,13 +383,20 @@ async def _try_local_command(
     command = parts[0].lower()
     show_json = "--json" in parts or verbose_tools
     parts = [part for part in parts if part != "--json"]
-    intent = _parse_builtin_intent(text)
+    try:
+        intent = _resolve_intent(text, llm)
+    except (ValueError, RuntimeError, TimeoutError) as exc:
+        print(f"助手 > 视觉指令未执行。{exc}")
+        return True
     if intent is not None:
         command = intent["command"]
         parts = [command, *intent.get("args", [])]
         show_json = show_json or verbose_tools
 
-    if command == "/detect":
+    if command == "/status":
+        result = await _call_mcp_tool(mcp, "get_robot_status", {})
+        print(_summarize_status(result))
+    elif command == "/detect":
         color = parts[1] if len(parts) > 1 else "auto"
         result = await _call_mcp_tool(mcp, "detect_blocks", {"preferred_color": color})
         print(_summarize_detect_blocks(result))
@@ -342,8 +445,24 @@ async def _try_local_command(
 def _parse_builtin_intent(text: str) -> dict[str, Any] | None:
     normalized = text.strip().lower()
     compact = "".join(normalized.split())
-    color = _extract_color(compact)
+    colors = _requested_colors(normalized)
+    color = colors[0] if len(colors) == 1 else None
+    detect = {"command": "/detect", "args": [color] if color else []}
+    pick = (any(t in compact for t in ("抓", "夹取", "夹起", "夹住", "拿起", "捡起"))
+            or re.search(r"\bpick\b", normalized))
+    lift = color and (any(t in compact for t in ("提起", "提离", "抬起", "举起", "悬在", "悬空", "抬高", "拿离", "拎起", "举高"))
+                      or re.search(r"\blift\b", normalized))
+    if pick or lift:
+        # Never turn a question, a negation or an ambiguous color into an automatic pick.
+        if (_inspection_only(normalized)
+                or len(colors) > 1
+                or (not color and compact != "/pick" and
+                    not any(t in compact for t in ("auto", "任意", "随便", "随机")))):
+            return detect
+        return {"command": "/pick" if pick else "/vision", "args": [color or "auto"]}
 
+    if color and any(t in compact for t in ("在哪", "在哪儿", "位置", "有没有", "有吗", "吗", "？", "?")):
+        return detect
     if any(
         token in compact
         for token in (
@@ -353,14 +472,22 @@ def _parse_builtin_intent(text: str) -> dict[str, Any] | None:
             "看到什么",
             "有哪些颜色",
             "哪些颜色",
-            "色块",
             "检测",
+            "识别",
+            "色块",
+            "桌面上有",
+            "桌上有",
+            "桌面有什么",
+            "detect",
         )
     ):
-        return {"command": "/detect", "args": [color] if color else []}
+        return detect
 
-    if any(token in compact for token in ("抓取", "抓一下", "夹取", "拿起", "抓住", "抓", "捡", "pick")):
-        return {"command": "/pick", "args": [color or "auto"]}
+    if compact in ("/status", "status") or any(t in compact for t in (
+            "机械臂状态", "机器人状态", "机械臂在线", "夹爪状态", "查询状态", "当前状态", "armstatus", "robotstatus")):
+        return {"command": "/status", "args": []}
+    if _inspection_only(normalized) and any(t in compact for t in ("夹爪", "运动", "姿势", "移动", "move")):
+        return {"command": "/status", "args": []}
 
     if "打开夹爪" in compact or "张开夹爪" in compact:
         opening = _extract_number(compact, default=100.0)
@@ -370,22 +497,114 @@ def _parse_builtin_intent(text: str) -> dict[str, Any] | None:
         opening = _extract_number(compact, default=0.0)
         return {"command": "/gripper", "args": [str(opening)]}
 
-    if any(token in compact for token in ("姿势", "pose", "摆个", "动一动", "运动", "move")):
+    if compact in ("/pose", "pose") or any(token in compact for token in ("摆姿势", "摆个", "换个姿势", "随机姿势", "动一动", "随机运动")):
         return {"command": "/pose", "args": []}
 
     return None
 
 
-def _extract_color(text: str) -> str | None:
-    color_map = {
-        "red": ("red", "红", "红色"),
-        "blue": ("blue", "蓝", "蓝色"),
-        "yellow": ("yellow", "黄", "黄色"),
-    }
-    for color, tokens in color_map.items():
-        if any(token in text for token in tokens):
-            return color
+_COLOR_PATTERNS = {"red": r"红|\bred\b", "blue": r"蓝|\bblue\b", "yellow": r"黄|\byellow\b"}
+
+
+def _requested_colors(text: str) -> list[str]:
+    return [c for c, pattern in _COLOR_PATTERNS.items() if re.search(pattern, text, re.IGNORECASE)]
+
+
+def _inspection_only(text: str) -> bool:
+    compact = "".join(text.lower().split())
+    compact = re.sub(r"(?:不要|别|不许)(?:松开|松手|松爪|放开|放下)", "", compact).replace("识别", "")
+    return any(t in compact for t in (
+        "不", "别", "请勿", "禁止", "取消", "停止", "暂停", "放弃", "无需", "能否", "是否", "可以抓", "怎么", "如何", "为什么",
+        "有没有", "没抓", "吗", "?", "？", "don't", "donot", "don’t",
+    )) or bool(re.search(r"\b(?:never|not|cancel|stop)\b", text, re.IGNORECASE))
+
+
+def _includes_pick(calls: list[dict[str, Any]]) -> bool:
+    return any((call.get("function") or {}).get("name") == "pick_color" for call in calls)
+
+
+def _pick_call_error(text: str, calls: list[dict[str, Any]]) -> str | None:
+    """Guard a pick proposed outside the dedicated vision command path."""
+    if not _includes_pick(calls):
+        return None
+    if len(calls) != 1 or _inspection_only(text):
+        return "未执行抓取。请一次发送一条明确的抓取指令。"
+    args = _parse_tool_arguments(calls[0]["function"].get("arguments"), "pick_color")
+    colors = _requested_colors(text)
+    if len(colors) != 1 or args.get("color") != colors[0]:
+        return "未执行抓取。模型需要选择你明确指定的物体颜色。"
     return None
+
+
+_VISION_PROMPT = (
+    "你控制一台桌面机械臂。只调用一个工具。拿起、抬离桌面、提起或保持悬空都要调用 pick_color，"
+    "一次即可完成夹取、抬升和验证。查看或询问用 detect_blocks。红色方块用 red，蓝色长方体用 blue，黄色圆柱用 yellow。"
+)
+
+_LOCAL_VISION_PROMPT = (
+    "你是机械臂的视觉指令分类器。提起、举起、离开桌面、拿起、抬升、悬在空中、抓取都是要拿东西。"
+    "要拿红色就答红，拿蓝色答蓝，拿黄色答黄。只看不动答查，取消或不明确答停。"
+    "只回答一个字。例子：让蓝色物体悬空→蓝，提起黄色圆柱→黄，把红色方块举起来→红，红色在哪→查，别拿蓝色→停。"
+)
+
+
+def _local_vision_decision(llm: ChatCompletionsLLM, text: str) -> str:
+    """Constrain CPU generation to one decision. MCP owns all motion parameters."""
+    reply = llm.complete(
+        [{"role": "system", "content": _LOCAL_VISION_PROMPT}, {"role": "user", "content": text}],
+        [], grammar='root ::= "红" | "蓝" | "黄" | "查" | "停"', max_tokens=2,
+    )
+    message = (reply.get("choices") or [{}])[0].get("message") or {}
+    decision = (message.get("content") or "").strip()
+    if decision not in ("红", "蓝", "黄", "查", "停") or message.get("tool_calls"):
+        raise ValueError("本地模型没有返回有效的视觉指令。")
+    return decision
+
+
+def _resolve_intent(text: str, llm: ChatCompletionsLLM) -> dict[str, Any] | None:
+    intent = _parse_builtin_intent(text)
+    if not intent or intent["command"] != "/vision":
+        return intent
+    if llm.local_qwen:
+        decision = _local_vision_decision(llm, text)
+        if decision == "停":
+            raise ValueError("本地模型未确认抓取意图，请明确指定颜色和动作。")
+        if decision == "查":
+            return {"command": "/detect", "args": intent["args"], "via": "llm"}
+        color = {"红": "red", "蓝": "blue", "黄": "yellow"}[decision]
+        if color != intent["args"][0]:
+            raise ValueError("本地模型选择的颜色与用户指定的颜色不一致。")
+        return {"command": "/pick", "args": [color], "via": "llm"}
+    if not llm.api_key and urlparse(llm.base_url).hostname not in LOOPBACK:
+        return {"command": "/pick", "args": intent["args"]}
+
+    # Match the parameters actually accepted by the text interface. The MCP
+    # planner owns approach heights, jaw opening and the complete motion.
+    tools = []
+    for name, param, description in (
+        ("pick_color", "color", "把指定颜色的物体从桌上抓起来并悬空夹持。会自动进行视觉检测和复核，无需先检测。"),
+        ("detect_blocks", "preferred_color", "仅查询桌面物体的位置，不抓取。"),
+    ):
+        tools.append({"type": "function", "function": {
+            "name": name, "description": description,
+            "parameters": {"type": "object", "properties": {
+                param: {"type": "string", "enum": [*_COLOR_PATTERNS, "auto"]}},
+                "required": [param]},
+        }})
+    response = llm.complete([{"role": "system", "content": _VISION_PROMPT},
+                             {"role": "user", "content": text}], tools)
+    message = (response.get("choices") or [{}])[0].get("message") or {}
+    calls = message.get("tool_calls") or []
+    function = calls[0].get("function", {}) if len(calls) == 1 else {}
+    name = function.get("name")
+    if name not in ("pick_color", "detect_blocks"):
+        raise ValueError("模型未返回单个有效的视觉工具调用。")
+    arguments = _parse_tool_arguments(function.get("arguments"), name)
+    requested = arguments.get("color" if name == "pick_color" else "preferred_color")
+    if requested != intent["args"][0]:
+        raise ValueError("模型选择的颜色与用户指定的颜色不一致。")
+    return {"command": "/pick" if name == "pick_color" else "/detect", "args": [requested],
+            "via": "llm"}
 
 
 def _extract_number(text: str, *, default: float) -> float:
@@ -403,20 +622,45 @@ def _extract_number(text: str, *, default: float) -> float:
         return float(default)
 
 
+_PART_NAMES = {"red": "红色方块", "blue": "蓝色长方体", "yellow": "黄色圆柱"}
+_VISION_ERRORS = {
+    "model_error": "YOLOE 模型加载失败，请检查模型文件和推理环境",
+    "inference_error": "YOLOE 推理失败，请检查相机数据和模型",
+    "waiting_for_frame": "正在等待俯视相机图像",
+    "stale_frame": "俯视相机图像已过期",
+}
+
+
+def _summarize_status(result: dict[str, Any]) -> str:
+    arm = result.get("arm_status") or {}
+    ages = result.get("topics") or {}
+    if not result.get("ok") or not arm or (ages.get("arm_status_age_sec") or 0) > 2:
+        return "助手 > 未收到最新机械臂状态，请检查仿真和 ROS 连接。"
+    state = "已使能" if arm.get("enabled") else "未使能"
+    parts = [state, str(arm.get("state_machine") or "状态未知"), str(arm.get("mode") or "模式未知")]
+    opening = (result.get("gripper_state") or {}).get("opening_mm")
+    if isinstance(opening, (float, int)) and (ages.get("gripper_state_age_sec") or 0) <= 2:
+        parts.append(f"夹爪开度 {opening:.1f} mm")
+    if any(arm.get("error_codes") or []):
+        parts.append(f"错误码 {arm['error_codes']}")
+    return "助手 > " + " · ".join(parts)
+
+
 def _summarize_detect_blocks(result: dict[str, Any]) -> str:
     if not result.get("ok"):
-        return f"助手 > 视觉检测失败：{result.get('message', 'unknown error')}"
+        reason = _VISION_ERRORS.get(result.get("status"), result.get("message") or "视觉检测失败")
+        return f"助手 > {reason}。"
     detections = result.get("detections") or []
     items = [item for item in detections if isinstance(item, dict) and item.get("color")]
     if not items:
         return "助手 > 当前没有检测到颜色块。"
-    target = result.get("target") or {}
-    target_color = target.get("color") or result.get("target_color") or items[0].get("color")
-    lines = [f"助手 > 当前看到 {len(items)} 个颜色块，优先目标是 {target_color}："]
+    detector = "YOLOE " if result.get("source") == "yolo-rgbd" else ""
+    lines = [f"助手 > {detector}检测到 {len(items)} 个物体，中心坐标单位为米。"]
     for item in items:
+        name = _PART_NAMES.get(item["color"], item["color"])
+        confidence = f' · {item["confidence"]:.0%}' if isinstance(item.get("confidence"), (int, float)) else ""
         lines.append(
-            "  - "
-            f"{item.get('color')}: "
+            f"  - {name}{confidence}  "
             f"x={_format_number(item.get('x'))}, "
             f"y={_format_number(item.get('y'))}, "
             f"z={_format_number(item.get('z'))}"
@@ -428,12 +672,33 @@ def _summarize_pick_color(result: dict[str, Any]) -> str:
     if result.get("cancelled"):
         return "助手 > 已取消抓取。"
     target = result.get("target") or {}
-    color = target.get("color") or "目标"
+    color = _PART_NAMES.get(target.get("color") or result.get("color"), "目标")
     if result.get("ok"):
-        return f"助手 > 抓取 {color} 的流程已完成。"
+        lift = result.get("verified_lift_m")
+        if target.get("source") == "yolo-rgbd":
+            if not isinstance(lift, (int, float)) or not lift >= .035:
+                return f"助手 > 未能确认{color}已抬升至少 35 mm。"
+            confidence = target.get("confidence")
+            score = f"YOLOE 复核置信度 {confidence:.0%}，" if isinstance(confidence, (float, int)) else ""
+            return f"助手 > 已抓起{color}，实测抬升 {lift * 1000:.0f} mm。{score}夹爪保持夹持。"
+        return f"助手 > 已抓起{color}。"
     failed = result.get("failed_step")
+    if failed == "already_holding":
+        held = _PART_NAMES.get(result.get("held_color"), "物体")
+        return f"助手 > 夹爪正夹着{held}。请先在视觉面板点击「放置物体」。"
+    if failed == "busy":
+        return "助手 > 正在抓取中，本次指令未重复执行。"
+    if failed == "physics_mode":
+        return "助手 > 抓取需要 MuJoCo 物理仿真模式。"
+    if failed == "detect_blocks":
+        reason = _VISION_ERRORS.get(result.get("status"), f"未检测到可抓取的{color}")
+        return f"助手 > {reason}，机械臂未移动。"
+    if failed == "refresh_detection":
+        return f"助手 > {color}未通过二次视觉复核，已在下探前停止。"
+    if failed == "verify_physical_lift":
+        return f"助手 > 未能确认{color}成功抬升，请检查夹持情况。"
     message = result.get("message") or (f"失败步骤：{failed}" if failed else "unknown error")
-    return f"助手 > 抓取 {color} 失败：{message}"
+    return f"助手 > 抓取{color}失败。{message}"
 
 
 def _summarize_gripper(result: dict[str, Any]) -> str:
@@ -498,6 +763,14 @@ async def _call_mcp_tool(mcp: Client, name: str, arguments: dict[str, Any]) -> d
     except Exception as exc:
         return {"ok": False, "tool": name, "message": str(exc), "error_type": exc.__class__.__name__}
     payload = _mcp_result_to_json(result)
+    if name == "pick_color" and isinstance(payload, dict) and payload.get("ok"):
+        target = payload.get("target") or {}
+        lift = payload.get("verified_lift_m")
+        if target.get("source") == "yolo-rgbd" and (
+            not isinstance(lift, (float, int)) or not math.isfinite(lift) or lift < .035
+            or payload.get("grasped") is not True
+        ):
+            return {**payload, "ok": False, "failed_step": "verify_physical_lift"}
     return payload if isinstance(payload, dict) else {"ok": True, "tool": name, "result": payload}
 
 
@@ -626,6 +899,10 @@ def _parse_tool_calls_from_text(text: str) -> list[dict[str, Any]]:
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run a text LLM agent for reBotArm MCP tools.")
+    parser.add_argument(
+        "--provider", choices=("auto", "local", "cloud", "both"), default="auto",
+        help="Start managed Qwen, cloud API, or both. Auto preserves an existing endpoint or MCP shortcuts.",
+    )
     parser.add_argument("--mcp-url", default=os.getenv("REBOTARM_MCP_URL", DEFAULT_MCP_URL))
     parser.add_argument(
         "--base-url",
@@ -683,38 +960,68 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return args
 
 
+def _profiles(args: argparse.Namespace, local_endpoint=None) -> dict[str, argparse.Namespace]:
+    """Each model gets an independent conversation and credentials."""
+    profiles = {}
+    if local_endpoint:
+        local = copy(args)
+        local.base_url, local.api_key = local_endpoint
+        local.provider = "local"
+        local.model = local_qwen.MODEL
+        local.temperature = 0.
+        local.local_qwen = True
+        profiles["local"] = local
+    if args.provider != "local":
+        remote = copy(args)
+        if args.provider == "auto":
+            loopback = urlparse(args.base_url).hostname in LOOPBACK
+            remote.provider = "local" if loopback else ("cloud" if args.api_key else "builtin")
+        else:
+            remote.provider = "cloud"
+        profiles[remote.provider] = remote
+    return profiles
+
+
+def _validate_provider(args: argparse.Namespace) -> None:
+    if args.provider == "both" and not args.http_server:
+        raise ValueError("双模型选择只用于网页。终端模式请指定 --provider local 或 --provider cloud。")
+    if args.provider in ("cloud", "both"):
+        if not args.api_key.strip():
+            raise ValueError("云端 API 需要 DEEPSEEK_API_KEY 或 REBOTARM_LLM_API_KEY。"
+                             "本地运行请用 ./rebotarm start agent local。")
+        url = urlparse(args.base_url)
+        if not url.hostname or (url.scheme != "https" and not (url.scheme == "http" and url.hostname in LOOPBACK)):
+            raise ValueError("云端 API 请使用 HTTPS 地址。")
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
-    has_api_key = bool(args.api_key)
-    is_local = "localhost" in args.base_url or "127.0.0.1" in args.base_url
-    # HTTP server mode: start even without API key (Dashboard/tools work, /chat returns error)
-    if getattr(args, "http_server", False):
-        if not has_api_key and not is_local:
-            print(
-                "[text-agent-http] WARNING: No API key set. /chat endpoint will return errors. "
-                "Set DEEPSEEK_API_KEY or REBOTARM_LLM_API_KEY to enable LLM chat. "
-                "Dashboard, /tools and /call_tool work without an API key.",
-                file=sys.stderr,
-            )
-        try:
-            return asyncio.run(run_http_server(args))
-        except KeyboardInterrupt:
-            print()
-            return 130
-    # REPL mode: API key required
-    if not has_api_key and not is_local:
-        print(
-            "Missing API key. Set DEEPSEEK_API_KEY or REBOTARM_LLM_API_KEY, "
-            "or point --base-url to a local OpenAI-compatible server.",
-            file=sys.stderr,
-        )
-        return 2
     try:
-        return asyncio.run(run_repl(args))
+        _validate_provider(args)
+        with ExitStack() as stack:
+            endpoint = None
+            if args.provider in ("local", "both"):
+                # Let the context manager reap its own llama-server on a launch shutdown.
+                previous = signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+                stack.callback(signal.signal, signal.SIGTERM, previous)
+                endpoint = stack.enter_context(local_qwen.serve())
+            profiles = _profiles(args, endpoint)
+            default = next(iter(profiles.values()))
+            if endpoint:
+                # Prime the shared prompt cache. No MCP connection or robot action.
+                _local_vision_decision(ChatCompletionsLLM.from_args(default), "检测桌面的色块")
+                print("[local] Qwen 已就绪，推理仅使用本机 CPU。", flush=True)
+            if default.provider == "builtin":
+                print("[text-agent] 未配置云端密钥。仅启用 MCP 快捷指令。"
+                      "要使用本地模型，请运行 ./rebotarm start agent local。", file=sys.stderr)
+            if args.http_server:
+                return asyncio.run(run_http_server(default, profiles))
+            return asyncio.run(run_repl(default))
     except KeyboardInterrupt:
-        print()
         return 130
-
+    except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as exc:
+        print(f"[text-agent] {exc}", file=sys.stderr)
+        return 2
 
 
 # ============ MCP Dashboard ============
@@ -1298,25 +1605,63 @@ async def _http_call_tool(args: argparse.Namespace, payload: dict[str, Any]) -> 
 
 # ============ HTTP Server mode ============
 
-# Per-request state holder for the HTTP server
-_HTTP_STATE: dict[str, Any] = {}
+def _agent_health(profiles) -> dict[str, Any]:
+    # Expose only public names. URLs, API keys and conversations stay server-side.
+    return {
+        "ok": True, "service": "rebotarm-text-agent", "default_provider": next(iter(profiles)),
+        "providers": [{"id": key, "model": "" if key == "builtin" else profile.model}
+                      for key, profile in profiles.items()],
+    }
 
 
-async def _http_handle_chat(args: argparse.Namespace, payload: dict[str, Any]) -> dict[str, Any]:
-    """Process a single chat turn over HTTP."""
+def _tool_reply(events, name, arguments, result, via):
+    summarize = {"pick_color": _summarize_pick_color, "detect_blocks": _summarize_detect_blocks,
+                 "get_robot_status": _summarize_status, "set_gripper_opening_mm": _summarize_gripper}[name]
+    text = summarize(result).removeprefix("助手 > ")
+    events.append({"type": "tool", "name": name, "arguments": arguments, "via": via, "result": result})
+    events.append({"type": "assistant", "content": text})
+    response = {"ok": bool(result.get("ok")), "text": text, "events": events}
+    if not response["ok"]:
+        response["error"] = text
+    return response
+
+
+async def _http_handle_chat(args: argparse.Namespace, payload: dict[str, Any], profiles=None) -> dict[str, Any]:
+    """Select a preconfigured provider. Never switch to a cloud service on failure."""
+    profiles = profiles or _profiles(args)
+    provider = payload.get("provider", next(iter(profiles)))
+    if not isinstance(provider, str) or provider not in profiles:
+        return {"ok": False, "error": "所选模型未启用，请重新连接 AI 助手。", "events": []}
+    profile = profiles[provider]
+    llm = ChatCompletionsLLM.from_args(profile)
+    started = time.monotonic()
+    result = await _http_chat_turn(profile, payload, llm)
+    result["provider"] = provider
+    result["model"] = profile.model if llm.calls else ""
+    result["timing"] = {"model_ms": round(llm.elapsed_sec * 1000), "model_calls": llm.calls,
+                        "total_ms": round((time.monotonic() - started) * 1000)}
+    return result
+
+
+async def _http_chat_turn(args, payload, llm):
     user_text = str(payload.get("text") or payload.get("message") or "").strip()
     reset = bool(payload.get("reset", False))
     if not user_text:
         return {"ok": False, "error": "empty text"}
 
-    if reset or "messages" not in _HTTP_STATE:
-        _HTTP_STATE["messages"] = [{"role": "system", "content": SYSTEM_PROMPT}]
+    if reset or not hasattr(args, "messages"):
+        args.messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+    if reset and user_text == "__reset__":
+        return {"ok": True, "text": "", "events": []}
 
     events: list[dict[str, Any]] = []
     final_text = ""
 
+    try:
+        intent = _resolve_intent(user_text, llm)
+    except (ValueError, RuntimeError, TimeoutError) as exc:
+        return {"ok": False, "error": f"视觉指令未执行。{exc}", "events": []}
     async with Client(args.mcp_url) as mcp:
-        intent = _parse_builtin_intent(user_text)
         if intent is not None:
             command = intent["command"]
             parts = [command, *intent.get("args", [])]
@@ -1327,6 +1672,7 @@ async def _http_handle_chat(args: argparse.Namespace, payload: dict[str, Any]) -
                 events.append({
                     "type": "tool",
                     "name": "move_to_pose",
+                    "via": "builtin",
                     "arguments": arguments,
                     "result": result,
                 })
@@ -1336,46 +1682,38 @@ async def _http_handle_chat(args: argparse.Namespace, payload: dict[str, Any]) -
                 else:
                     final_text = f"摆姿势失败：{result.get('message', 'unknown error')}"
                 events.append({"type": "assistant", "content": final_text})
-                return {"ok": True, "text": final_text, "events": events}
-            elif command == "/detect":
+                return {"ok": bool(result.get("ok")), "text": final_text, "events": events}
+            elif command == "/status":
+                result = await _call_mcp_tool(mcp, "get_robot_status", {})
+                return _tool_reply(events, "get_robot_status", {}, result, "builtin")
+            elif command in ("/detect", "/pick"):
                 color = parts[1] if len(parts) > 1 else "auto"
-                result = await _call_mcp_tool(mcp, "detect_blocks", {"preferred_color": color})
-                events.append({"type": "assistant", "content": _summarize_detect_blocks(result)})
-                return {"ok": True, "text": _summarize_detect_blocks(result), "events": events}
-            elif command == "/pick":
-                color = parts[1] if len(parts) > 1 else "auto"
-                result = await _call_mcp_tool(mcp, "pick_color", {"color": color})
-                events.append({"type": "assistant", "content": _summarize_pick_color(result)})
-                return {"ok": True, "text": _summarize_pick_color(result), "events": events}
+                picking = command == "/pick"
+                name = "pick_color" if picking else "detect_blocks"
+                arguments = {"color" if picking else "preferred_color": color}
+                result = await _call_mcp_tool(mcp, name, arguments)
+                return _tool_reply(events, name, arguments, result, intent.get("via", "builtin"))
             elif command == "/gripper":
                 if len(parts) >= 2:
                     try:
                         opening_mm = float(parts[1])
-                        result = await _call_mcp_tool(mcp, "set_gripper_opening_mm", {"opening_mm": opening_mm})
-                        events.append({"type": "assistant", "content": _summarize_gripper(result)})
-                        return {"ok": True, "text": _summarize_gripper(result), "events": events}
+                        arguments = {"opening_mm": opening_mm}
+                        result = await _call_mcp_tool(mcp, "set_gripper_opening_mm", arguments)
+                        return _tool_reply(events, "set_gripper_opening_mm", arguments, result, "builtin")
                     except ValueError:
                         pass
 
-        if not args.api_key and urlparse(args.base_url).hostname not in ("localhost", "127.0.0.1", "::1"):
+        if not args.api_key and urlparse(args.base_url).hostname not in LOOPBACK:
             return {"ok": False, "error": "LLM API key not configured. Set DEEPSEEK_API_KEY or REBOTARM_LLM_API_KEY."}
-
-        llm = ChatCompletionsLLM(
-            base_url=args.base_url,
-            api_key=args.api_key,
-            model=args.model,
-            timeout_sec=args.timeout_sec,
-            temperature=args.temperature,
-        )
 
         mcp_tools = await mcp.list_tools()
         tools = [_mcp_tool_to_chat_tool(tool) for tool in mcp_tools]
 
-        _HTTP_STATE["messages"].append({"role": "user", "content": user_text})
+        args.messages.append({"role": "user", "content": user_text})
 
         for _ in range(max(1, int(args.max_tool_rounds))):
             try:
-                response = llm.complete(_HTTP_STATE["messages"], tools)
+                response = llm.complete(args.messages, tools)
             except Exception as exc:
                 events.append({"type": "error", "message": str(exc)})
                 return {"ok": False, "error": str(exc), "events": events}
@@ -1385,17 +1723,21 @@ async def _http_handle_chat(args: argparse.Namespace, payload: dict[str, Any]) -
             content = message.get("content") or ""
             tool_calls = message.get("tool_calls") or []
 
-            if content:
+            error = _pick_call_error(user_text, tool_calls)
+            if error:
+                args.messages.append({"role": "assistant", "content": error})
+                return {"ok": False, "error": error, "events": events}
+            if content and not _includes_pick(tool_calls):
                 events.append({"type": "assistant", "content": content})
                 final_text = content
 
             if not tool_calls:
                 if content:
-                    _HTTP_STATE["messages"].append({"role": "assistant", "content": content})
+                    args.messages.append({"role": "assistant", "content": content})
                 break
 
             assistant_message = {"role": "assistant", "content": content, "tool_calls": tool_calls}
-            _HTTP_STATE["messages"].append(assistant_message)
+            args.messages.append(assistant_message)
 
             for call in tool_calls:
                 function = call.get("function") or {}
@@ -1405,24 +1747,20 @@ async def _http_handle_chat(args: argparse.Namespace, payload: dict[str, Any]) -
 
                 if not name:
                     tool_result = {"ok": False, "message": "LLM emitted a tool call without a name."}
-                elif args.yes is False and name in MOTION_TOOLS:
-                    # In HTTP mode, always run motion tools (auto-yes by default)
-                    tool_result = await _call_mcp_tool(mcp, name, arguments)
                 else:
                     tool_result = await _call_mcp_tool(mcp, name, arguments)
 
-                events.append({
-                    "type": "tool",
-                    "name": name,
-                    "arguments": arguments,
-                    "result": tool_result,
-                })
-
-                _HTTP_STATE["messages"].append({
+                args.messages.append({
                     "role": "tool",
                     "tool_call_id": tool_call_id,
                     "content": _compact_json(tool_result, limit=args.result_chars),
                 })
+                if name == "pick_color" or (llm.local_qwen and name in (
+                    "get_robot_status", "set_gripper_opening_mm", "detect_blocks"
+                )):
+                    return _tool_reply(events, name, arguments, tool_result, "llm")
+                events.append({"type": "tool", "name": name, "arguments": arguments,
+                               "via": "llm", "result": tool_result})
         else:
             events.append({"type": "info", "message": "工具调用轮次已到上限。"})
 
@@ -1431,6 +1769,8 @@ async def _http_handle_chat(args: argparse.Namespace, payload: dict[str, Any]) -
 
 class _ChatHTTPHandler(BaseHTTPRequestHandler):
     server_args: argparse.Namespace = None  # set in run_http_server
+    profiles: dict[str, argparse.Namespace] = {}
+    chat_lock = threading.Lock()
 
     def log_message(self, format, *args):  # noqa: A002
         sys.stderr.write("[text-agent-http] " + (format % args) + "\n")
@@ -1460,7 +1800,7 @@ class _ChatHTTPHandler(BaseHTTPRequestHandler):
         if self.path == "/" or self.path == "/dashboard":
             self._write_html(200, _MCP_DASHBOARD_HTML.encode("utf-8"))
         elif self.path == "/health":
-            self._write_json(200, {"ok": True, "service": "rebotarm-text-agent"})
+            self._write_json(200, _agent_health(self.profiles))
         elif self.path == "/tools":
             result = asyncio.run(_http_list_tools(self.server_args))
             self._write_json(200, result)
@@ -1481,7 +1821,13 @@ class _ChatHTTPHandler(BaseHTTPRequestHandler):
 
         try:
             if self.path == "/chat":
-                result = asyncio.run(_http_handle_chat(self.server_args, payload))
+                if not self.chat_lock.acquire(blocking=False):
+                    self._write_json(200, {"ok": False, "error": "上一条指令仍在执行，本次未重复发送。"})
+                    return
+                try:
+                    result = asyncio.run(_http_handle_chat(self.server_args, payload, self.profiles))
+                finally:
+                    self.chat_lock.release()
             elif self.path == "/register_tool":
                 result = asyncio.run(_http_register_tool(payload))
             elif self.path == "/unregister_tool":
@@ -1495,14 +1841,15 @@ class _ChatHTTPHandler(BaseHTTPRequestHandler):
         self._write_json(200, result)
 
 
-async def run_http_server(args: argparse.Namespace) -> int:
+async def run_http_server(args: argparse.Namespace, profiles) -> int:
     host = str(getattr(args, "http_host", "0.0.0.0"))
     port = int(getattr(args, "http_port", 8082))
 
     _ChatHTTPHandler.server_args = args
+    _ChatHTTPHandler.profiles = profiles
     httpd = ThreadingHTTPServer((host, port), _ChatHTTPHandler)
     print(f"[text-agent-http] listening on http://{host}:{port}/ (dashboard) /chat (llm) /tools (list) /call_tool (invoke) /register_tool /unregister_tool", flush=True)
-    print(f"[text-agent-http] MCP={args.mcp_url} model={args.model}", flush=True)
+    print("[text-agent-http] models:", _agent_health(profiles)["providers"], flush=True)
 
     loop = asyncio.get_event_loop()
 
@@ -1516,6 +1863,7 @@ async def run_http_server(args: argparse.Namespace) -> int:
         pass
     finally:
         httpd.shutdown()
+        httpd.server_close()
         serve_task.cancel()
     return 0
 

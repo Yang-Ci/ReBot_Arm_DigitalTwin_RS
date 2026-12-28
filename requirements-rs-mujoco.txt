@@ -1,4 +1,6 @@
 mujoco>=3.10,<4
+onnxruntime>=1.20,<2
+opencv-python-headless>=4.10,<5
 numpy>=2.3,<3; python_version >= "3.11"
 numpy>=2.1,<2.3; python_version < "3.11"
 scipy>=1.16,<2; python_version >= "3.11"

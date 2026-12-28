@@ -53,6 +53,37 @@ test('TCP drag keeps its label and exposes the on/off state to the toolbar', () 
   }
 });
 
+test('releasing a raised TCP preserves the view until the next automatic motion', () => {
+  const THREE = require('../public/lib/three-r128.min.js');
+  const surface = { addEventListener() {} };
+  const camera = new THREE.PerspectiveCamera(46, 1.5, 0.01, 20);
+  camera.position.set(1.30, 0.635, -0.524);
+  const target = new THREE.Vector3(0.2, 0.15, 0);
+  const s = {
+    THREE, els: { dragMarker: surface }, viewSize: new THREE.Vector2(),
+    renderer: { getSize: size => size.set(900, 600) },
+    tcpGizmo: { extent: () => 120 }, tcpMarker: { position: target.clone() },
+    dragMode: true, draggingTcp: true, dragMoved: true, dragSettling: false,
+    holdDragView: false, rosMotionActive: false, teachingPlayback: null, moveStart: 0,
+    dragPointerId: 1, dragCommandAngles: {}, dragTarget: {}, dragConstraint: null, simulationFeedbackDriven: true,
+    kinematics: { step: () => ({ reached: true }) }, dragReached: r => r.reached,
+    releaseDragPointer() { s.draggingTcp = false; }, invalidateScene() {}, finishDrag() {}
+  };
+  vm.runInNewContext(source.slice(source.indexOf('  function createOrbit('), source.lastIndexOf('})();')) +
+    source.slice(source.indexOf('  function endTcpDrag('), source.indexOf('  function updateDragMarker(')), s);
+  const orbit = s.createOrbit(camera, surface, target);
+  orbit.update();
+  camera.updateMatrixWorld();
+  const before = camera.position.clone();
+  s.tcpMarker.position.y = 0.54;
+  s.endTcpDrag({ pointerId: 1 });
+  orbit.update();
+  assert.ok(camera.position.distanceTo(before) < 1e-10);
+  s.rosMotionActive = true;
+  orbit.update();
+  assert.ok(camera.position.distanceTo(before) > 0.01);
+});
+
 test('Stop is hidden on load, during manual TCP drag, teaching capture and feedback', () => {
   const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
   assert.match(html, /<button\b[^>]*id="stop-path"[^>]*\bhidden\b/);

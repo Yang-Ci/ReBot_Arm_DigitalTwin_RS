@@ -11,7 +11,7 @@ class BrowserCustomEvent extends Event {
   }
 }
 
-function consoleFixture(target, withPlacementHooks = false, search = '') {
+function consoleFixture(target, withPlacementHooks = false, search = '', withTeaching = false) {
   const elements = new Map();
   const listeners = new Map();
   function element(id) {
@@ -84,19 +84,24 @@ function consoleFixture(target, withPlacementHooks = false, search = '') {
     setTimeout, clearTimeout, requestAnimationFrame() { return 1; }, cancelAnimationFrame() {},
     WebSocket: TestSocket
   });
+  if (withTeaching) loadTeachingSimulator(context);
   for (const name of ['rebot-ros-client.js', 'rebot-ros-ui.js']) {
     const filename = path.join(__dirname, '../public/js/ros', name);
     let source = fs.readFileSync(filename, 'utf8');
     if (name === 'rebot-ros-ui.js' && withPlacementHooks) {
       source = source.replace(/\n\}\)\(\);\s*$/, `
         window.__placementTest = {
+          handleVisionDetections, handleMujocoObjectStates, chooseVisionTarget, sameYoloObservation, runDiagnostics,
+          runVisionPickDemo, runVisionPlaceDemo, handleSimAnimationEvent, confirmPlacedObject,
+          stopWebPlayback, waitForPostGraspFeedback, verifyVisionLift,
           safelyPlaceVisionTarget, moveToPoseViaIkTrajectory, buildVisionCarryOffset, buildVisionPickPlan, buildVisionTransitRoute,
           getCurrentRosPositions, buildSmoothJointMovePoints, runTeachingReplayOnRos, runVisionMoveStep, publishTeachingReplayGripper, publishGripper, forwardJointBatch, forwardSimCommand,
           getVlim, getSliderDampingMs, getTrajectoryDuration, gripperJointFeedback, sendTrajectory, replayTrajectoryLowLevel,
           executeCurrentPoseCommand, buildZeroToCurrentPosePoints,
           setMocks(m) {
             if (m.move) runVisionMoveStep = m.move;
-            if (m.detect) waitForNewVisionTarget = m.detect;
+            if (m.detect) waitForPostGraspFeedback = m.detect;
+            if (m.observe) waitForFreshVisionTarget = m.observe;
             if (m.tcp) getVisionGraspTcpPosition = m.tcp;
             if (m.support) waitForStableTableSupport = m.support;
             if (m.grip) commandGripperAndWait = m.grip;
@@ -132,6 +137,220 @@ function consoleFixture(target, withPlacementHooks = false, search = '') {
     frame(ms) { clock += ms; const queued = [...frames.values()]; frames.clear(); queued.forEach(callback => callback(clock)); },
     advance(ms) { clock += ms; } };
 }
+
+// Use the actual replay lifecycle and model setters. A setAngles spy alone
+// cannot detect feedback rejected between the ROS callback and the model.
+function loadTeachingSimulator(context) {
+  context.THREE = require('../public/lib/three-r128.min.js');
+  Object.assign(context.window, {
+    THREE: context.THREE, createJointCallouts() {}, createTcpKinematics() {},
+    createTcpGizmo() {}, RebotWristCamera() {}, dispatchEvent() {}
+  });
+  const filename = path.join(__dirname, '../public/js/rebot-sim.js');
+  const source = fs.readFileSync(filename, 'utf8').replace('  init();', `
+    scene = new THREE.Scene();
+    robot = new THREE.Group();
+    ghostRobot = new THREE.Group();
+    targetGhost = new THREE.Group();
+    jointControls = { update() {}, setTargets(q) { window.targets = q; } };
+    syncGhostToRobot();
+    setGhostDisplay(false);
+    els.showGhost.checked = true;
+    els.showGhost.addEventListener('change', updateGhostVisibility);
+    els.teachReplay.addEventListener('click', replayTeaching);
+    window.drawReplay = () => { updateTeachingPlayback(performance.now()); updateGhostVisibility(); };
+    window.applyPreset = applyPreset;
+    window.ghostAngles = ghostAngles;
+    mujocoSceneGroup = new THREE.Group();
+    mujocoSceneGroup.add(createTaskSpace());
+    window.taskObjects = taskObjects;
+    window.contactMarkers = contactMarkers;
+    tableContactMarker = window.contactMarker = new THREE.Mesh(new THREE.SphereGeometry(.007), new THREE.MeshBasicMaterial());
+    tableContactMarker.visible = false;
+    setDragStatus('idle');
+    // Exercise the production drag, feedback and release paths with known
+    // IK increments, independently of the viewport projection.
+    window.dragStep = (settle = false) => {
+      if (!draggingTcp && !dragSettling) {
+        emitCommand({ type: 'tcp-drag-start' });
+        dragCommandAngles = { ...currentAngles };
+        kinematics = { step: q => ({ angles: { ...q, joint1: q.joint1 + 0.25 } }) };
+      }
+      draggingTcp = !settle;
+      dragSettling = settle;
+      advanceDrag(0.016, settle ? 'drag-settle' : 'drag');
+    };
+    window.releaseTcp = () => {
+      draggingTcp = dragSettling = false;
+      commitTcpDragTarget();
+    };
+  `);
+  vm.runInContext(source, context, { filename });
+}
+
+function simulationReplayFixture() {
+  const f = consoleFixture('simulation', true, '', true);
+  f.client.connect('ws://sim-host:9090');
+  const socket = f.sockets[0];
+  socket.open();
+  socket.receive({ op: 'publish', topic: '/rebot_arm_rs_sim/arm_status',
+    msg: { mode: 'fake_rs_pos_vel', enabled: true, state_machine: 'IDLE' } });
+  const sim = f.window.reBotSim;
+  sim.importTeachingText(JSON.stringify({
+    format: 'rebotarm_rs_teach_v1',
+    joint_names: ['joint1', 'joint2', 'joint3', 'joint4', 'joint5', 'joint6'],
+    waypoints: [0, 1].map(sec => ({
+      time_from_start: { sec, nanosec: 0 }, positions: [sec * 0.6, 0, 0, 0, 0, 0],
+      gripper_position: 0.04 * sec
+    }))
+  }));
+  const feedback = (joint, finger, topic = 'mujoco/joint_states') => socket.receive({
+    op: 'publish', topic: '/rebot_arm_rs_sim/' + topic,
+    msg: { name: ['joint1', 'gripper_joint1'], position: [joint, finger] }
+  });
+  return { ...f, sim, socket, feedback };
+}
+
+test('mirrored teaching draws measured joints throughout replay, including after a feedback gap', async () => {
+  const f = simulationReplayFixture();
+  let progress, finish;
+  f.placement.setMocks({ trajectory: (_, label, options) => {
+    progress = options.onProgress;
+    return new Promise(resolve => { finish = resolve; });
+  } });
+  f.feedback(0, 0);
+  f.placement.forwardSimCommand({ type: 'joint', source: 'slider', name: 'joint1', value: 0.5 });
+  f.click('teach-replay');
+  progress(500);
+  const sent = f.socket.sent.length;
+  f.feedback(0.13, 0.009);
+  f.feedback(0.48, 0.02, 'joint_states');
+  f.window.drawReplay();
+  assert.equal(f.sim.getAngles().joint1, 0.13);
+  assert.ok(Math.abs(f.sim.getAngles().gripper - 0.018) < 1e-10);
+  assert.equal(f.sim.isGhostVisible(), true);
+  assert.equal(f.window.ghostAngles.joint1, 0.6);
+  assert.equal(f.window.ghostAngles.gripper, 0.04);
+  assert.equal(f.socket.sent.length, sent);
+  f.advance(601);
+  progress(800);
+  f.feedback(0.3, 0.01, 'joint_states');
+  assert.equal(f.sim.getAngles().joint1, 0.3);
+  assert.equal(f.sim.isTeachingReplayActive(), true);
+  f.feedback(0.25, 0.012);
+  f.window.drawReplay();
+  assert.equal(f.sim.getAngles().joint1, 0.25);
+  finish(true);
+  await new Promise(resolve => setImmediate(resolve));
+  f.window.drawReplay();
+  assert.equal(f.sim.isTeachingReplayActive(), false);
+  assert.equal(f.sim.getAngles().joint1, 0.25);
+  assert.equal(f.sim.isGhostVisible(), true);
+  f.feedback(0.6, 0.02);
+  assert.equal(f.sim.isGhostVisible(), false);
+  assert.equal(f.window.targets, null);
+});
+
+test('low-level teaching keeps its clock when mirroring is toggled and stops cleanly', async () => {
+  const f = simulationReplayFixture();
+  let tick;
+  f.window.setTimeout = callback => { tick = callback; };
+  f.window.clearTimeout = () => {};
+  f.feedback(0, 0);
+  f.click('teach-replay');
+  f.feedback(0.09, 0.007);
+  assert.equal(f.sim.getAngles().joint1, 0.09);
+  f.change('ros-mirror', false);
+  assert.equal(f.sim.isGhostVisible(), false);
+  f.advance(650);
+  tick();
+  await new Promise(resolve => setImmediate(resolve));
+  f.window.drawReplay();
+  assert.equal(f.sim.isTeachingReplayActive(), true);
+  assert.ok(Math.abs(f.sim.getAngles().joint1 - 0.3) < 0.025);
+  f.change('ros-mirror', true);
+  f.feedback(0.22, 0.01);
+  f.window.drawReplay();
+  assert.equal(f.sim.getAngles().joint1, 0.22);
+  assert.equal(f.sim.isGhostVisible(), true);
+  assert.equal(f.window.ghostAngles.joint1, 0.6);
+  f.click('stop-path');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.sim.isTeachingReplayActive(), false);
+  assert.equal(f.sim.isGhostVisible(), false);
+  f.feedback(0.23, 0.01);
+  assert.equal(f.sim.getAngles().joint1, 0.23);
+});
+
+test('replaying from the endpoint restores the target when the arm moves away, until disconnect', async () => {
+  const f = simulationReplayFixture();
+  let finish;
+  f.placement.setMocks({ trajectory: () => new Promise(resolve => { finish = resolve; }) });
+  f.feedback(0.6, 0.02);
+  f.click('teach-replay');
+  assert.equal(f.sim.isGhostVisible(), false);
+  f.feedback(0.3, 0.01);
+  assert.equal(f.sim.isGhostVisible(), true);
+  f.change('toggle-ghost', false);
+  f.feedback(0.2, 0.008);
+  assert.equal(f.sim.isGhostVisible(), false);
+  f.change('toggle-ghost', true);
+  assert.equal(f.sim.isGhostVisible(), true);
+  assert.equal(f.window.ghostAngles.joint1, 0.6);
+  f.feedback(0.59, 0.019);
+  assert.equal(f.sim.isGhostVisible(), false);
+  f.feedback(0.6, 0.01);
+  assert.equal(f.sim.isGhostVisible(), true);
+  f.client.disconnect();
+  assert.equal(f.sim.isGhostVisible(), false);
+  finish(false);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.sim.isTeachingReplayActive(), false);
+});
+
+test('a preset keeps its accepted endpoint through feedback, a second click and the settling timeout', async () => {
+  const f = simulationReplayFixture();
+  let finish, expire;
+  f.window.setTimeout = callback => { expire = callback; return 1; };
+  f.window.clearTimeout = () => {};
+  f.placement.setMocks({ trajectory: () => new Promise(resolve => { finish = resolve; }) });
+  f.feedback(0, 0);
+  f.window.applyPreset('left');
+  f.feedback(-0.1, 0.01);
+  f.window.applyPreset('right');
+  f.feedback(-0.2, 0.02);
+  assert.equal(f.sim.isGhostVisible(), true);
+  assert.equal(f.sim.getAngles().joint1, -0.2);
+  assert.equal(f.window.ghostAngles.joint1, -Math.PI / 6);
+  assert.equal(f.window.ghostAngles.gripper, 0.09);
+  finish(true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.sim.isGhostVisible(), true);
+  expire();
+  assert.equal(f.sim.isGhostVisible(), false);
+  assert.equal(f.window.targets, null);
+});
+
+test('offline teaching draws the endpoint and keeps ownership of the local animation', () => {
+  const f = simulationReplayFixture();
+  f.client.disconnect();
+  const count = f.socket.sent.length;
+  f.click('teach-replay');
+  f.advance(650);
+  f.window.drawReplay();
+  const current = f.sim.getAngles().joint1;
+  assert.ok(Math.abs(current - 0.3) < 1e-10);
+  assert.equal(f.sim.isGhostVisible(), true);
+  assert.equal(f.window.ghostAngles.joint1, 0.6);
+  f.sim.setAngles({ joint1: 0.45 }, { source: 'ros' });
+  assert.equal(f.sim.getAngles().joint1, current);
+  f.advance(600);
+  f.window.drawReplay();
+  assert.equal(f.sim.getAngles().joint1, 0.6);
+  assert.equal(f.sim.isGhostVisible(), false);
+  assert.equal(f.sim.isTeachingReplayActive(), false);
+  assert.equal(f.socket.sent.length, count);
+});
 
 test('an invalid address never reuses an earlier endpoint or locks the form', () => {
   const ui = consoleFixture('simulation');
@@ -243,6 +462,51 @@ test('camera deep link uses the ordinary ROS bridge with control locked and no a
   assert.equal(element('ros-control-enable').checked, false);
   sockets[0].open();
   assert(sockets[0].sent.every(m => m.op === 'subscribe'));
+  client.disconnect();
+});
+
+test('simulation streams overhead and wrist independently, preferring JPEG when available', async () => {
+  const f = consoleFixture('simulation', true);
+  const { client, sockets, element, change, showPreview } = f;
+  const wrist = '/rebot_arm_rs_sim/mujoco/wrist_rgb/image_raw';
+  const compressed = wrist + '/compressed';
+  client.getRosTopics = async () => ({ topics: [compressed], types: ['sensor_msgs/msg/CompressedImage'] });
+  client.getRosServices = async () => ({ services: [] });
+  client.connect('ws://sim-host:9090');
+  sockets[0].open();
+  showPreview(true);
+  showPreview(true, 'ros-camera2-canvas');
+  const [, overhead, raw] = sockets;
+  overhead.open();
+  raw.open();
+  assert.equal(overhead.sent[0].topic, '/rebot_arm_rs_sim/mujoco/overhead_rgb/image_raw');
+  assert.equal(raw.sent[0].topic, wrist);
+  assert.equal(raw.sent[0].type, 'sensor_msgs/msg/Image');
+  await f.placement.runDiagnostics();
+  assert.equal(raw.readyState, 3);
+  const jpeg = sockets.at(-1);
+  jpeg.open();
+  assert.equal(jpeg.sent[0].topic, compressed);
+  assert.equal(jpeg.sent[0].type, 'sensor_msgs/msg/CompressedImage');
+  assert.equal(jpeg.sent[0].queue_length, 1);
+  f.placement.handleMujocoObjectStates({ data: JSON.stringify({ objects: [], wrist_camera_model: 'd435i' }) });
+  assert.match(element('ros-camera2-name').textContent, /D435i/);
+  assert.equal(overhead.readyState, 1);
+  element('ros-vision-overlay').disabled = false;
+  change('ros-vision-overlay', true);
+  const annotated = sockets.at(-1);
+  annotated.open();
+  assert.equal(annotated.sent[0].topic, '/rebot_arm_rs_sim/vision/color_blocks/image/compressed');
+  assert.equal(jpeg.readyState, 1);
+  change('ros-wrist-visible', false);
+  assert.equal(jpeg.readyState, 3);
+  assert.equal(element('camera-secondary').hidden, true);
+  assert.equal(annotated.readyState, 1);
+  change('ros-wrist-visible', true);
+  sockets.at(-1).open();
+  assert.equal(sockets.at(-1).sent[0].topic, compressed);
+  change('camera-window-visible', false);
+  assert(sockets.slice(1).every(socket => socket.readyState === 3));
   client.disconnect();
 });
 
@@ -602,6 +866,210 @@ test('simulation gripper follows each actual opening and closing sample while a 
   assert(Math.abs(gripperAnimations.at(-1).width - 0.02) < 1e-9);
 });
 
+const yoloRed = {
+  source: 'yolo-rgbd', color: 'red', name: 'red_cube', x: .24, y: -.30, z: .1225,
+  width_m: .045, height_m: .045, confidence: .85, grasp_yaw_rad: 0
+};
+
+function visionFrame(target = yoloRed, overrides = {}) {
+  return { data: JSON.stringify({
+    source: 'yolo-rgbd', status: 'ok', age_sec: 0.2, stamp_ms: 100000,
+    detections: target ? [target] : [], ...overrides
+  }) };
+}
+
+test('a held part outside the detection list is explained without inventing a target', () => {
+  const f = simulationReplayFixture();
+  f.element('ros-vision-color').value = 'red';
+  f.placement.handleMujocoObjectStates({ data: JSON.stringify({
+    simulation_mode: 'physics', objects: [{ name: 'red_cube', position: [.24, -.3, .21], grasped: true }]
+  }) });
+  f.placement.handleVisionDetections(visionFrame(null));
+  assert.equal(f.element('ros-vision-status').textContent, 'camera.heldMissing');
+  assert.equal(f.placement.chooseVisionTarget('red'), null);
+  f.placement.handleVisionDetections(visionFrame(null, { status: 'stale_frame' }));
+  assert.equal(f.element('ros-vision-status').textContent, 'camera.yoloStale');
+  f.client.disconnect();
+});
+
+test('simulation requires fresh RGB-D measurements, even when physics knows where the part is', async () => {
+  const { placement: p, element, advance } = consoleFixture('simulation', true);
+  p.handleMujocoObjectStates({data: JSON.stringify({objects: [{name: 'red_cube', position: [.24, -.3, .1225]}]})});
+  assert.equal(p.chooseVisionTarget('red'), null);
+  p.handleVisionDetections(visionFrame(yoloRed, {source: 'rs_mujoco_object_states'}));
+  assert.equal(p.chooseVisionTarget('red'), null);
+  assert.equal(element('ros-vision-status').textContent, 'camera.yoloOld');
+  for (const invalid of [{source: 'ground-truth'}, {x: NaN}, {confidence: 0}, {grasp_yaw_rad: null}]) {
+    p.handleVisionDetections(visionFrame({...yoloRed, ...invalid}));
+    assert.equal(p.chooseVisionTarget('red'), null);
+  }
+  p.handleVisionDetections(visionFrame());
+  assert.equal(p.chooseVisionTarget('red').x, .24);
+  assert.equal(p.chooseVisionTarget('yellow'), null);
+  advance(1310);
+  p.handleVisionDetections(visionFrame()); // same capture, replayed
+  assert.equal(p.chooseVisionTarget('red'), null);
+  assert.equal(element('ros-vision-target').textContent, '--');
+  p.handleVisionDetections(visionFrame(null, {status: 'model_error'}));
+  assert.equal(element('ros-vision-overlay').disabled, true);
+  assert.equal(element('ros-vision-status').textContent, 'camera.yoloModelError');
+  assert.equal(p.chooseVisionTarget('red'), null);
+});
+
+test('YOLO annotated and raw previews switch sockets without reconnecting control', () => {
+  const f = consoleFixture('simulation', true);
+  f.client.connect('ws://sim-host:9090');
+  const [control] = f.sockets;
+  control.open();
+  f.element('ros-vision-overlay').checked = true;
+  f.showPreview(true);
+  f.sockets[1].open();
+  f.placement.handleVisionDetections(visionFrame());
+  const annotated = f.sockets[2];
+  annotated.open();
+  assert.equal(annotated.sent[0].topic, '/rebot_arm_rs_sim/vision/color_blocks/image/compressed');
+  f.placement.handleVisionDetections(visionFrame(null, {status: 'stale_frame'}));
+  assert.equal(f.sockets.length, 3);
+  f.change('ros-vision-overlay', false);
+  f.sockets[3].open();
+  assert.equal(f.sockets[3].sent[0].topic, '/rebot_arm_rs_sim/mujoco/overhead_rgb/image_raw');
+  assert.equal(f.client.socket, control);
+  f.client.disconnect();
+});
+
+test('a lifted object must be held by both fingers and clear of the table', () => {
+  const {verifyVisionLift: verify} = consoleFixture('simulation', true).placement;
+  const feedback = {...yoloRed, z: .23, source: 'mujoco_feedback', table_contact: false, grasped: true};
+  assert(verify(yoloRed, feedback).ok);
+  for (const change of [{grasped: false}, {table_contact: true}, {grasped: null}, {source: 'yolo-rgbd'}, {z: .125}, {x: .28}]) {
+    assert(!verify(yoloRed, {...feedback, ...change}).ok);
+  }
+});
+
+test('YOLO reobservations enforce position, height and symmetry limits', () => {
+  const {sameYoloObservation: same} = consoleFixture('simulation', true).placement;
+  const red = yoloRed;
+  assert(same(red, {...red, x:.26, grasp_yaw_rad: Math.PI / 2}));
+  for (const bad of [{color:'blue'}, {x:.266}, {z:.129}, {grasp_yaw_rad:.36}]) {
+    assert(!same(red, {...red, ...bad}));
+  }
+  const blue = {...red, color:'blue'};
+  assert(same(blue, {...blue, grasp_yaw_rad:Math.PI}));
+  assert(!same(blue, {...blue, grasp_yaw_rad:Math.PI / 2}));
+  const yellow = {...red, color:'yellow'};
+  assert(same(yellow, {...yellow, grasp_yaw_rad:.73}));
+});
+
+for (const condition of ['occlusion', 'moved', 'expired', 'cancelled', 'missing']) {
+  test('YOLO pick stops before descent on ' + condition, async () => {
+    const f = consoleFixture('simulation', true);
+    const p = f.placement;
+    const moves = [], gripper = [];
+    if (condition !== 'missing') p.handleVisionDetections(visionFrame());
+    let updated = false;
+    p.setMocks({
+      allow: () => true,
+      grip: async width => gripper.push(width),
+      move: async (pose, duration, label, options) => {
+        moves.push(pose.position);
+        assert.equal(options.strictIk, true);
+        f.advance(moves.length === 2 ? 4000 : 1200);
+      },
+      sleep: async ms => {
+        f.advance(ms);
+        if (!updated && !['occlusion', 'missing'].includes(condition)) {
+          updated = true;
+          if (condition === 'cancelled') return p.stopWebPlayback();
+          f.advance(300);
+          const x = condition === 'moved' ? .30 : .246;
+          p.handleVisionDetections(visionFrame({...yoloRed, x}, {stamp_ms:101550}));
+        }
+      }
+    });
+    await p.runVisionPickDemo('red');
+    assert.equal(moves.length, condition === 'missing' ? 0 : condition === 'expired' ? 2 : 1);
+    if (moves.length) assert.equal(moves[0].z, .30);
+    if (moves[1]) assert.equal(moves[1].x, .246);
+    assert.deepEqual(gripper, condition === 'missing' ? [] : [.1]);
+    const errors = { missing:'yoloLost', cancelled:'yoloStopped', moved:'yoloMoved', expired:'yoloExpired', occlusion:'yoloOccluded' };
+    assert.equal(f.element('ros-vision-message').textContent, 'msg.' + errors[condition]);
+    assert.equal(f.window.reBotSim.rosMotionActive, false);
+  });
+}
+
+test('an Agent hold blocks a second pick and places at the measured origin before reobserving', async () => {
+  const { placement: p, element } = consoleFixture('simulation', true);
+  const moves = [], widths = [];
+  p.setMocks({
+    allow: () => true,
+    move: async (pose, duration, label, options) => {
+      assert.equal(options.strictIk, true);
+      moves.push(pose.position);
+    },
+    grip: async width => widths.push(width),
+    observe: async () => yoloRed,
+    support: async () => true
+  });
+  p.handleSimAnimationEvent({ data: JSON.stringify({event: 'attach_object', target: yoloRed}) });
+  await p.runVisionPickDemo('blue');
+  assert.equal(element('ros-vision-message').textContent, 'msg.yoloHolding');
+  assert.deepEqual(widths, []);
+  assert.deepEqual(moves, []);
+  await p.runVisionPlaceDemo();
+  assert.deepEqual(widths, [.1]);
+  assert.equal(moves[1].x, yoloRed.x);
+  assert.equal(moves[1].y, yoloRed.y);
+  assert.equal(moves.at(-1).z, .3);
+  assert.equal(element('ros-vision-message').textContent, 'msg.yoloPlaced');
+  await p.runVisionPlaceDemo();
+  assert.deepEqual(widths, [.1]);
+});
+
+test('storage needs a new view of the upright part near its destination', async () => {
+  const { placement: p } = consoleFixture('simulation', true);
+  const cylinder = { ...yoloRed, name: 'yellow_cylinder', color: 'yellow', x: .33, y: -.20, z: .126 };
+  const plan = p.buildVisionPickPlan(cylinder);
+  assert.equal(plan.storagePick, false);
+  assert.equal(plan.tiltedGrasp, true);
+  assert(Math.abs(plan.graspPose.orientation.y - Math.sin(32.5 * Math.PI / 180)) < 1e-9);
+  const zone = { x: .49, y: .16, z: .126 };
+  const stored = { ...cylinder, ...zone };
+  for (const result of [null, { ...stored, x: .52 }, { ...stored, z: .120 }]) {
+    p.setMocks({ move: async () => {}, observe: async () => result });
+    await assert.rejects(p.confirmPlacedObject('yellow', zone, 2), /yoloPlaceLost/);
+  }
+  p.setMocks({ observe: async () => stored });
+  await p.confirmPlacedObject('yellow', zone, 2);
+});
+
+test('post-grasp feedback cannot provide a target for a new pick', async () => {
+  const f = consoleFixture('simulation', true);
+  const p = f.placement;
+  p.setMocks({ sleep: async ms => {
+    f.advance(ms);
+    p.handleMujocoObjectStates({data: JSON.stringify({objects: [{name: 'red_cube', position: [.24, -.3, .2]}]})});
+  } });
+  const lifted = await p.waitForPostGraspFeedback('red', 400);
+  assert.equal(lifted.z, .2);
+  assert.equal(lifted.source, 'mujoco_feedback');
+  assert.equal(p.chooseVisionTarget('red'), null);
+});
+
+test('lift verification waits through a delayed render and rejects old scene samples', async () => {
+  const f = consoleFixture('simulation', true);
+  const p = f.placement;
+  const publish = z => p.handleMujocoObjectStates({ data: JSON.stringify({
+    simulation_mode: 'physics', objects: [{ name: 'yellow_cylinder', position: [.33, -.2, z],
+      grasped: true, table_contact: false }]
+  }) });
+  publish(.126);
+  p.setMocks({ sleep: async () => { f.advance(650); publish(.23); } });
+  const lifted = await p.waitForPostGraspFeedback('yellow', 1200);
+  assert.equal(lifted.z, .23);
+  p.setMocks({ sleep: async () => { f.advance(10); publish(.24); f.advance(600); } });
+  assert.equal(await p.waitForPostGraspFeedback('yellow', 1200), null);
+});
+
 test('vision motion steps do not publish target markers', async () => {
   const { client, placement } = consoleFixture('simulation', true);
   let markers = 0, motions = 0;
@@ -630,38 +1098,167 @@ test('stored simulation objects use reachable approach, grasp and lift poses', (
   assert.equal(consoleFixture('hardware', true).placement.buildVisionPickPlan(target).storagePick, false);
 });
 
-test('simulation drag release blends all joints into live feedback and can be interrupted', () => {
-  const { client, placement, displayed, setVisual, frame } = consoleFixture('simulation', true);
-  client.connected = true;
+test('mirrored TCP input, settling and release never replace contact feedback with an IK pose', () => {
+  const f = simulationReplayFixture();
   const commands = [];
-  client.publishJointCommand = (name, value) => commands.push({ name, value });
-  placement.setMocks({ allow: () => true });
-  const names = Array.from({ length: 6 }, (_, i) => `joint${i + 1}`);
-  const positions = (value) => names.map(() => value);
-  const joints = (value) => Object.fromEntries(names.map(name => [name, value]));
-  const deliver = client._subscriptions.get('/rebot_arm_rs_sim/mujoco/joint_states').callback;
-  deliver({ name: names, position: positions(0.2) });
-  setVisual(joints(1));
-  placement.forwardJointBatch({ joints: joints(1), source: 'tcp-drag-commit', handoffToFeedback: true });
-  assert.deepEqual(commands.map(command => command.name), names);
-  assert(commands.every(command => command.value === 1));
-  const count = displayed.length;
-  deliver({ name: names, position: positions(0.3) });
-  assert.equal(displayed.length, count);
-  frame(175);
-  assert(Math.abs(displayed.at(-1).joint1 - 0.65) < 1e-9);
-  deliver({ name: names, position: positions(0.4) });
-  frame(175);
-  assert(Math.abs(displayed.at(-1).joint1 - 0.4) < 1e-9);
-  deliver({ name: names, position: positions(0.5) });
-  assert.equal(displayed.at(-1).joint1, 0.5);
+  f.client.publishJointCommand = (name, value) => commands.push({ name, value });
+  f.feedback(0, 0.01);
+  f.window.dragStep();
+  assert.equal(f.sim.getAngles().joint1, 0);
+  f.feedback(0.12, 0.02);
+  assert.equal(f.sim.getAngles().joint1, 0.12);
+  assert.equal(f.sim.getAngles().gripper, 0.04);
+  f.advance(40);
+  f.window.dragStep(true);
+  f.feedback(0.09, 0.02); // a contact has pushed the real simulation back
+  assert.equal(f.sim.getAngles().joint1, 0.09);
+  f.window.releaseTcp();
+  f.frame(175);
+  assert.equal(f.sim.getAngles().joint1, 0.09);
+  f.feedback(0.16, 0.02);
+  f.frame(175);
+  assert.equal(f.sim.getAngles().joint1, 0.16);
+  assert.deepEqual(commands.filter(c => c.name === 'joint1').map(c => c.value), [0.25, 0.5, 0.5]);
+  assert.deepEqual(commands.slice(-6).map(c => c.name), ['joint1', 'joint2', 'joint3', 'joint4', 'joint5', 'joint6']);
+  assert.equal(commands.length, 18); // no echoed feedback or gripper command
+  f.window.dragStep();
+  assert.equal(commands.at(-6).value, 0.16 + 0.25);
+});
 
-  setVisual(joints(1));
-  placement.forwardJointBatch({ joints: joints(1), source: 'tcp-drag-commit', handoffToFeedback: true });
-  placement.forwardSimCommand({ type: 'tcp-drag-start' });
-  const beforeFrame = displayed.length;
-  frame(175);
-  assert.equal(displayed.length, beforeFrame);
+test('the drag rate limit keeps each six-joint pose together even if writes take time', () => {
+  const f = simulationReplayFixture();
+  f.feedback(0, 0);
+  const names = [];
+  f.client.publishJointCommand = name => {
+    names.push(name);
+    if (names.length <= 6) f.advance(1);
+  };
+  f.window.dragStep();
+  f.advance(8);
+  f.window.dragStep(); // 14 ms after the beginning of the first step
+  assert.equal(names.length, 6);
+  f.advance(3);
+  f.window.dragStep(); // 17 ms after the beginning but only 12 ms after J6
+  assert.equal(names.length, 12);
+  assert.deepEqual(names.slice(6), names.slice(0, 6));
+});
+
+test('a mirrored drag can fall back to the driver, and unmirrored dragging retains local IK', () => {
+  const f = simulationReplayFixture();
+  f.feedback(0, 0);
+  f.window.dragStep();
+  f.advance(601);
+  f.feedback(0.14, 0.01, 'joint_states');
+  assert.equal(f.sim.getAngles().joint1, 0.14);
+  f.window.releaseTcp();
+  f.change('ros-mirror', false);
+  f.window.dragStep();
+  f.feedback(0.1, 0.02);
+  assert.equal(f.sim.getAngles().joint1, 0.14 + 0.25);
+  // Re-enabling the mirror during a drag must immediately retire local holds.
+  f.change('ros-mirror', true);
+  f.feedback(0.13, 0.02);
+  assert.equal(f.sim.getAngles().joint1, 0.13);
+});
+
+test('automatically suspending the mirror for a local slider restores local drag control', () => {
+  const f = simulationReplayFixture();
+  f.feedback(0, 0);
+  f.change('ros-control-enable', false);
+  f.placement.forwardSimCommand({ type: 'joint', source: 'slider', name: 'joint1', value: 0.5 });
+  assert.equal(f.element('ros-mirror').checked, false);
+  f.window.dragStep();
+  assert.equal(f.sim.getAngles().joint1, 0.25);
+});
+
+test('MuJoCo contact markers follow the measured point and clear on separation or mirror off', () => {
+  const f = simulationReplayFixture();
+  const marker = f.window.contactMarker;
+  const contact = { position: [0.35, -0.14, 0.1], normal_force_n: 7.5 };
+  const sample = (arm_table_contact, simulation_mode = 'physics') => f.socket.receive({
+    op: 'publish', topic: '/rebot_arm_rs_sim/mujoco/object_states',
+    msg: { data: JSON.stringify({ objects: [], arm_table_contact, simulation_mode }) }
+  });
+  sample(contact, 'kinematic');
+  assert.equal(marker.visible, false);
+  sample(contact);
+  assert.equal(marker.visible, true);
+  assert.deepEqual(marker.position.toArray(), [0.35, 0.1, 0.14]);
+  assert.equal(f.element('drag-action').textContent, 'sim.tableContact');
+  sample({ ...contact, position: [0.38, -0.14, 0.1] });
+  assert.equal(marker.position.x, 0.38);
+  sample(null);
+  assert.equal(marker.visible, false);
+  assert.equal(f.element('drag-status').textContent, 'idle');
+  sample(contact);
+  f.change('ros-mirror', false);
+  assert.equal(marker.visible, false);
+  sample(contact);
+  assert.equal(marker.visible, false);
+});
+
+test('scene feedback distinguishes a push, bilateral grip, lift, release and block collisions', () => {
+  const { sim, socket, window, element, advance, change, client } = simulationReplayFixture();
+  const topic = '/rebot_arm_rs_sim/mujoco/object_states';
+  const subscription = socket.sent.find(item => item.op === 'subscribe' && item.topic === topic);
+  assert.equal(subscription.throttle_rate, 0);
+  assert.equal(subscription.queue_length, 1);
+  const red = window.taskObjects.get('red');
+  const left = { object: 'red_cube', link: 'gripper_left', position: [.3, -.18, .12], normal_force_n: 1.55 };
+  const right = { ...left, link: 'gripper_right', position: [.3, -.14, .12] };
+  const sample = (z, grasped, table_contact, object_contacts) => socket.receive({
+    op: 'publish', topic, msg: { data: JSON.stringify({
+      objects: [{ name: 'red_cube', position: [.3, -.16, z], quaternion: [Math.SQRT1_2, 0, 0, Math.SQRT1_2],
+        grasped, table_contact }], simulation_mode: 'physics', object_contacts
+    }) }
+  });
+  const action = () => element('drag-action').textContent;
+  sample(.1225, false, true, [left]);
+  const [marker] = window.contactMarkers;
+  assert.deepEqual(red.position.toArray(), [.3, .1225, .16]);
+  assert(Math.abs(red.quaternion.y - Math.SQRT1_2) < 1e-8);
+  assert.deepEqual(marker.position.toArray(), [.3, .12, .18]);
+  assert.equal(marker.material.color.getHex(), 0xff6b35);
+  assert.equal(action(), 'sim.touching · camera.red');
+  assert.equal(sim.attachObject('red'), false);
+  assert.equal(sim.getCarriedObject(), null);
+  sample(.1225, true, true, [left, right]);
+  assert.equal(action(), 'sim.gripping · camera.red');
+  assert.equal(marker.material.color.getHex(), 0x00ce86);
+  assert.equal(window.contactMarkers.filter(m => m.visible).length, 2);
+  assert.equal(sim.getCarriedObject(), 'red');
+  sample(.1228, true, false, [left, right]);
+  assert.equal(action(), 'sim.gripping · camera.red');
+  sample(.235, true, false, [left, right]);
+  assert.equal(action(), 'sim.lifted · camera.red');
+  assert.equal(red.position.y, .235);
+  advance(501);
+  assert.equal(sim.getCarriedObject(), null);
+  assert.equal(sim.attachObject('red'), false);
+  sample(.18, false, false, []);
+  assert.equal(red.position.y, .18);
+  assert.equal(sim.getCarriedObject(), null);
+  assert(window.contactMarkers.every(m => !m.visible));
+  sample(.126, false, false, [{ ...left, link: 'task_table', position: [.3, -.16, .1] }]);
+  assert.equal(action(), 'sim.landing · camera.red');
+  advance(90);
+  sample(.124, false, false, []);
+  assert.equal(red.position.y, .124);
+  assert.equal(action(), 'sim.landing · camera.red');
+  assert.equal(marker.position.y, .1);
+  advance(170);
+  sample(.1225, false, true, []);
+  assert(window.contactMarkers.every(m => !m.visible));
+  sample(.1225, false, true, [{ ...left, link: 'blue_block' }]);
+  assert.equal(action(), 'camera.red ↔ camera.blue');
+  assert.equal(window.contactMarkers.filter(m => m.visible).length, 1);
+  change('ros-mirror', false);
+  assert(window.contactMarkers.every(m => !m.visible));
+  change('ros-mirror', true);
+  sample(.23, true, false, [left, right]);
+  client.disconnect();
+  assert.equal(sim.getCarriedObject(), null);
+  assert(window.contactMarkers.every(m => !m.visible));
 });
 
 test('storage release opens in small steps and first lifts straight from the measured position', async () => {
@@ -745,6 +1342,62 @@ test('an inaccurate storage IK solution is not executed', async () => {
   const result = await placement.moveToPoseViaIkTrajectory({ position: { x: 0.49, y: 0, z: 0.15 } }, 2, 'test', { strictIk: true });
   assert.equal(result.success, false);
   assert.equal(trajectories, 0);
+});
+
+test('a pinned wrist USB selection follows its device, keeps automatic feeds distinct and stays host-local', () => {
+  const { client, sockets, element, storage, showPreview, change } = consoleFixture('hardware');
+  const camera = (slot, key, number) => ({
+    name: key, internal: false, device: '/dev/video' + number, slot,
+    topic: '/rebot_arm_rs/cameras/usb_' + key + '/image_raw/compressed'
+  });
+  const front = camera('camera', 'a', 8);
+  const wrist = camera('camera2', 'b', 9);
+  const builtIn = { ...camera('', 'internal', 0), internal: true };
+  const report = devices => client.socket.receive({ op: 'publish', topic: '/rebot_arm_rs/cameras',
+    msg: { data: JSON.stringify(devices) } });
+  const choose = (id, path) => {
+    const selector = element(id);
+    selector.selectedOptions = [selector.children.find(o => o.value === path)];
+    selector.value = path;
+    change(id, true);
+  };
+  const activeTopics = () => {
+    for (const socket of sockets) if (socket.readyState === 0) socket.open();
+    return sockets.filter(s => s.readyState === 1 && s !== client.socket).map(s => s.sent[0].topic).sort();
+  };
+  const host = 'ws://ros-host:9090';
+  client.connect(host);
+  client.socket.open();
+  report([front, wrist, builtIn]);
+  showPreview(true);
+  showPreview(true, 'ros-camera2-canvas');
+  choose('wrist-source', wrist.topic);
+  assert.equal(element('ros-camera-source').value, wrist.topic);
+  assert.equal(element('ros-camera2-name').textContent, front.name);
+  assert.deepEqual(activeTopics(), [front.topic, wrist.topic]);
+  const key = 'rebotarm.rs.wristUsb.' + host;
+  assert.equal(storage.get(key), wrist.topic);
+  report([front, camera('camera2', 'replacement', 9)]);
+  assert.equal(element('ros-camera-status').textContent, 'camera.removed');
+  assert.equal(element('wrist-source').value, wrist.topic);
+  report([front, camera('camera2', 'b', 17)]);
+  assert.deepEqual(activeTopics(), [front.topic, wrist.topic]);
+  assert(element('wrist-source').children.some(o => o.textContent.includes('/dev/video17')));
+  client.disconnect();
+  client.connect('ws://other-host:9090');
+  client.socket.open();
+  report([front]);
+  assert.equal(element('wrist-source').value, '/rebot_arm_rs/camera/image_raw/compressed');
+  client.disconnect();
+  client.connect(host);
+  client.socket.open();
+  report([front, wrist, builtIn]);
+  assert.equal(element('wrist-source').value, wrist.topic);
+  choose('ros-camera-source', builtIn.topic);
+  assert.equal(element('wrist-source').value, builtIn.topic);
+  assert.equal(storage.get(key), '');
+  assert(client.socket.sent.every(m => m.op !== 'publish'));
+  client.disconnect();
 });
 
 test('USB picker follows hotplug without opening built-in cameras or changing the other stream', () => {

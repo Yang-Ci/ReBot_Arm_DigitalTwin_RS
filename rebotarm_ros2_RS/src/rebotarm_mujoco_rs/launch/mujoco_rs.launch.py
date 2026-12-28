@@ -1,12 +1,17 @@
+import os
+
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
 from launch.conditions import IfCondition
-from launch.substitutions import LaunchConfiguration
+from launch.substitutions import EnvironmentVariable, LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 
 
 def generate_launch_description():
+    # Camera inference also runs on headless ROS hosts. Keep an explicit
+    # renderer override, and don't change the native viewer's GL backend.
+    camera_env = {} if os.getenv("DISPLAY") or os.getenv("MUJOCO_GL") else {"MUJOCO_GL": "egl"}
     return LaunchDescription(
         [
             DeclareLaunchArgument("arm_namespace", default_value="rebot_arm_rs_sim"),
@@ -25,6 +30,10 @@ def generate_launch_description():
             DeclareLaunchArgument("gripper_kd", default_value="18.0"),
             DeclareLaunchArgument("gripper_tau_limit", default_value="64.0"),
             DeclareLaunchArgument("enable_task_tools", default_value="true"),
+            DeclareLaunchArgument("yolo_model_path", default_value=EnvironmentVariable(
+                "REBOTARM_YOLO_MODEL", default_value="")),
+            DeclareLaunchArgument("yolo_confidence", default_value=EnvironmentVariable(
+                "REBOTARM_YOLO_CONFIDENCE", default_value="0.35")),
             DeclareLaunchArgument("enable_wrist_camera", default_value="true"),
             Node(
                 package="rebotarm_mujoco_rs",
@@ -91,6 +100,7 @@ def generate_launch_description():
                 package="rebotarm_mujoco_rs",
                 executable="rs_scene_camera",
                 name="rebotarm_rs_scene_camera",
+                additional_env=camera_env,
                 output="screen",
                 condition=IfCondition(LaunchConfiguration("enable_task_tools")),
                 parameters=[
@@ -105,6 +115,7 @@ def generate_launch_description():
                 package="rebotarm_mujoco_rs",
                 executable="rs_scene_camera",
                 name="rebotarm_rs_wrist_camera",
+                additional_env=camera_env,
                 output="screen",
                 condition=IfCondition(LaunchConfiguration("enable_wrist_camera")),
                 parameters=[
@@ -125,7 +136,15 @@ def generate_launch_description():
                 output="screen",
                 condition=IfCondition(LaunchConfiguration("enable_task_tools")),
                 parameters=[
-                    {"arm_namespace": LaunchConfiguration("arm_namespace")}
+                    {
+                        "arm_namespace": LaunchConfiguration("arm_namespace"),
+                        "yolo_model_path": ParameterValue(
+                            LaunchConfiguration("yolo_model_path"), value_type=str
+                        ),
+                        "yolo_confidence": ParameterValue(
+                            LaunchConfiguration("yolo_confidence"), value_type=float
+                        ),
+                    }
                 ],
             ),
         ]

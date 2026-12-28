@@ -14,7 +14,7 @@
   <link rel="apple-touch-icon" href="./favicon.png">
   <link rel="manifest" href="./manifest.webmanifest">
   <script src="./js/appearance.js?v=20261227-studio1"></script>
-  <link rel="stylesheet" href="./css/rebot-sim.css?v=20261228-studio1">
+  <link rel="stylesheet" href="./css/rebot-sim.css?v=20261228-chat4-wrist2">
   <link rel="stylesheet" href="./css/leader-teleop.css?v=20261227-studio1">
 </head>
 <body>
@@ -74,6 +74,7 @@
           <label class="field-row">
             <span data-i18n="wrist.title">腕部相机模型</span>
             <select id="wrist-camera-model" aria-describedby="wrist-camera-model-status" disabled>
+              <option value="simulation" data-i18n="wrist.follow" hidden>跟随 MuJoCo</option>
               <option value="none" data-i18n="wrist.optionNone">无相机</option>
               <option value="d405">RealSense D405</option>
               <option value="d435i">RealSense D435i</option>
@@ -596,7 +597,7 @@
         <div id="pane-vision" class="panel-pane scroll-area" role="tabpanel" aria-labelledby="tab-vision" hidden>
           <div class="section camera-section">
             <div class="section-head">
-              <h3 id="ros-camera-title" data-i18n="camera.title">桌面俯视相机</h3>
+              <h3 id="ros-camera-title" data-i18n="camera.title">仿真相机</h3>
               <button id="camera-expand" type="button" aria-haspopup="dialog">
                 <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5"/></svg>
                 <span data-i18n="camera.expand">放大预览</span>
@@ -606,11 +607,25 @@
               <input type="checkbox" id="camera-window-visible" aria-controls="camera-window" checked>
               <span data-i18n="camera.showWindow">显示相机窗口</span>
             </label>
+            <label class="switch-row" id="ros-wrist-row" hidden>
+              <input type="checkbox" id="ros-wrist-visible" aria-controls="camera-secondary" checked>
+              <span data-i18n="camera.showWrist">显示腕部画面</span>
+            </label>
+            <label class="field-row" id="wrist-source-row" hidden>
+              <span data-i18n="camera.wristSource">腕部图像源</span>
+              <select id="wrist-source" aria-controls="ros-camera-canvas">
+                <button type="button"><selectedcontent></selectedcontent></button>
+              </select>
+            </label>
+            <label class="switch-row" id="ros-vision-overlay-row" hidden>
+              <input type="checkbox" id="ros-vision-overlay" aria-controls="ros-camera-canvas" checked disabled>
+              <span data-i18n="camera.overlay">显示 YOLO 检测框和置信度</span>
+            </label>
           </div>
           <div class="section vision-section">
             <div class="section-head">
-              <h3 data-i18n="camera.vision">颜色识别</h3>
-              <span class="mini-pill" id="ros-vision-status" data-i18n="camera.visionWait">等待检测</span>
+              <h3 id="ros-vision-title" data-i18n="camera.vision">颜色识别</h3>
+              <span class="mini-pill" id="ros-vision-status" role="status" data-i18n="camera.visionWait">等待检测</span>
             </div>
             <label class="field-row">
               <span data-i18n="camera.targetColor">目标颜色</span>
@@ -626,19 +641,91 @@
               <label><span data-i18n="camera.graspZ">下探 Z（m）</span><input id="ros-vision-grasp-z" type="number" min="0.06" max="0.20" step="0.0025" value="0.140"></label>
             </div>
             <div class="ros-feedback">
-              <span data-i18n="camera.targetPose">目标 Pose</span>
+              <span id="ros-vision-pose-label" data-i18n="camera.targetPose">目标 Pose</span>
               <strong id="ros-vision-target">--</strong>
             </div>
             <div class="button-grid">
               <button type="button" id="ros-vision-fill-pose" data-i18n="camera.fillPose">填入 Pose</button>
               <button type="button" id="ros-vision-move-above" data-i18n="camera.moveAbove">移动到目标上方</button>
-              <button type="button" id="ros-vision-pick-demo" data-i18n="camera.pick">抓取入仓</button>
+              <button type="button" id="ros-vision-pick-demo" class="primary-btn" data-i18n="camera.pick">抓取入仓</button>
               <button type="button" id="ros-vision-place-demo" data-i18n="camera.place">放置物体</button>
+              <button type="button" id="ros-vision-observe" data-i18n="camera.observe" hidden>返回观察位</button>
             </div>
+            <p class="ros-message" id="ros-vision-message" role="status" hidden></p>
           </div>
         </div>
 
         <div id="pane-tools" class="panel-pane scroll-area" role="tabpanel" aria-labelledby="tab-tools" hidden>
+          <section class="section llm-section" id="llm-section" aria-labelledby="llm-title">
+            <header class="llm-header">
+              <span class="llm-avatar" aria-hidden="true">
+                <svg viewBox="0 0 32 32" fill="white">
+                  <path d="M16 5.5c-7 0-12.5 4.4-12.5 10 0 3.1 1.7 6 4.7 7.9 0 1.6-.9 3.2-2.2 4.3 2.7.1 5-.8 6.6-2.5 1.1.2 2.2.3 3.4.3 7 0 12.5-4.4 12.5-10S23 5.5 16 5.5Z"/>
+                  <g fill="currentColor"><circle cx="10.5" cy="15.7" r="1.6"/><circle cx="16" cy="15.7" r="1.6"/><circle cx="21.5" cy="15.7" r="1.6"/></g>
+                </svg>
+              </span>
+              <div class="llm-contact">
+                <h3 id="llm-title" data-i18n="llm.title">AI 助手</h3>
+                <span id="llm-status" role="status" data-i18n="llm.notStarted">未连接</span>
+                <div class="llm-provider-row" id="llm-provider-row" hidden>
+                  <select id="llm-provider" data-i18n-aria="llm.provider" aria-label="推理方式" hidden></select>
+                  <span id="llm-model"></span>
+                </div>
+              </div>
+              <button type="button" id="llm-start" data-i18n="llm.start" class="primary-btn">连接 AI 助手</button>
+              <button type="button" id="llm-stop" data-i18n="llm.stop" hidden disabled>结束对话</button>
+              <button type="button" class="icon-btn" id="llm-expand" aria-expanded="false" aria-controls="llm-chat-container"
+                      data-i18n-aria="llm.expand" data-i18n-title="llm.expand" aria-label="展开对话" title="展开对话" hidden>
+                <svg class="icon" aria-hidden="true" viewBox="0 0 24 24">
+                  <path class="llm-grow" d="M14 4h6v6m0-6-6.5 6.5M10 20H4v-6m0 6 6.5-6.5"/>
+                  <path class="llm-shrink" d="M20 10h-6V4m0 6 6-6M4 14h6v6m0-6-6 6"/>
+                </svg>
+              </button>
+            </header>
+            <div class="llm-chat-container" id="llm-chat-container" hidden>
+              <div class="llm-thread">
+                <div class="llm-chat-messages scroll-area" id="llm-chat-messages" role="log" tabindex="0"
+                     aria-live="polite" aria-relevant="additions" data-i18n-aria="llm.history" aria-label="聊天记录"></div>
+                <button type="button" class="icon-btn" id="llm-latest" data-i18n-aria="llm.latest" data-i18n-title="llm.latest" hidden>
+                  <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 5v14m-6-6 6 6 6-6"/></svg>
+                </button>
+              </div>
+              <div class="llm-chat-input-row">
+                <textarea id="llm-input" data-i18n-ph="llm.placeholder" data-i18n-aria="llm.input" aria-label="消息"
+                          rows="1" placeholder="给 AI 助手发消息" spellcheck="false" enterkeyhint="send" disabled></textarea>
+                <button type="button" id="llm-send" data-i18n-aria="llm.send" data-i18n-title="llm.send" aria-label="发送" title="发送" disabled>
+                  <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7"/></svg>
+                </button>
+              </div>
+            </div>
+            <p id="llm-message" data-i18n="llm.message" role="status">本地 Qwen 无需 API 密钥，启动后即可连接。</p>
+            <details class="llm-setup-guide fold" id="llm-setup-guide">
+              <summary data-i18n="llm.guideTitle">启动本地 Qwen 或云端 API</summary>
+              <ol>
+                <li data-i18n="llm.guideTerminal">分别在两个终端运行 ./rebotarm start rs_sim 和 ./rebotarm start web。然后在同一台 Ubuntu 主机的第三个终端进入仓库根目录。</li>
+                <li>
+                  <strong data-i18n="llm.guideLocal">启动本地 Qwen</strong>
+                  <div class="llm-command">
+                    <code>./rebotarm start agent local</code>
+                    <button type="button" data-copy-command data-i18n="llm.copy">复制</button>
+                  </div>
+                  <span data-i18n="llm.guideDownload">首次联网下载约 1.1 GB，之后可离线运行。看到 Qwen 已就绪和 8082 监听提示后，保持终端开启。</span>
+                </li>
+                <li data-i18n="llm.guideConnect">在「控制」连接 RS 仿真，回到「工具」点击「连接 AI 助手」。确认显示「本地」后，点「检测桌面」，再发送「把蓝色长方体提起来」。</li>
+                <li data-i18n="llm.guideResult">查看模型耗时和实测抬升距离。点开耗时可查看工具记录。点击「视觉 → 放置物体」放回原位。</li>
+              </ol>
+              <p class="llm-guide-note" data-i18n="llm.guideCloud">用云端 API 时，先在终端设置 DEEPSEEK_API_KEY。停止原助手，改用下列命令之一。</p>
+              <div class="llm-command">
+                <code>./rebotarm start agent cloud</code>
+                <button type="button" data-copy-command data-i18n="llm.copy">复制</button>
+              </div>
+              <div class="llm-command">
+                <code>./rebotarm start agent both</code>
+                <button type="button" data-copy-command data-i18n="llm.copy">复制</button>
+              </div>
+              <p data-i18n="llm.guideBoth">cloud 只接云端。both 默认本地，点击标题下的模型名可切换。选择云端会向 API 发送模型请求。</p>
+            </details>
+          </section>
           <div class="section log-section">
             <div class="section-head">
               <h3 data-i18n="log.title">ROS 实时日志</h3>
@@ -651,44 +738,6 @@
               <div class="ros-log scroll-area" id="ros-log"></div>
               <span class="log-empty" data-i18n="log.empty">暂无日志</span>
             </div>
-          </div>
-          <div class="section llm-section">
-            <div class="section-head">
-              <h3 data-i18n="llm.title">LLM 文本控制</h3>
-              <span class="mini-pill" id="llm-status" data-i18n="llm.notStarted">未连接</span>
-            </div>
-            <div class="button-grid">
-              <button type="button" id="llm-start" data-i18n="llm.start" class="primary-btn">连接 AI 助手</button>
-              <button type="button" id="llm-stop" data-i18n="llm.stop" disabled>结束对话</button>
-            </div>
-            <div class="llm-chat-container" id="llm-chat-container">
-              <div class="llm-chat-messages scroll-area" id="llm-chat-messages"></div>
-              <div class="llm-chat-input-row">
-                <input id="llm-input" data-i18n-ph="llm.placeholder" data-i18n-aria="llm.title" type="text" placeholder="输入指令，如：打开夹爪、移动到..." spellcheck="false" disabled>
-                <button type="button" id="llm-send" data-i18n="llm.send" disabled>发送</button>
-              </div>
-            </div>
-            <p class="llm-message" id="llm-message" data-i18n="llm.message" role="status">首次使用请先按下方说明启动 text-agent，再点击连接。</p>
-            <details class="llm-setup-guide fold">
-              <summary data-i18n="llm.guideTitle">AI 助手启动说明</summary>
-              <ol>
-                <li data-i18n="llm.guideTerminal">在运行仿真的 Ubuntu 虚拟机里打开一个新终端。</li>
-                <li>
-                  <span data-i18n="llm.guideStart">进入项目目录，配置大模型 Key，然后启动服务：</span>
-                  <pre><code>cd /home/robot/ReBot_Arm_DigitalTwin_RS
-export DEEPSEEK_API_KEY='替换成你的 Key'
-./scripts/start_rs_text_agent.sh</code></pre>
-                </li>
-                <li data-i18n="llm.guideKeepOpen">保持这个终端运行；看到“listening on http://0.0.0.0:8082”表示启动成功。</li>
-                <li>
-                  <span data-i18n="llm.guideCheck">可在另一个终端检查：</span>
-                  <pre><code>curl http://127.0.0.1:8082/health</code></pre>
-                  <span data-i18n="llm.guideExpected">应返回包含 “ok: true” 的结果。</span>
-                </li>
-                <li data-i18n="llm.guideConnect">回到网页点击“连接 AI 助手”，连接后即可输入“查询机械臂状态”“抓取红色物块”等指令。</li>
-              </ol>
-              <p class="llm-guide-note" data-i18n="llm.guideMcp">注意：仿真与 MCP 服务也必须保持运行；通常先执行 ./scripts/start_rs_sim.sh。</p>
-            </details>
           </div>
           <div class="section metrics">
             <h3 data-i18n="metrics.title">机械臂信息</h3>
@@ -824,27 +873,27 @@ export DEEPSEEK_API_KEY='替换成你的 Key'
   </dialog>
 
   <script src="./js/pwa.js?v=20261103-deepseek01"></script>
-  <script src="./js/i18n.js?v=20261228-studio1"></script>
-  <script src="./js/ros/rebot-ros-client.js?v=20261227-rs2"></script>
+  <script src="./js/i18n.js?v=20261228-chat4-tcp2-wrist2"></script>
+  <script src="./js/ros/rebot-ros-client.js?v=20261227-rs2-wrist1"></script>
   <script src="./js/control-mode.js?v=20261228-studio1"></script>
   <script src="./js/camera-window.js?v=20261227-console1"></script>
-  <script src="./js/ros/rebot-ros-ui.js?v=20261228-studio1"></script>
+  <script src="./js/ros/rebot-ros-ui.js?v=20261228-yolo4-tcp3-wrist1"></script>
   <template id="console-scripts">
     <script src="./lib/three-r128.min.js"></script>
     <script src="./lib/STLLoader-umd.js"></script>
     <script src="./lib/ColladaLoader.js"></script>
     <script src="./lib/URDFLoader.js"></script>
-    <script src="./js/wrist-camera.js?v=20261228-mount2"></script>
+    <script src="./js/wrist-camera.js?v=20261228-mount2-wrist1"></script>
     <script src="./js/tcp-kinematics.js?v=20261227-pose1"></script>
     <script src="./js/tcp-gizmo.js?v=20261227-pose1"></script>
     <script src="./js/joint-callouts.js?v=20261227-studio1"></script>
     <script src="./js/pose-library.js?v=20261227-studio3"></script>
-    <script src="./js/rebot-sim.js?v=20261227-studio3"></script>
+    <script src="./js/rebot-sim.js?v=20261228-tcp3-wrist2"></script>
     <script src="./js/ros/leader-model.js?v=20261007-leader02"></script>
     <script src="./js/ros/rebot-leader-ui.js?v=20261228-studio1"></script>
     <script src="./js/motorbridge/rebot-motorbridge-client.js?v=20260812-rs-ctrl32"></script>
     <script src="./js/motorbridge/rebot-motorbridge-ui.js?v=20261227-console1"></script>
-    <script src="./js/rebot-llm.js?v=20261228-studio1"></script>
+    <script src="./js/rebot-llm.js?v=20261228-chat4"></script>
   </template>
   <script src="./js/boot.js?v=20261227-console1"></script>
 </body>

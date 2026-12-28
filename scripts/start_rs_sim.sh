@@ -98,7 +98,7 @@ echo "MuJoCo viewer: ${REBOTARM_MUJOCO_VIEWER:-true}"
 echo "Wrist camera: ${REBOTARM_WRIST_CAMERA_MODEL:-d405} (press C in MuJoCo to switch)"
 echo "MuJoCo state: /rebot_arm_rs_sim/mujoco/joint_states"
 echo "Object states: /rebot_arm_rs_sim/mujoco/object_states"
-echo "Color detections: /rebot_arm_rs_sim/vision/color_blocks/detections"
+echo "YOLOE RGB-D detections: /rebot_arm_rs_sim/vision/color_blocks/detections"
 if [[ "${REBOTARM_START_AGENT:-true}" == "true" ]]; then
   echo "MCP grasp agent: http://127.0.0.1:8081/mcp"
 fi

@@ -103,7 +103,7 @@ test('drag publishes one final value per arm joint and leaves the gripper alone'
   const expected = solver.step(currentAngles, dragTarget, 0.048);
   const sent = [];
   const context = {
-    kinematics: solver, currentAngles, dragTarget, armNames: ['a', 'b'],
+    kinematics: solver, currentAngles, dragTarget, armNames: ['a', 'b'], simulationFeedbackDriven: false,
     setJoint(name, value, fromUser, options) {
       sent.push([name, value, options.source, options.phase]);
       currentAngles[name] = value;

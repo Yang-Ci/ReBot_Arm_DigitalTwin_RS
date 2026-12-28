@@ -280,8 +280,18 @@ ros2 service call /rebot_arm_rs/safe_home std_srvs/srv/Trigger '{}'
 ```text
 /rebot_arm_rs_sim/mujoco/joint_states
 /rebot_arm_rs_sim/mujoco/object_states
+/rebot_arm_rs_sim/mujoco/wrist_camera_model
+/rebot_arm_rs_sim/mujoco/wrist_rgb/image_raw
+/rebot_arm_rs_sim/mujoco/wrist_rgb/image_raw/compressed
+/rebot_arm_rs_sim/mujoco/wrist_rgb/camera_info
 /rebot_arm_rs_sim/mujoco/overhead_rgb/image_raw
+/rebot_arm_rs_sim/mujoco/overhead_rgb/depth
+/rebot_arm_rs_sim/mujoco/overhead_rgb/camera_info
+/rebot_arm_rs_sim/mujoco/overhead_rgb/optical_transform
 /rebot_arm_rs_sim/vision/color_blocks/detections
+/rebot_arm_rs_sim/vision/color_blocks/image/compressed
+/rebot_arm_rs_sim/vision/color_blocks/poses
+/rebot_arm_rs_sim/vision/color_blocks/target_pose
 /rebot_arm_rs_sim/mujoco/reset
 /rebot_arm_rs_sim/mujoco/record/start
 /rebot_arm_rs_sim/mujoco/record/stop
@@ -289,15 +299,50 @@ ros2 service call /rebot_arm_rs/safe_home std_srvs/srv/Trigger '{}'
 /rebot_arm_rs_sim/mujoco/record/clear
 ```
 
-MCP 默认地址：`http://127.0.0.1:8081/mcp`。不配置 LLM 也可以直接使用检测、IK、关节、
-抓取工具。启用自然语言网页：
+### YOLOE 视觉抓取
+
+[固定相机](Rebot_Arm_description/RS/mjcf/rs_grasp_scene.xml) 的位置与视场角和 [reBot_RS_Sim](https://github.com/Yang-Ci/reBot_RS_Sim) 一致。光轴沿基座 −Z，相机右方沿 +X，图像下方沿 −Y。输出为 640 × 480 的 `rgb8` 和 `32FC1` 光轴深度（米）。使用同帧 `CameraInfo.K` 和 `TransformStamped` 将像素从光学坐标系变换到 `base_link`。四路时间戳严格匹配。绘制预览时保留完整相机视野。
+
+[推理模块](rebotarm_ros2_RS/src/rebotarm_mujoco_rs/rebotarm_mujoco_rs/yolo_rgbd.py) 用 ONNX Runtime CPU 加载[三类视觉提示已固定的模型](rebotarm_ros2_RS/src/rebotarm_mujoco_rs/models/yolo/README.md)。先根据深度统一桌面平面的颜色，减少收纳区边框对分割的干扰。对 RGB 上下各补 80 像素，执行分割和 NMS，再将掩码还原到原图。缺少类别时可在原图上再推理一次，对有倾角的低分候选先局部旋转，按原像素坐标采样掩码，仍须通过相同的置信度门槛。只有顶部高度、可见面积及尺寸通过检查的物体才输出。中心和偏航角来自顶面像素反投影，物体高度和夹持尺寸取自三类已知几何参数。
+
+`detections` 为 `std_msgs/String` 编码的 JSON。检查 `source=yolo-rgbd`、`status=ok`、采集时刻 `stamp_ms` 和发布时帧龄 `age_sec`。每项包含 `color`、`confidence`、`box`（原图像素）、`x/y/z`（基座系米）、`grasp_yaw_rad` 和标称平面尺寸 `width_m/height_m`。等待图像、过期、加载或推理失败时发布空列表。抓取前首次识别和复核的帧龄上限为 1.5 秒，复核帧必须在移至观察位后采集。详见[用户手册](USER_MANUAL_ZH.md#72-视觉抓取流程)。
+
+相机覆盖整张桌面。与参考方案相同，抓取候选中心限制在基座系 `0.14 ≤ x ≤ 0.60 m`、`|y| ≤ 0.42 m`、水平半径不超过 0.54 m 的范围内。运动前还需通过 IK 求解。圆柱的取放俯仰角都为 65°，以便底面平稳落桌。放置后网页在观察位重新检测目标，检查水平误差不超过 20 mm、高度误差不超过 3 mm。
+
+可通过启动参数 `yolo_model_path`、`yolo_confidence` 或环境变量 `REBOTARM_YOLO_MODEL`、`REBOTARM_YOLO_CONFIDENCE` 指定兼容模型与阈值（默认 0.35）。通用 COCO 权重的类别和张量布局不适用。以下命令在本地验证模型、相机和抓取保护逻辑。
 
 ```bash
-export DEEPSEEK_API_KEY='你的 Key'
-./scripts/start_rs_text_agent.sh
+./rebotarm doctor
+source scripts/rs_env.sh
+MUJOCO_GL=egl python -m pytest -q rebotarm_ros2_RS/src/rebotarm_mujoco_rs/test/test_yolo_rgbd.py rebotarm_ros2_RS/src/rebotarm_agent/test
+node --test reBotArm_simulator-RS/scripts/ros-namespaces.test.js
 ```
 
-默认 Dashboard 为 `http://localhost:8082`。密钥只放环境变量或本地 `.env`，不要提交。
+### MCP 与自然语言网页
+
+仿真的 MCP 服务默认监听 `http://127.0.0.1:8081/mcp`。保持仿真和网页运行，在第三个终端启动文字助手。
+
+```bash
+./rebotarm setup local         # 可选，提前下载并校验本地模型
+./rebotarm start agent local   # 由助手管理本地 Qwen，默认使用 CPU
+```
+
+打开[控制台](http://localhost:3002)的「工具 → AI 助手」。发送「检测桌面的色块」检验 MCP 快捷指令，再发送「把红色方块悬在桌面上方」验证模型和抓取。展开回复下方的耗时行，检查 `via=llm`、`target.source=yolo-rgbd`、`grasped` 和 `verified_lift_m`。夹持后点击「视觉 → 放置物体」完成复位。
+
+本地 Qwen 用受限输出选择颜色、检测或停止。云端通过 Chat Completions 选择视觉工具。两条路径都校验目标颜色，由 MCP 规划运动并读取物理反馈。若要使用云端，在第三个终端配置 `DEEPSEEK_API_KEY` 后改用 `./rebotarm start agent cloud`，或用 `./rebotarm start agent both` 同时提供两种方式。双模式下点击标题下的模型名切换。密钥仅配置在运行助手的主机上。
+
+`GET http://127.0.0.1:8082/health` 返回 `default_provider` 和 `providers`。聊天响应包含 `provider`、`model` 和 `timing`。分开统计模型延迟与端到端延迟时，先按 `timing.model_calls` 区分快捷指令与模型调用。详见 [Agent 说明](rebotarm_ros2_RS/src/rebotarm_agent/README.md)。
+
+### 单独复测模型和聊天区
+
+已缓存 Qwen 后，可在加载 ROS 环境的终端运行以下测试。这个测试只进行本机推理，不连接 MCP。端口冲突时可额外指定 `REBOTARM_LOCAL_PORT`。
+
+```bash
+source scripts/rs_env.sh
+REBOTARM_TEST_LOCAL_QWEN=1 python -m pytest -q rebotarm_ros2_RS/src/rebotarm_agent/test/test_local_qwen.py
+```
+
+安装了 Python Playwright 和 Chromium 的开发环境也可以运行 `python3 reBotArm_simulator-RS/scripts/check-chat-ui.py`。脚本加载本地网页文件，使用模拟响应检查模型切换、中文输入、重复提交、历史滚动和窄屏布局。它不启动 ROS、模型或机器人。
 
 ## 11. 关键参数与修改位置
 

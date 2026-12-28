@@ -2,7 +2,8 @@
   <include file="rs_arm.xml"/>
   <compiler angle="radian" meshdir="../"/>
 
-  <option timestep="0.001" iterations="100" solver="Newton" integrator="Euler"/>
+  <!-- Limit tangential contact drift while a pick is held between Agent turns. -->
+  <option timestep="0.001" iterations="100" solver="Newton" cone="elliptic" impratio="100" integrator="Euler"/>
 
   <statistic center="0.25 0 0.18" extent="0.62"/>
 
@@ -28,7 +29,8 @@
 
   <worldbody>
     <light pos="0.25 -0.15 1.3" dir="0.05 0.1 -1" directional="true" diffuse="0.25 0.25 0.25" specular="0.12 0.12 0.12"/>
-    <camera name="overhead_rgb" mode="fixed" pos="0.34 0 0.78" xyaxes="1 0 0 0 1 0" fovy="48"/>
+    <!-- Include the entire pickup area, including the top of the red cube at y=-0.30. -->
+    <camera name="overhead_rgb" mode="fixed" pos="0.34 0 0.78" xyaxes="1 0 0 0 1 0" fovy="70"/>
     <geom name="floor" type="plane" size="1 1 0.04" material="rs_ground" friction="1.2 0.01 0.001"/>
 
     <!-- Keep the 0.10 m work surface height while using the 30 mm DM-style tabletop. -->
@@ -64,11 +66,12 @@
     <geom name="yellow_zone_w" type="box" pos="0.450 0.160 0.1015" size="0.003 0.040 0.001"
           material="rs_zone_yellow" contype="0" conaffinity="0"/>
 
+    <!-- Let the finger contact margins compress, then stiffen over 0.5 mm. -->
     <body name="red_cube" pos="0.24 -0.30 0.1225">
       <freejoint name="red_cube_freejoint"/>
       <geom name="red_cube_geom" type="box" size="0.0225 0.0225 0.0225"
             material="rs_red" mass="0.045" friction="3.5 0.08 0.01"
-            solref="0.002 1" solimp="0.99 0.995 0.0005"/>
+            solref="0.002 1" solimp="0.4 0.995 0.0005"/>
     </body>
 
     <!-- Keep the blue block clear of the folded-arm singular region near the
@@ -78,14 +81,14 @@
       <freejoint name="blue_block_freejoint"/>
       <geom name="blue_block_geom" type="box" size="0.026 0.016 0.019"
             material="rs_blue" mass="0.050" friction="3.5 0.08 0.01"
-            solref="0.002 1" solimp="0.99 0.995 0.0005"/>
+            solref="0.002 1" solimp="0.4 0.995 0.0005"/>
     </body>
 
     <body name="yellow_cylinder" pos="0.33 -0.20 0.126">
       <freejoint name="yellow_cylinder_freejoint"/>
       <geom name="yellow_cylinder_geom" type="cylinder" size="0.020 0.026"
             material="rs_yellow" mass="0.042" friction="3.5 0.08 0.01"
-            solref="0.002 1" solimp="0.99 0.995 0.0005"/>
+            solref="0.002 1" solimp="0.4 0.995 0.0005"/>
     </body>
 
     <body name="ik_target" mocap="true" pos="0.34 0 0.20">

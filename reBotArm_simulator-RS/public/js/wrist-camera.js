@@ -2,6 +2,7 @@
   const MODELS = Object.freeze({ none: '', d405: 'D405', d435i: 'D435i', gemini2: 'Gemini 2', uvc32: 'UVC 32×32 · ET-S231' });
   const ASSET_VERSION = '20261228-mount2';
   const STORAGE_KEY = 'rebotarm.rs.wristCamera';
+  const SIM_STORAGE_KEY = STORAGE_KEY + '.simulation';
 
   // Geometry is shared by the solid assembly and its ghost. Dispose each
   // resource once, only after both have been detached.
@@ -205,12 +206,19 @@
       this.revision = 0;
       this.statusKey = 'wrist.none';
       this.statusModel = 'none';
-      let saved;
-      try { saved = localStorage.getItem(STORAGE_KEY); } catch (_) {}
-      this.requested = Object.hasOwn(MODELS, saved) ? saved : 'none';
+      let saved, simulation;
+      try {
+        saved = localStorage.getItem(STORAGE_KEY);
+        simulation = localStorage.getItem(SIM_STORAGE_KEY);
+      } catch (_) {}
+      this.localModel = Object.hasOwn(MODELS, saved) ? saved : 'none';
+      this.simulationChoice = Object.hasOwn(MODELS, simulation) ? simulation : 'simulation';
+      this.simulationModel = '';
+      this.followOption = this.select.querySelector('option[value="simulation"]');
+      this.requested = this.localModel;
       this.select.value = this.requested;
       this.select.disabled = true;
-      this.select.addEventListener('change', () => this.setModel(this.select.value));
+      this.select.addEventListener('change', () => this.setModel(this.select.value, true));
       window.rebotI18n?.onLangChange(() => this.renderStatus());
       this.renderStatus();
     }
@@ -223,7 +231,17 @@
         this.setStatus('wrist.failed', this.requested);
         return;
       }
-      this.setModel(this.requested);
+      this.setModel(this.simulationModel ? this.simulationChoice : this.localModel);
+    }
+
+    // A live simulation has its own layer preference. Its model updates never
+    // write to the simulator, the USB selector, or the offline assembly.
+    setSimulationModel(model) {
+      if (model === this.simulationModel || (model && !Object.hasOwn(MODELS, model))) return;
+      this.simulationModel = model;
+      this.followOption.hidden = !model;
+      const choice = model ? this.simulationChoice : this.localModel;
+      if (choice === 'simulation' || choice !== this.select.value) this.setModel(choice);
     }
 
     setStatus(key, model) {
@@ -236,11 +254,12 @@
       this.status.textContent = window.rebotI18n.t(this.statusKey, { model: MODELS[this.statusModel] });
     }
 
-    async setModel(model) {
+    async setModel(choice, remember = false) {
+      const model = choice === 'simulation' ? this.simulationModel : choice;
       if (!Object.hasOwn(MODELS, model) || !this.wrist) return false;
       const revision = ++this.revision;
       this.requested = model;
-      this.select.value = model;
+      this.select.value = choice;
       this.select.setAttribute('aria-busy', model === 'none' ? 'false' : 'true');
       this.setStatus(model === 'none' ? 'wrist.none' : 'wrist.loading', model);
       let next;
@@ -264,7 +283,11 @@
         if (nextGhost) this.ghostWrist.add(nextGhost);
         this.active = model;
         this.onChange?.();
-        try { localStorage.setItem(STORAGE_KEY, model); } catch (_) {}
+        if (remember) {
+          if (this.simulationModel) this.simulationChoice = choice;
+          else this.localModel = choice;
+          try { localStorage.setItem(this.simulationModel ? SIM_STORAGE_KEY : STORAGE_KEY, choice); } catch (_) {}
+        }
         this.setStatus(model === 'none' ? 'wrist.none' : 'wrist.ready', model);
         return true;
       } catch (error) {
