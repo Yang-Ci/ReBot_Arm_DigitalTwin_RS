@@ -11,7 +11,7 @@
 - `pick_color` 使用 RS 专用 TCP 偏移、俯视姿态和抓取高度。
 - 仿真从 `/rebot_arm_rs_sim/vision/color_blocks/detections` 接收 YOLOE RGB-D 目标。可用 `detect_blocks` 查看置信度、中心、偏航角和采集时刻。
 - `pick_color` 会先移到观察位，再使用新图像复核位置和方向。若目标丢失、检测过期或移动超限，就停止下探。
-- 夹紧后通过 MuJoCo 物理反馈验证两指夹持、脱离桌面、抬升至少 35 mm，水平偏差不得超过 30 mm。MCP 抓取成功后保持夹持，网页「抓取入仓」会继续完成放置。
+- 夹紧后通过 MuJoCo 物理反馈验证两指夹持、脱离桌面、抬升至少 35 mm，水平偏差不得超过 30 mm。`pick_color` 成功后保持夹持。`store_color` 和网页「抓取入仓」会继续完成放置。
 - 收纳区中的物体使用单独的可达抓取姿态，IK 不可达时停止。
 
 ## 网页对话
@@ -32,6 +32,9 @@
 1. 点「检测桌面」，核对三件物体的颜色、中心坐标和置信度。坐标在网页中以毫米显示，在 MCP 结果中以米表示。
 2. 发送「请把桌子上的蓝色长方体提起来，保持夹持」。点击回复下的耗时行，检查 `LLM → MCP · pick_color`、`target.source`、`grasped` 和 `verified_lift_m`。模型用时是本轮所有推理请求的合计，服务端总用时还包括 MCP 通信、检测、动作和复核。
 3. 确认抬升后点击「视觉 → 放置物体」，等待回到观察位。仿真通过 `sim/animation_event` 保留最新的夹持或释放事件，便于网页重连。执行中或尚未放下时，再次调用 `pick_color` 会返回 `busy` 或 `already_holding`。
+4. 发送「帮我把红色的物体收纳起来」。助手会读取最新的俯视相机检测结果，抓起红块并放到红色收纳区。确认物体稳定落桌后才会松爪。回到观察位后，检查 `MCP · store_color` 中的 `final_target`、`verified_placement` 和 `placement_error_m`。再次发送相同指令，物块仍在对应区域时会返回 `already_stored=true` 并跳过抓取。
+
+收纳只支持已启用运动的 RS 物理仿真，一次指定红、蓝、黄中的一种。若助手已经抓起该物块，直接发送同色收纳指令即可继续放置。如果夹着别的物块，助手会停止并保持夹持。更新代码后请重启仿真和助手，使 MCP 加载新工具，并让仿真发布抓取点反馈 `grasp_tcp`。
 
 「检测桌面的色块」「抓取红色方块」「机械臂状态」等快捷指令可直接调用 MCP。记录中 `via=builtin` 表示快捷指令，`via=llm` 表示由语言模型选择。模型只选择视觉动作和颜色。MCP 负责轨迹和物理复核，失败原因见 `failed_step`。
 
@@ -91,9 +94,9 @@ ros2 launch rebotarm_agent rebotarm_mcp.launch.py \
 - `diagnose_ros`：检查抓取链路的 topic、service 和 action。
 - `detect_blocks`：读取红、蓝、黄三种物体。
 - `pick_color`：执行打开、接近、下降、闭合、抬升及物理验证。
+- `store_color` 将指定物块放入同色收纳区，用物理反馈和 YOLOE 复核落点。文字终端也可以发送 `/store red`。
 - `set_gripper_opening_mm`：以毫米控制 RS 夹爪。
 - `ik_check`、`move_to_pose`、`move_joints`：IK 和运动控制。
 - `record_start`、`record_stop`、`record_replay`：仿真动作录制回放。
 
 不启动 Text Agent 也可以通过任意 MCP 客户端直接调用这些工具。
-`pick_color` 成功后保持夹持，不会自动放入收纳区；网页“抓取入仓”是独立流程。

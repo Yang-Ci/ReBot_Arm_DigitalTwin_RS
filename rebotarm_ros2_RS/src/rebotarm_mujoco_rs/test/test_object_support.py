@@ -2,6 +2,7 @@ import json
 from types import SimpleNamespace
 
 import mujoco
+import numpy as np
 
 from rebotarm_mujoco_rs.contacts import SceneContacts
 from rebotarm_mujoco_rs.mujoco_sync import RsMujocoSync, find_default_model
@@ -25,6 +26,9 @@ def test_object_state_reports_physical_table_contact_and_speed():
     )
     RsMujocoSync._publish_object_states(node)
     scene = json.loads(messages[-1].data)
+    wrist = data.body('gripper_end')
+    expected = wrist.xpos - .04 * wrist.xmat.reshape(3, 3)[:, 0]
+    np.testing.assert_allclose(scene['grasp_tcp'], expected, atol=1e-8)
     assert scene['wrist_camera_model'] == 'd405'
     assert scene['object_contacts'] == []
     resting = scene['objects'][0]

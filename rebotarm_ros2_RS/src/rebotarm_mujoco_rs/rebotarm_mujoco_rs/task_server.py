@@ -26,7 +26,7 @@ from std_srvs.srv import Trigger
 from trajectory_msgs.msg import JointTrajectoryPoint
 
 from .kinematics import ARM_JOINTS as _ARM_JOINTS, ArmKinematics
-from .mujoco_sync import find_default_model
+from .mujoco_sync import GRASP_TCP_OFFSET, find_default_model
 
 
 class RsTaskServer(Node):
@@ -41,7 +41,7 @@ class RsTaskServer(Node):
         self.declare_parameter("joint_state_topic", "")
         self.declare_parameter("target_pose_topic", "")
         self.declare_parameter("tcp_body", "gripper_end")
-        self.declare_parameter("tcp_offset", [-0.04, 0.0, 0.0])
+        self.declare_parameter("tcp_offset", list(GRASP_TCP_OFFSET))
         self.declare_parameter("command_hz", 60.0)
         self.declare_parameter("record_hz", 30.0)
         self.declare_parameter("max_joint_speed", 1.0)

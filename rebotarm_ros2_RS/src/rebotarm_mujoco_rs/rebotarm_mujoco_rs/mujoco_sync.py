@@ -34,6 +34,7 @@ _LEGACY_VISUAL_OPEN_M = 0.0285
 _MUJOCO_GRIPPER_OPEN_M = 0.05
 _GRASP_SCENE_NAME = "rs_grasp_scene.xml"
 _DEFAULT_OBJECTS = ("red_cube", "blue_block", "yellow_cylinder")
+GRASP_TCP_OFFSET = (-0.04, 0.0, 0.0)
 _TARGET_MATERIAL_RGBA = np.array([1.0, 0.55, 0.12, 0.72], dtype=np.float32)
 _TARGET_SITE_RGBA = np.array([1.0, 0.55, 0.12, 0.35], dtype=np.float32)
 _TARGET_HIDDEN_POS = np.array([0.0, 0.0, -10.0], dtype=np.float64)
@@ -576,10 +577,18 @@ class RsMujocoSync(Node):
                     "linear_speed_mps": float(np.linalg.norm(velocity[3:])),
                 }
             )
+        # Sample the same TCP the IK server controls, in the same physics
+        # step as the carried object. The red marker is at the finger tips.
+        try:
+            wrist = self.data.body("gripper_end")
+            tcp = (wrist.xpos + wrist.xmat.reshape(3, 3) @ GRASP_TCP_OFFSET).tolist()
+        except KeyError:  # Alternative scenes may not provide the RS gripper.
+            tcp = None
         msg = String()
         msg.data = json.dumps(
             {
                 "objects": objects,
+                "grasp_tcp": tcp,
                 "simulation_mode": self.simulation_mode,
                 "arm_table_contact": arm_contact,
                 "object_contacts": object_contacts,

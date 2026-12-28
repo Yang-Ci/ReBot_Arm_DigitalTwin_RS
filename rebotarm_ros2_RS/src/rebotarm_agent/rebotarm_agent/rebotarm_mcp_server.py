@@ -23,6 +23,8 @@ from std_msgs.msg import String
 from std_srvs.srv import Trigger
 from trajectory_msgs.msg import JointTrajectoryPoint
 
+from .sim_storage import SIM_OBJECTS as _SIM_OBJECTS, STORAGE_ZONES as _STORAGE_ZONES, StorageJob
+
 try:
     from fastmcp import FastMCP
 except ImportError as exc:  # pragma: no cover - runtime dependency guard
@@ -56,12 +58,10 @@ _VISION_SAFE_GRASP_Z_BY_COLOR_M = {
     "blue": 0.140,
     "yellow": 0.140,
 }
-_STORAGE_ZONES = {"red": (0.49, -0.16, 0.1225), "blue": (0.49, 0.0, 0.119), "yellow": (0.49, 0.16, 0.126)}
 _FEEDBACK_MAX_AGE_SEC = 1.0
 _VISION_MAX_AGE_SEC = 0.8
 _YOLO_SOURCE = "yolo-rgbd"
 _YOLO_MAX_AGE_SEC = 1.5
-_SIM_OBJECTS = {"red": "red_cube", "blue": "blue_block", "yellow": "yellow_cylinder"}
 
 
 class _MissingFastMCP:
@@ -101,6 +101,8 @@ class ReBotArmToolBridge(Node):
         self._lock = threading.RLock()
         self._pick_lock = threading.Lock()
         self._held_sim_color = None
+        self._held_sim_pick = None
+        self._grasp_tcp = None
         self._joint_state: dict[str, Any] | None = None
         self._joint_state_at = 0.0
         self._mujoco_joint_state: dict[str, Any] | None = None
@@ -290,7 +292,7 @@ class ReBotArmToolBridge(Node):
                                  detections[0] if detections else None)
 
     def _object_feedback_callback(self, msg: String) -> None:
-        """Use contact physics only for post-grasp verification."""
+        """Track contact and grasp TCP for verification and placement, never for picking a target."""
         try:
             payload = json.loads(msg.data)
             objects = payload["objects"]
@@ -303,7 +305,11 @@ class ReBotArmToolBridge(Node):
             }
         except (KeyError, TypeError, ValueError):
             payload, feedback = {}, {}
+        tcp = payload.get("grasp_tcp")
         with self._lock:
+            valid_tcp = (isinstance(tcp, list) and len(tcp) == 3
+                         and all(type(v) in (int, float) and math.isfinite(v) for v in tcp))
+            self._grasp_tcp = tuple(tcp) if valid_tcp else None
             self._simulation_mode = str(payload.get("simulation_mode", ""))
             self._object_feedback = feedback
             self._object_feedback_at = time.monotonic()
@@ -311,6 +317,7 @@ class ReBotArmToolBridge(Node):
             held = feedback.get(_SIM_OBJECTS.get(self._held_sim_color))
             if held and held.get("table_contact") is True and not held.get("grasped"):
                 self._held_sim_color = None
+                self._held_sim_pick = None
                 self._publish_sim_animation("release_object", source_tool="table_contact")
 
     def get_status(self) -> dict[str, Any]:
@@ -821,7 +828,22 @@ class ReBotArmToolBridge(Node):
         finally:
             self._pick_lock.release()
 
-    def _pick_color_once(self, color, approach_z, grasp_z, lift_z, duration):
+    def store_color(self, color: str) -> dict[str, Any]:
+        blocked = self._motion_blocked("store_color")
+        if blocked is not None:
+            return blocked
+        if self.namespace != "rebot_arm_rs_sim" or color not in _STORAGE_ZONES:
+            return {"ok": False, "tool": "store_color", "failed_step": "request",
+                    "message": "仅支持将 RS 仿真中的红、蓝或黄色物体放入对应收纳区。"}
+        if not self._pick_lock.acquire(blocking=False):
+            return {"ok": False, "tool": "store_color", "failed_step": "busy",
+                    "message": "正在执行抓取或收纳，本次指令未重复执行。"}
+        try:
+            return StorageJob(self, color).run()
+        finally:
+            self._pick_lock.release()
+
+    def _pick_color_once(self, color, approach_z, grasp_z, lift_z, duration, *, initial=None):
         simulation = self.namespace == "rebot_arm_rs_sim"
         if simulation and self._simulation_mode != "physics":
             return {"ok": False, "tool": "pick_color", "failed_step": "physics_mode",
@@ -831,7 +853,7 @@ class ReBotArmToolBridge(Node):
                 return {"ok": False, "tool": "pick_color", "failed_step": "already_holding",
                         "held_color": self._held_sim_color,
                         "message": "Place the held object before picking another one."}
-        detection_result = self._wait_for_detection(color, timeout_sec=4.0 if simulation else 0.8)
+        detection_result = initial or self._wait_for_detection(color, timeout_sec=4.0 if simulation else 0.8)
         if not detection_result.get("ok"):
             return {**detection_result, "tool": "pick_color", "color": color,
                     "failed_step": "detect_blocks"}
@@ -948,7 +970,8 @@ class ReBotArmToolBridge(Node):
                     }
                 refined_target = refined.get("target")
                 if simulation:
-                    if not self._same_yolo_observation(target, refined_target):
+                    ambiguous = initial is not None and refined.get("count") != 1
+                    if ambiguous or not self._same_yolo_observation(target, refined_target):
                         return {
                             "ok": False, "tool": "pick_color", "failed_step": "refresh_detection",
                             "message": "YOLOE position or orientation changed before descent.",
@@ -1009,18 +1032,12 @@ class ReBotArmToolBridge(Node):
                 "steps": steps,
             }
 
-        if simulation:
-            with self._lock:
-                self._held_sim_color = target["color"]
-        # The web "place" command needs the original table pose, not the lifted height.
-        self._publish_sim_animation("attach_object", target=target if simulation else verified_target,
-                                    source_tool="pick_color")
-
-        return {
+        result = {
             "ok": True,
             "tool": "pick_color",
             "target": target,
             "plan": {
+                "storage_pick": plan["storage_pick"],
                 "yaw_deg": round(math.degrees(float(plan["yaw_rad"])), 1),
                 "close_opening_mm": round(float(plan["close_opening_mm"]), 1),
                 "approach_z": round(float(plan["approach_z"]), 4),
@@ -1032,6 +1049,14 @@ class ReBotArmToolBridge(Node):
             "verified_lift_m": round(lift_delta, 4),
             "grasped": verified_target.get("grasped"),
         }
+        if simulation:
+            with self._lock:
+                self._held_sim_color = target["color"]
+                self._held_sim_pick = result
+        # The web "place" command needs the original table pose, not the lifted height.
+        self._publish_sim_animation("attach_object", target=target if simulation else verified_target,
+                                    source_tool="pick_color")
+        return result
 
     def _call_service(self, client, request, name: str):
         if not client.wait_for_service(timeout_sec=self.service_timeout_sec):
@@ -1676,6 +1701,12 @@ def pick_color(
 ) -> dict[str, Any]:
     """Pick and hold one object using YOLOE, then verify lift. color is red (cube), blue (block), yellow (cylinder) or auto. Requires motion_mode=allow."""
     return _require_bridge().pick_color(color, approach_z, grasp_z, lift_z, duration)
+
+
+@mcp.tool()
+def store_color(color: str) -> dict[str, Any]:
+    """Store one red, blue or yellow object in its matching RS physics bin. Requires motion_mode=allow."""
+    return _require_bridge().store_color(color)
 
 
 @mcp.tool()
