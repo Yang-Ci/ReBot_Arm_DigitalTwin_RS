@@ -8,6 +8,7 @@ import time
 # The same object centre coordinates as the web console, in base-frame metres.
 STORAGE_ZONES = {"red": (.49, -.16, .1225), "blue": (.49, 0., .119), "yellow": (.49, .16, .126)}
 SIM_OBJECTS = {"red": "red_cube", "blue": "blue_block", "yellow": "yellow_cylinder"}
+PART_NAMES = {"red": "红色方块", "blue": "蓝色长方体", "yellow": "黄色圆柱"}
 PLACEMENT_TOLERANCE = .018
 
 
@@ -35,10 +36,38 @@ def verified_placement(result, color):
             and detected_in_zone(result.get("final_target"), color))
 
 
+def verified_batch(result):
+    """Require a verified result per object and a fresh, complete view of the bins."""
+    expected = result.get("expected")
+    items = result.get("results")
+    final = result.get("final_detections")
+    if (result.get("verified_all") is not True or not isinstance(expected, list) or not expected
+            or not all(isinstance(c, str) and c in SIM_OBJECTS for c in expected)
+            or len(set(expected)) != len(expected) or not isinstance(items, list) or not isinstance(final, list)
+            or len(items) != len(expected) or len(final) != len(expected)):
+        return False
+    return all(
+        any(isinstance(r, dict) and r.get("ok") is True and isinstance(r.get("already_stored"), bool)
+            and verified_placement(r, color) for r in items)
+        and any(detected_in_zone(target, color) for target in final)
+        for color in expected
+    )
+
+
 class StorageError(Exception):
     def __init__(self, step, message):
         super().__init__(message)
         self.step = step
+
+
+def _check_driver(arm, now):
+    if arm.namespace != "rebot_arm_rs_sim" or arm._simulation_mode != "physics" or not arm.motion_allowed:
+        raise StorageError("physics_mode", "收纳只适用于已允许控制的 MuJoCo 物理仿真。")
+    status = arm._arm_status or {}
+    if (now - arm._arm_status_at > 2 or not status.get("enabled") or not status.get("control_loop_active")
+            or status.get("error_codes") or not status.get("mode", "").startswith("fake_rs_")
+            or status.get("state_machine") not in ("IDLE", "LOWLEVEL_STREAMING")):
+        raise StorageError("driver", "仿真驱动未就绪，请检查使能和控制模式。")
 
 
 @dataclass(frozen=True)
@@ -63,25 +92,19 @@ class Measurement:
 class StorageJob:
     """Called only under the bridge's pick lock. Never plan a pick from body positions."""
 
-    def __init__(self, bridge, color):
+    def __init__(self, bridge, color, *, on_lift=None):
         self.arm = bridge
         self.color = color
         self.zone = STORAGE_ZONES[color]
         self.steps = []
         self.pick = {}
+        self.on_lift = on_lift
 
     def sample(self):
         arm = self.arm
         with arm._lock:
             now = time.monotonic()
-            if arm.namespace != "rebot_arm_rs_sim" or arm._simulation_mode != "physics" or not arm.motion_allowed:
-                raise StorageError("physics_mode", "收纳只适用于已允许控制的 MuJoCo 物理仿真。")
-            status = arm._arm_status or {}
-            if (now - arm._arm_status_at > 2 or not status.get("enabled") or not status.get("control_loop_active")
-                    or status.get("error_codes")
-                    or not status.get("mode", "").startswith("fake_rs_")
-                    or status.get("state_machine") not in ("IDLE", "LOWLEVEL_STREAMING")):
-                raise StorageError("driver", "仿真驱动未就绪，请检查使能和控制模式。")
+            _check_driver(arm, now)
             stamp = arm._object_feedback_at
             obj = arm._object_feedback.get(SIM_OBJECTS[self.color])
             pos = (arm._mujoco_joint_state or {}).get("positions", {})
@@ -221,6 +244,8 @@ class StorageJob:
         frame = self.sample()
         if not frame.grasped or frame.supported or frame.position[2] < self.zone[2] + .025:
             raise StorageError("transfer", "物体没有稳定夹在夹爪中，已停止转移。")
+        if self.on_lift:
+            self.on_lift(self.color)
         self.place_pitch = 65 if self.color == "yellow" or self.pick["plan"]["storage_pick"] else 72
         # Preserve the measured offset between the fingers and the object. Re-measure
         # after changing the wrist angle, then align again near the support surface.
@@ -234,3 +259,111 @@ class StorageJob:
         self.move("retreat", (*high[:2], z+.11), 50)
         self.move("observe", (.18, 0., .30), 50, 1.4)
         return self.verify(self.detect(after_release=True)["target"])
+
+
+class BatchStorage:
+    """One locked RS operation. Vision chooses one target at a time, never a cached queue of poses."""
+
+    def __init__(self, arm, progress=None):
+        self.arm = arm
+        self.progress = progress
+        self.expected = []
+        self.results = []
+
+    def report(self, message):
+        if self.progress:
+            done, total = len(self.results), len(self.expected)
+            self.progress(done, total, f"已确认 {done}/{total} 件。{message}")
+
+    def inventory(self):
+        # Object identities bound the loop and prevent an occluded part being
+        # counted as finished. Only YOLOE provides targets for the pick planner.
+        with self.arm._lock:
+            now = time.monotonic()
+            _check_driver(self.arm, now)
+            objects = self.arm._object_feedback
+            colors = [c for c, name in SIM_OBJECTS.items() if name in objects]
+            if not colors or now - self.arm._object_feedback_at > .5:
+                raise StorageError("feedback", "未收到最新的仿真物块反馈，请检查仿真是否正常运行。")
+            if self.arm._held_sim_color or any(obj.get("grasped") is not False for obj in objects.values()):
+                raise StorageError("already_holding", "夹爪正占用或夹持状态不明，请先单独放好夹持的物块。")
+            if self.expected and self.expected != colors:
+                raise StorageError("feedback", "仿真中的物块发生变化，请重新检测桌面。")
+            return colors
+
+    def scan(self, pending):
+        # A partial frame can still identify a safe next pick. The final view
+        # must cover every item, including blocks placed earlier in the run.
+        for _ in range(3):
+            frame = self.arm._wait_for_detection("auto", timeout_sec=4., after=time.monotonic())
+            if not frame.get("ok") or frame.get("source") != "yolo-rgbd":
+                break
+            targets = {}
+            for target in frame.get("detections", []):
+                color = target.get("color")
+                if target.get("source") != "yolo-rgbd" or color not in self.expected or color in targets:
+                    raise StorageError("detect_blocks", "识别结果有重复颜色或未知目标，请检查俯视画面。")
+                targets[color] = target
+            if pending:
+                visible = [targets[c] for c in pending if c in targets]
+                if visible:
+                    # Keep the 80 mm square bin clear of other detected blocks.
+                    # An object in the wrong bin must be moved before its neighbour.
+                    candidates = [t for t in visible if self.bin_available(t["color"], targets)]
+                    if not candidates:
+                        raise StorageError("occupied_bin", "对应收纳区被其他物块占用，请先清出位置。")
+                    # Verify objects already in their bins before moving, then
+                    # prefer the most confident observation among remaining parts.
+                    return max(candidates, key=lambda t: (detected_in_zone(t, t["color"]), t.get("confidence", 0)))
+            elif len(targets) == len(self.expected):
+                return targets
+        if pending:
+            missing = "、".join(PART_NAMES[c] for c in pending)
+            raise StorageError("detect_blocks", f"未能识别{missing}，请检查俯视相机和遮挡。")
+        raise StorageError("verify_all", "最后一次检测未看清所有物块，请检查俯视画面。")
+
+    @staticmethod
+    def bin_available(color, targets):
+        x, y, _ = STORAGE_ZONES[color]
+        # Half a bin plus the half-width of the largest RS block.
+        clearance = .040 + .026
+        for other, target in targets.items():
+            if other == color:
+                continue
+            if abs(target["x"] - x) <= clearance and abs(target["y"] - y) <= clearance:
+                return False
+        return True
+
+    def run(self):
+        reply = {"ok": False, "tool": "store_all", "results": self.results}
+        try:
+            self.expected = self.inventory()
+            reply["expected"] = self.expected
+            pending = self.expected.copy()
+            self.report("正在识别桌面上的物块。")
+            while pending:
+                target = self.scan(pending)
+                self.inventory()
+                color = target["color"]
+                name = PART_NAMES[color]
+                self.report(f"正在核对{name}的位置。" if detected_in_zone(target, color) else f"正在抓取{name}。")
+                job = StorageJob(self.arm, color, on_lift=lambda c: self.report(f"已抓起{PART_NAMES[c]}，正在放置。"))
+                item = job.run()
+                if not item.get("ok") or not verified_placement(item, color):
+                    return {**reply, "failed_color": color, "failed_step": item.get("failed_step", "verify_placement"),
+                            "failure": item}
+                self.results.append(item)
+                pending.remove(color)
+
+            self.report("正在复核所有收纳区。")
+            final = self.scan([])
+            self.inventory()
+            for color in self.expected:
+                zone = STORAGE_ZONES[color]
+                current = StorageJob(self.arm, color).sample()
+                if (not detected_in_zone(final[color], color) or current.grasped
+                        or not current.stable(zone, released=True) or current.error(zone) > PLACEMENT_TOLERANCE):
+                    raise StorageError("verify_all", f"{PART_NAMES[color]}未能通过最终落点复核，请检查收纳区。")
+            return {**reply, "ok": True, "verified_all": True, "final_detections": list(final.values())}
+        except StorageError as exc:
+            return {**reply, "failed_step": exc.step, "message": str(exc)}

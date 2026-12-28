@@ -13,6 +13,33 @@
     return node;
   };
 
+  async function readChatResponse(res, onProgress) {
+    if (!res.headers.get('content-type')?.includes('application/x-ndjson')) return res.json();
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let result;
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        buffer += decoder.decode(value, { stream: !done });
+        const lines = buffer.split('\n');
+        buffer = done ? '' : lines.pop();
+        for (const line of lines) {
+          if (!line.trim()) continue;
+          const event = JSON.parse(line);
+          if (event.type === 'progress' && event.message) onProgress(event.message);
+          if (event.type === 'result') result = event.data;
+        }
+        if (done) break;
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    if (!result) throw new Error(t('llm.noReply'));
+    return result;
+  }
+
   class ReBotLLMUI {
     constructor() {
       this.started = false;
@@ -256,17 +283,25 @@
       if (!suggestion) this.input.focus({preventScroll: true});
 
       let data;
+      let hasProgress = false;
       try {
         const res = await fetch('/api/llm/chat', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', 'Accept': 'application/x-ndjson, application/json' },
           body: JSON.stringify({ text, provider: this.provider, reset: this.newChat })
         });
-        data = await res.json();
+        data = await readChatResponse(res, message => {
+          hasProgress = true;
+          const follow = this.atEnd();
+          waiting.removeAttribute('aria-label');
+          waiting.setAttribute('role', 'status');
+          waiting.textContent = message;
+          if (follow) this.scrollToEnd();
+        });
         if (!res.ok) throw new Error(data.error || 'HTTP ' + res.status);
         this.newChat = false;
       } catch (e) {
-        data = {ok: false, error: t('llm.requestFail', {err: e.message})};
+        data = {ok: false, error: hasProgress ? t('llm.progressLost') : t('llm.requestFail', {err: e.message})};
       }
       const follow = this.atEnd() || !this.messages.clientHeight;
       waiting.remove();

@@ -1,5 +1,6 @@
 """Storage must ground the requested colour in fresh vision and verify the final pose."""
 import asyncio
+from io import BytesIO
 import json
 import threading
 import time
@@ -16,6 +17,7 @@ from rebotarm_agent import sim_storage as storage
 RED = {"source": "yolo-rgbd", "color": "red", "x": .241, "y": -.299, "z": .1225}
 STORED = {**RED, "x": .495, "y": -.16}
 REQUEST = "帮我把红色的物体收纳起来"
+ALL_REQUEST = "帮我把桌子上的物块都收纳起来"
 
 
 @pytest.mark.parametrize("text, color", [
@@ -32,6 +34,9 @@ def test_explicit_store_request(text, color):
     "解释一下收纳红色方块的步骤", "帮我把红色和蓝色方块收纳起来", "收纳红色和绿色物块",
     "把它收起来", "黄色圆柱已入仓", "把红色方块放到蓝色收纳区", "收纳蓝色物块，不要松开",
     "do not store the red block", "could you put the yellow cylinder away?", "/store auto",
+    "不要把桌子上的物块都收纳起来", "帮我把桌面上的物块都收纳起来好吗？",
+    "解释一下全部收纳的流程", "把红色的物块都收起来", "把红色和蓝色全部收纳",
+    "把桌子上的物块收起来", "全部收纳，先不要松爪", "全部收纳然后打开夹爪", "store all green blocks",
 ])
 def test_ambiguous_or_non_command_never_moves(text):
     assert agent._parse_builtin_intent(text)["command"] == "/detect"
@@ -41,6 +46,18 @@ def test_picking_from_a_bin_does_not_mean_storing_and_model_cannot_add_release()
     assert agent._parse_builtin_intent("抓取收纳区里的红色方块") == {"command": "/pick", "args": ["red"]}
     unsolicited = {"function": {"name": "store_color", "arguments": '{"color":"red"}'}}
     assert agent._pick_call_error("你不知道吗", [unsolicited])
+    assert agent._pick_call_error("整理一下", [{"function": {"name": "store_all", "arguments": "{}"}}])
+
+
+@pytest.mark.parametrize("text", [
+    ALL_REQUEST, "请把桌上的所有物块收好！", "麻烦帮我将桌面上的物体全部收纳起来吧", "全部收纳",
+    "把桌上的积木逐个抓取并收纳", "先识别桌上的物块，然后一个一个抓取收纳", "收纳所有色块",
+    "/store all", "/store_all --json", "store all the blocks on the table", "put all objects away",
+])
+def test_only_explicit_all_requests_authorize_batch(text):
+    assert agent._parse_builtin_intent(text) == {"command": "/store_all", "args": []}
+    assert "store_all" in agent.MOTION_TOOLS
+    assert agent._vision_tool_request("/store_all", ["/store_all"]) == ("store_all", {})
 
 
 def test_web_chat_uses_one_store_call_and_remembers_observations_locally(monkeypatch):
@@ -193,3 +210,211 @@ def test_only_release_when_supported_then_recheck_from_observation_pose(arm, sce
         assert not result["ok"] and result["failed_step"] == "verify_placement"
     else:
         assert result["ok"] and storage.verified_placement(result, "red")
+
+
+def _in_bin(color):
+    x, y, z = storage.STORAGE_ZONES[color]
+    return dict(source="yolo-rgbd", color=color, x=x, y=y, z=z, confidence=.65)
+
+
+def _frame(*targets):
+    return {"ok": True, "source": "yolo-rgbd", "count": len(targets), "detections": list(targets)}
+
+
+def _placed(color, skipped=False):
+    target = _in_bin(color)
+    return dict(ok=True, color=color, target=target, final_target=target, already_stored=skipped,
+                verified_lift_m=None if skipped else .112, verified_placement=True, placement_error_m=.001,
+                table_contact=True, grasped=False)
+
+
+@pytest.fixture
+def table(arm):
+    for color, name in storage.SIM_OBJECTS.items():
+        arm._object_feedback[name] = dict(arm._object_feedback["red_cube"], name=name,
+                                         position=list(storage.STORAGE_ZONES[color]))
+    return arm
+
+
+def test_batch_uses_new_frames_between_picks_and_keeps_one_lock(table, monkeypatch):
+    red, blue, yellow = map(_in_bin, ("red", "blue", "yellow"))
+    # A block already in its bin is checked first. Confidence/order changes between scans.
+    frames = iter([
+        _frame(dict(red, x=.24, confidence=.91), blue, dict(yellow, x=.33)),
+        _frame(blue, dict(yellow, x=.33, confidence=.95), dict(red, x=.24)),
+        _frame(yellow, blue, dict(red, x=.23)), _frame(blue, red, yellow)])
+    progress, order = [], []
+
+    def scan(color, *, after, timeout_sec):
+        assert color == "auto" and after > 0
+        return next(frames)
+
+    def store(job):
+        assert job.arm._pick_lock.locked()
+        assert job.arm.pick_color("blue")["failed_step"] == "busy"
+        assert job.arm.store_all()["failed_step"] == "busy"
+        assert job.arm._motion_blocked("move_to_pose")["failed_step"] == "busy"
+        order.append(job.color)
+        return _placed(job.color, skipped=job.color == "blue")
+
+    table._wait_for_detection.side_effect = scan
+    monkeypatch.setattr(storage.StorageJob, "run", store)
+    result = table.store_all(lambda n, total, message: progress.append((n, total, message)))
+    assert result["ok"] and storage.verified_batch(result)
+    assert order == ["blue", "yellow", "red"]
+    assert {n for n, total, _ in progress if total == 3} == {0, 1, 2, 3}
+    assert "蓝色长方体原本已在位" in agent._summarize_store_all(result)
+    assert not table._pick_lock.locked()
+
+
+def test_batch_already_stored_verifies_every_target_without_sending_motion(table):
+    targets = [_in_bin(c) for c in storage.SIM_OBJECTS]
+
+    def scan(color, *, after, timeout_sec):
+        if color == "auto":
+            return _frame(*targets)
+        return {"ok": True, "count": 1, "target": _in_bin(color)}
+
+    table._wait_for_detection.side_effect = scan
+    result = table.store_all()
+    assert result["ok"] and all(i["already_stored"] and not i["steps"] for i in result["results"])
+    assert "未重复抓取" in agent._summarize_store_all(result)
+    table._pick_color_once.assert_not_called()
+
+
+def test_batch_frees_an_occupied_bin_first_and_stops_if_bins_are_swapped(table):
+    red, blue = _in_bin("red"), _in_bin("blue")
+    wrong_bin = dict(blue, y=red["y"], confidence=.5)
+    table._wait_for_detection.return_value = _frame(dict(RED, confidence=.95), wrong_bin)
+    batch = storage.BatchStorage(table)
+    batch.expected = batch.inventory()
+    assert batch.scan(batch.expected)["color"] == "blue"
+    table._wait_for_detection.return_value = _frame(dict(red, y=blue["y"]), wrong_bin)
+    assert table.store_all()["failed_step"] == "occupied_bin"
+    table._pick_color_once.assert_not_called()
+
+
+def test_batch_refuses_wrong_namespace_busy_held_and_stale_input(table):
+    table.namespace = "rebot_arm_rs"
+    assert table.store_all()["failed_step"] == "request"
+    table.namespace = "rebot_arm_rs_sim"
+    table.motion_allowed = False
+    assert table.store_all()["blocked"]
+    table.motion_allowed = True
+    table._simulation_mode = "kinematic"
+    assert table.store_all()["failed_step"] == "physics_mode"
+    table._simulation_mode = "physics"
+    table._held_sim_color = "blue"
+    assert table.store_all()["failed_step"] == "already_holding"
+    table._held_sim_color = None
+    table._object_feedback["yellow_cylinder"]["grasped"] = True
+    assert table.store_all()["failed_step"] == "already_holding"
+    table._object_feedback["yellow_cylinder"]["grasped"] = False
+    table._object_feedback_at -= 1.
+    assert table.store_all()["failed_step"] == "feedback"
+    table._wait_for_detection.assert_not_called()
+    assert not table._pick_lock.locked()
+
+
+@pytest.mark.parametrize("frame", [
+    {"ok": False, "status": "stale_frame"}, _frame(), _frame(RED, RED),
+    _frame(dict(RED, source="mujoco_feedback")), _frame(dict(RED, color="green")),
+])
+def test_batch_never_uses_missing_ambiguous_or_non_visual_targets(table, frame):
+    table._wait_for_detection.return_value = frame
+    result = table.store_all()
+    assert not result["ok"] and result["failed_step"] == "detect_blocks"
+    assert not result["results"] and not table._pick_lock.locked()
+    table._pick_color_once.assert_not_called()
+
+
+@pytest.mark.parametrize("cause", ["occluded", "failed_lift", "drift", "lost_view"])
+def test_batch_stops_at_first_failure_and_cannot_claim_complete(table, monkeypatch, cause):
+    targets = [_in_bin(c) for c in storage.SIM_OBJECTS]
+    order = []
+
+    def scan(*a, **kw):
+        if cause == "occluded":
+            return _frame(targets[0])
+        if len(order) == 3:
+            if cause == "drift":
+                table._object_feedback["red_cube"]["position"][0] -= .05
+            if cause == "lost_view":
+                return _frame(*targets[:2])
+        return _frame(*targets)
+
+    def store(job):
+        order.append(job.color)
+        if cause == "failed_lift" and job.color == "blue":
+            return dict(ok=False, color="blue", phase="pick", failed_step="verify_physical_lift")
+        return _placed(job.color)
+
+    table._wait_for_detection.side_effect = scan
+    monkeypatch.setattr(storage.StorageJob, "run", store)
+    result = table.store_all()
+    assert not result["ok"] and not storage.verified_batch(result)
+    assert not table._pick_lock.locked()
+    summary = agent._summarize_store_all(result)
+    assert "红色方块" in summary and "均已复核" not in summary
+    if cause == "occluded":
+        assert order == ["red"] and result["failed_step"] == "detect_blocks"
+    elif cause == "failed_lift":
+        assert order == ["red", "blue"] and result["failed_color"] == "blue"
+        assert "蓝色长方体" in summary and "抬升" in summary
+    else:
+        assert result["failed_step"] == "verify_all"
+
+
+def test_chat_routes_batch_once_without_model_and_rejects_an_incomplete_report(monkeypatch):
+    profiles = agent._profiles(agent._parse_args(["--provider", "local"]), ("http://localhost:1/v1", "test"))
+    client = MagicMock()
+    client.__aenter__.return_value = client
+    result = dict(ok=True, expected=["red", "blue"], results=[_placed("red"), _placed("blue")],
+                  verified_all=True, final_detections=[_in_bin("red"), _in_bin("blue")])
+    updates = AsyncMock()
+
+    async def invoke(name, args, *, progress_handler):
+        assert name == "store_all" and args == {}
+        await progress_handler(1, 2, "正在抓取蓝色长方体。")
+        return SimpleNamespace(data=result)
+
+    client.call_tool = AsyncMock(side_effect=invoke)
+    monkeypatch.setattr(agent, "Client", lambda url: client)
+    monkeypatch.setattr(agent.ChatCompletionsLLM, "complete", lambda *a, **k: pytest.fail("unexpected inference"))
+
+    def chat():
+        return asyncio.run(agent._http_handle_chat(profiles["local"], {"text": ALL_REQUEST}, profiles, progress=updates))
+
+    reply = chat()
+    assert reply["ok"] and reply["timing"]["model_calls"] == 0
+    assert client.call_tool.await_count == 1 and reply["events"][0]["via"] == "builtin"
+    updates.assert_awaited_once_with(1, 2, "正在抓取蓝色长方体。")
+    result["final_detections"] = [_in_bin("red"), _in_bin("red")]
+    assert not chat()["ok"]
+    result["final_detections"][1] = _in_bin("blue")
+    result["results"][1]["grasped"] = True
+    assert not chat()["ok"]
+
+
+@pytest.mark.parametrize("opt_in, sends_progress", [(False, True), (True, False), (True, True)])
+def test_chat_http_stream_is_opt_in_and_includes_a_final_result(monkeypatch, opt_in, sends_progress):
+    response = {"ok": True, "text": "已完成复核。"}
+
+    async def chat(args, payload, profiles, *, progress):
+        if progress and sends_progress:
+            await progress(1, 3, "放置中")
+        return response
+
+    monkeypatch.setattr(agent, "_http_handle_chat", chat)
+    handler = object.__new__(agent._ChatHTTPHandler)
+    handler.headers = {"Accept": "application/x-ndjson" if opt_in else "application/json"}
+    handler.wfile = BytesIO()
+    handler.send_response, handler.send_header, handler.end_headers = Mock(), Mock(), Mock()
+    handler._serve_chat({"text": ALL_REQUEST})
+    lines = [json.loads(line) for line in handler.wfile.getvalue().splitlines()]
+    if opt_in and sends_progress:
+        assert lines == [{"type": "progress", "done": 1, "total": 3, "message": "放置中"},
+                         {"type": "result", "data": response}]
+    else:
+        assert lines == [response]
+    handler.send_response.assert_called_once_with(200)

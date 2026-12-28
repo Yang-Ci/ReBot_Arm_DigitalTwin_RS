@@ -403,6 +403,7 @@
     'llm.errorMsg': { zh: '错误: {err}', en: 'Error: {err}' },
     'llm.unknownError': { zh: '未知错误', en: 'Unknown error' },
     'llm.noReply': { zh: '(无回复)', en: '(No reply)' },
+    'llm.progressLost': { zh: '收纳进度连接中断，任务可能仍在执行。请先检查仿真状态。', en: 'Progress disconnected. Storage may still be running. Check the simulation before trying again.' },
     'llm.toolSuccess': { zh: '成功', en: 'Succeeded' },
     'llm.toolFailure': { zh: '未完成', en: 'Failed' },
     'llm.toolDetails': { zh: '详情', en: 'Details' },

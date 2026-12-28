@@ -23,10 +23,11 @@ from std_msgs.msg import String
 from std_srvs.srv import Trigger
 from trajectory_msgs.msg import JointTrajectoryPoint
 
-from .sim_storage import SIM_OBJECTS as _SIM_OBJECTS, STORAGE_ZONES as _STORAGE_ZONES, StorageJob
+from .sim_storage import BatchStorage, SIM_OBJECTS as _SIM_OBJECTS, STORAGE_ZONES as _STORAGE_ZONES, StorageJob
 
 try:
-    from fastmcp import FastMCP
+    import anyio
+    from fastmcp import Context, FastMCP
 except ImportError as exc:  # pragma: no cover - runtime dependency guard
     FastMCP = None
     _FASTMCP_IMPORT_ERROR = exc
@@ -829,16 +830,24 @@ class ReBotArmToolBridge(Node):
             self._pick_lock.release()
 
     def store_color(self, color: str) -> dict[str, Any]:
-        blocked = self._motion_blocked("store_color")
+        return self._run_storage("store_color", color=color)
+
+    def store_all(self, progress=None) -> dict[str, Any]:
+        return self._run_storage("store_all", progress=progress)
+
+    def _run_storage(self, tool, *, color=None, progress=None):
+        blocked = self._motion_blocked(tool)
         if blocked is not None:
             return blocked
-        if self.namespace != "rebot_arm_rs_sim" or color not in _STORAGE_ZONES:
-            return {"ok": False, "tool": "store_color", "failed_step": "request",
+        if self.namespace != "rebot_arm_rs_sim" or (tool == "store_color" and color not in _STORAGE_ZONES):
+            return {"ok": False, "tool": tool, "failed_step": "request",
                     "message": "仅支持将 RS 仿真中的红、蓝或黄色物体放入对应收纳区。"}
         if not self._pick_lock.acquire(blocking=False):
-            return {"ok": False, "tool": "store_color", "failed_step": "busy",
+            return {"ok": False, "tool": tool, "failed_step": "busy",
                     "message": "正在执行抓取或收纳，本次指令未重复执行。"}
         try:
+            if tool == "store_all":
+                return BatchStorage(self, progress).run()
             return StorageJob(self, color).run()
         finally:
             self._pick_lock.release()
@@ -1099,6 +1108,10 @@ class ReBotArmToolBridge(Node):
 
     def _motion_blocked(self, tool: str) -> dict[str, Any] | None:
         if self.motion_allowed:
+            if (self.namespace == "rebot_arm_rs_sim" and self._pick_lock.locked()
+                    and tool not in ("pick_color", "store_color", "store_all")):
+                return {"ok": False, "tool": tool, "failed_step": "busy",
+                        "message": "正在执行抓取或收纳，请等待当前任务结束。"}
             return None
         return {
             "ok": False,
@@ -1707,6 +1720,19 @@ def pick_color(
 def store_color(color: str) -> dict[str, Any]:
     """Store one red, blue or yellow object in its matching RS physics bin. Requires motion_mode=allow."""
     return _require_bridge().store_color(color)
+
+
+@mcp.tool()
+async def store_all(ctx: Context) -> dict[str, Any]:
+    """Detect and store all blocks one at a time in RS physics simulation. Requires motion_mode=allow."""
+    def notify(done, total, message):
+        # A dropped progress stream must not interrupt a grasp already in flight.
+        try:
+            anyio.from_thread.run(ctx.report_progress, done, total, message)
+        except (anyio.BrokenResourceError, anyio.ClosedResourceError, OSError):
+            pass
+
+    return await anyio.to_thread.run_sync(_require_bridge().store_all, notify)
 
 
 @mcp.tool()

@@ -286,7 +286,7 @@ function readBody(req) {
 }
 
 // HTTP 请求代理
-function proxyRequest(targetUrl, options, body, timeoutMs = 15000) {
+function proxyRequest(targetUrl, options, body, timeoutMs = 15000, streamTo = null) {
   return new Promise((resolve, reject) => {
     let url;
     try {
@@ -313,6 +313,13 @@ function proxyRequest(targetUrl, options, body, timeoutMs = 15000) {
       let data = '';
       // SSE 是流式响应，收到 headers 后立即返回初始数据，不等 end
       const contentType = proxyRes.headers['content-type'] || '';
+      if (streamTo && contentType.includes('application/x-ndjson')) {
+        streamTo.writeHead(proxyRes.statusCode, { 'Content-Type': contentType, 'Cache-Control': 'no-store' });
+        proxyRes.once('end', () => resolve(null));
+        proxyRes.once('error', reject);
+        proxyRes.pipe(streamTo);
+        return;
+      }
       const isSSE = contentType.includes('text/event-stream');
 
       if (isSSE) {
@@ -398,10 +405,15 @@ async function handleTextAgentChat(req, res) {
 
     console.log(`[text-agent] POST chat provider=${provider || 'default'}`);
 
+    const stream = (req.headers.accept || '').includes('application/x-ndjson');
     const response = await proxyRequest(targetUrl, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' }
-    }, payload, 90000);
+      headers: {
+        'Content-Type': 'application/json',
+        'Accept': stream ? 'application/x-ndjson, application/json' : 'application/json'
+      }
+    }, payload, 90000, stream ? res : null);
+    if (!response) return;
 
     console.log(`[text-agent] response status=${response.status} body_len=${response.body.length}`);
 
@@ -409,6 +421,7 @@ async function handleTextAgentChat(req, res) {
     res.end(response.body);
   } catch (error) {
     console.error('[text-agent] error:', error.message);
+    if (res.headersSent) return res.destroy();
     sendJson(res, 502, { ok: false, error: `无法连接到 text-agent: ${error.message}` });
   }
 }

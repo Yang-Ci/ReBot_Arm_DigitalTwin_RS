@@ -83,6 +83,45 @@ def check(browser):
     pending.pop().fulfill(json={"ok": True, "text": "<em>example</em>" * 40})
     expect(log.locator(".llm-message-assistant").last).to_contain_text("<em>example</em>")
     expect(log.locator("em")).to_have_count(0)
+    # A batch is a single request. Exercise UTF-8 split across packets, an
+    # interrupted response, and a new turn after the controls are released.
+    page.evaluate("""() => {
+        window.originalFetch = window.fetch;
+        window.fetch = (url, options) => {
+            if (url !== '/api/llm/chat') return originalFetch(url, options);
+            if (!options.headers.Accept.includes('application/x-ndjson')) throw Error('missing stream opt-in');
+            const stream = new ReadableStream({start(c) {
+                window.pushEvent = (event, last = false) => {
+                    const bytes = new TextEncoder().encode(JSON.stringify(event) + '\\n');
+                    const cut = bytes.findIndex(b => b > 127) + 1;
+                    c.enqueue(bytes.slice(0, cut));
+                    c.enqueue(bytes.slice(cut));
+                    if (last) c.close();
+                };
+            }});
+            return Promise.resolve(new Response(stream, {headers: {'Content-Type':'application/x-ndjson'}}));
+        };
+    }""")
+    field.fill("帮我把桌子上的物块都收纳起来")
+    field.press("Enter")
+    page.evaluate("pushEvent({type:'progress', message:'已确认 1/3 件。正在抓取蓝色长方体。'})")
+    progress = log.locator(".llm-message-loading[role=status]")
+    expect(progress).to_contain_text("正在抓取蓝色长方体")
+    expect(send).to_be_disabled()
+    expect(provider).to_be_disabled()
+    field.fill("保留的草稿")
+    field.press("Enter")
+    page.evaluate("pushEvent({type:'result',data:{ok:true,text:'3 件物块的落点均已复核。'}}, true)")
+    expect(progress).to_have_count(0)
+    expect(field).to_have_value("保留的草稿")
+    expect(send).to_be_enabled()
+    expect(log.locator(".llm-message-assistant").last).to_contain_text("均已复核")
+    field.fill("全部收纳")
+    field.press("Enter")
+    page.evaluate("pushEvent({type:'progress',message:'正在复核'}, true)")
+    expect(log.locator(".llm-message-error")).to_contain_text("任务可能仍在执行")
+    expect(provider).to_be_enabled()
+    page.evaluate("window.fetch = window.originalFetch")
     for width, height in [(1280, 720), (390, 844), (320, 667)]:
         page.set_viewport_size({"width": width, "height": height})
         page.wait_for_function("llmUI.atEnd()")

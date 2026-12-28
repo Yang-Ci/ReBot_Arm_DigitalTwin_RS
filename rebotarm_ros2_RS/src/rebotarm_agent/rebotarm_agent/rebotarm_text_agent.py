@@ -22,13 +22,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from fastmcp import Client
 
 from . import local_qwen
-from .sim_storage import verified_placement
+from .sim_storage import PART_NAMES as _PART_NAMES, verified_batch, verified_placement
 
 
 DEFAULT_MCP_URL = "http://127.0.0.1:8081/mcp"
 DEFAULT_BASE_URL = "https://api.deepseek.com"
 DEFAULT_MODEL = "deepseek-flash"
 LOOPBACK = ("localhost", "127.0.0.1", "::1")
+STORAGE_TOOLS = {"store_color", "store_all"}
 MOTION_TOOLS = {
     "safe_home",
     "gravity_compensation_start",
@@ -36,7 +37,7 @@ MOTION_TOOLS = {
     "move_to_pose",
     "move_joints",
     "pick_color",
-    "store_color",
+    *STORAGE_TOOLS,
     "record_replay",
 }
 
@@ -56,6 +57,7 @@ TOOL_CATEGORIES = {
     "detect_blocks": ("视觉抓取", "#ef5a4d"),
     "pick_color": ("视觉抓取", "#ef5a4d"),
     "store_color": ("视觉抓取", "#ef5a4d"),
+    "store_all": ("视觉抓取", "#ef5a4d"),
     "record_start": ("录制回放", "#e879f9"),
     "record_stop": ("录制回放", "#e879f9"),
     "record_replay": ("录制回放", "#e879f9"),
@@ -122,7 +124,7 @@ def _local_chat_request(messages, tools):
         recent = messages[i:]
     else:
         prompt = ("你是 reBotArm 助手。用一句中文回答。可引用上一次检测或动作的结果，本轮未执行动作。"
-                  "可提示用户发送“查询机械臂状态”“检测桌面的色块”“把蓝色长方体提起来”“收纳红色方块”。")
+                  "可提示用户发送“查询机械臂状态”“检测桌面的色块”“把蓝色长方体提起来”“收纳红色方块”“全部收纳”。")
         recent = [m for m in messages[1:] if m["role"] in ("user", "assistant") and not m.get("tool_calls")][-5:]
     return [{"role": "system", "content": prompt}, *recent], chosen
 
@@ -229,7 +231,7 @@ async def run_repl(args: argparse.Namespace) -> int:
 
     async with Client(args.mcp_url) as mcp:
         mcp_tools = await mcp.list_tools()
-        tools = [_mcp_tool_to_chat_tool(tool) for tool in mcp_tools if tool.name != "store_color"]
+        tools = [_mcp_tool_to_chat_tool(tool) for tool in mcp_tools if tool.name not in STORAGE_TOOLS]
         tool_names = [tool.name for tool in mcp_tools]
         messages: list[dict[str, Any]] = [{"role": "system", "content": SYSTEM_PROMPT}]
 
@@ -238,7 +240,8 @@ async def run_repl(args: argparse.Namespace) -> int:
         print(f"Tools: {', '.join(tool_names)}")
         print(
             "输入中文指令；/tools 查看工具，/status 诊断，/detect 查看色块，"
-            "/pick red 抓取，/store red 仿真收纳，/gripper 100 控制夹爪，/reset 清空上下文，/exit 退出。"
+            "/pick red 抓取，/store red 单件收纳，/store all 仿真全部收纳，"
+            "/gripper 100 控制夹爪，/reset 清空上下文，/exit 退出。"
             "在本地命令后加 --json 可显示原始数据。"
         )
 
@@ -403,15 +406,16 @@ async def _try_local_command(
         color = parts[1] if len(parts) > 1 else "auto"
         result = await _call_mcp_tool(mcp, "detect_blocks", {"preferred_color": color})
         print(_summarize_detect_blocks(result))
-    elif command in ("/pick", "/store"):
-        color = parts[1] if len(parts) > 1 else "auto"
-        arguments = {"color": color}
-        name = "store_color" if command == "/store" else "pick_color"
+    elif command in ("/pick", "/store", "/store_all"):
+        name, arguments = _vision_tool_request(command, parts)
         if confirm_motion and not _confirm_tool(name, arguments):
             result = {"ok": False, "tool": name, "cancelled": True}
         else:
-            result = await _call_mcp_tool(mcp, name, arguments)
-        print(_summarize_store_color(result) if command == "/store" else _summarize_pick_color(result))
+            async def progress(done, total, message):
+                print(message, flush=True)
+
+            result = await _call_mcp_tool(mcp, name, arguments, progress=progress)
+        print(_TOOL_SUMMARIES[name](result))
     elif command == "/gripper":
         if len(parts) < 2:
             print("用法：/gripper 100")
@@ -446,15 +450,28 @@ async def _try_local_command(
     return True
 
 
+def _vision_tool_request(command, parts):
+    if command == "/store_all":
+        return "store_all", {}
+    color = parts[1] if len(parts) > 1 else "auto"
+    if command == "/detect":
+        return "detect_blocks", {"preferred_color": color}
+    return ("store_color" if command == "/store" else "pick_color"), {"color": color}
+
+
 def _parse_builtin_intent(text: str) -> dict[str, Any] | None:
     normalized = text.strip().lower()
     compact = "".join(normalized.split())
     colors = _requested_colors(normalized)
     color = colors[0] if len(colors) == 1 else None
     detect = {"command": "/detect", "args": [color] if color else []}
-    if _mentions_storage(normalized, compact):
-        # A store request also authorizes release. Require a complete, unambiguous command.
-        if color and not _inspection_only(normalized) and _direct_store_command(normalized, compact):
+    if _mentions_storage(normalized, compact) or normalized.startswith("/store_all"):
+        # Never interpret a missing colour as permission to move the entire scene.
+        if _inspection_only(normalized):
+            return detect
+        if not colors and _direct_store_all(normalized, compact):
+            return {"command": "/store_all", "args": []}
+        if color and _direct_store_command(normalized, compact):
             return {"command": "/store", "args": [color]}
         return detect
     pick = (any(t in compact for t in ("抓", "夹取", "夹起", "夹住", "拿起", "捡起"))
@@ -522,6 +539,33 @@ def _mentions_storage(text: str, compact: str) -> bool:
     return bool(verb or re.search(r"\bstore\b|\bput\b.*\b(?:away|bin)\b", text))
 
 
+def _storage_clause(compact):
+    return re.sub(r"^(?:请|麻烦|帮我|帮忙|给我|现在|再|直接|把|将)+", "", compact).rstrip("。！!吧")
+
+
+def _direct_store_all(text: str, compact: str) -> bool:
+    if re.fullmatch(r"/store(?:\s+|_)all(?:\s+--json)?", text):
+        return True
+    items = r"all(?: the)? (?:blocks|objects|cubes)(?: on the table)?"
+    if re.fullmatch(rf"(?:please )?(?:store {items}|put {items} away)[.!]?", text):
+        return True
+    request = _storage_clause(compact)
+    request = re.sub(r"^(?:先)?(?:自动)?(?:识别|检测)(?:一下)?", "", request)
+    request = request.replace("，", "").replace(",", "")
+    quantifier = r"(?:全都|全部|所有的?|都|逐个|依次|一个个|一个一个)"
+    table = r"(?:(?:桌子|桌面|桌|台面)(?:上面?)?的?)?"
+    objects = r"(?:物块|色块|积木|物体|方块|东西|它们)"
+    action = (r"(?:收纳(?:起来|好)?|收起来|收好|入仓|归仓|"
+              r"(?:收纳到|放到|放入|放进)(?:对应|同色)的?(?:收纳区|位置))")
+    if not re.search(quantifier, request):
+        return False
+    subject = rf"{table}(?:{quantifier})?(?:这些|那些)?{objects}(?:并|然后|再)?(?:{quantifier})?"
+    return bool(re.fullmatch(
+        rf"(?:(?:{subject}|{quantifier})(?:抓取?(?:并|再|然后)?)?{action}|收纳(?:{subject}|全部))",
+        request,
+    ))
+
+
 def _direct_store_command(text: str, compact: str) -> bool:
     if re.fullmatch(r"/store\s+(?:red|blue|yellow|[红蓝黄]色?)(?:\s+--json)?", text):
         return True
@@ -532,8 +576,7 @@ def _direct_store_command(text: str, compact: str) -> bool:
             r"[红蓝黄]色?的?(?:物体|物块|方块|色块|方体|正方体|长方体|圆柱体?|积木|块|那个)?")
     action = (r"(?:收纳(?:起来|好)?|收起来|收好|入仓|归仓|"
               r"(?:放|送|移)(?:到|入|进)(?:(?:对应|同色|[红蓝黄]色)的?)?(?:收纳区|收纳盒|收纳箱|储物区|区域)里?)")
-    request = re.sub(r"^(?:请|麻烦|帮我|帮忙|给我|现在|再|直接|把|将)+", "", compact)
-    request = request.rstrip("。！!吧")
+    request = _storage_clause(compact)
     return bool(re.fullmatch(rf"(?:收纳(?:一下)?{item}|(?:抓取?|拿起|夹起)?{item}(?:并且?|然后|再)?{action})", request))
 
 
@@ -556,8 +599,8 @@ def _includes_pick(calls: list[dict[str, Any]]) -> bool:
 
 def _pick_call_error(text: str, calls: list[dict[str, Any]]) -> str | None:
     """Guard a pick proposed outside the dedicated vision command path."""
-    if any((call.get("function") or {}).get("name") == "store_color" for call in calls):
-        return "未执行收纳。请明确指定一种颜色，例如“把红色方块收纳起来”。"
+    if any((call.get("function") or {}).get("name") in STORAGE_TOOLS for call in calls):
+        return "未执行收纳。请明确指定一种颜色，或发送“把桌上的物块都收纳起来”。"
     if not _includes_pick(calls):
         return None
     if len(calls) != 1 or _inspection_only(text):
@@ -655,7 +698,6 @@ def _extract_number(text: str, *, default: float) -> float:
         return float(default)
 
 
-_PART_NAMES = {"red": "红色方块", "blue": "蓝色长方体", "yellow": "黄色圆柱"}
 _VISION_ERRORS = {
     "model_error": "YOLOE 模型加载失败，请检查模型文件和推理环境",
     "inference_error": "YOLOE 推理失败，请检查相机数据和模型",
@@ -754,6 +796,33 @@ def _summarize_store_color(result: dict[str, Any]) -> str:
     return f"助手 > 已将{name}放入{name[:2]}收纳区，落点距中心 {error_mm:.1f} mm。"
 
 
+def _summarize_store_all(result: dict[str, Any]) -> str:
+    if result.get("cancelled") or result.get("blocked"):
+        return _summarize_store_color(result)
+    if result.get("ok") and not verified_batch(result):
+        return "助手 > 未能复核全部物块的落点，请检查收纳区。"
+    items = [r for r in result.get("results") or [] if isinstance(r, dict) and r.get("ok")
+             and r.get("color") in _PART_NAMES and verified_placement(r, r["color"])]
+    moved = [_PART_NAMES[r["color"]] for r in items if not r.get("already_stored")]
+    skipped = [_PART_NAMES[r["color"]] for r in items if r.get("already_stored")]
+    if not result.get("ok"):
+        previous = f"此前已确认{'、'.join(moved + skipped)}就位。" if items else ""
+        failure = result.get("failure") or {}
+        if failure.get("phase") == "pick" and failure.get("ok") is False:
+            reason = _summarize_pick_color(failure).removeprefix("助手 > ")
+        else:
+            reason = failure.get("message") or result.get("message") or "请检查物块和夹爪状态。"
+        color = result.get("failed_color")
+        stopped = f"处理{_PART_NAMES[color]}时停止。" if color in _PART_NAMES else "未完成全部收纳。"
+        return f"助手 > {previous}{stopped}{reason}"
+    if not moved:
+        return f"助手 > {len(items)} 件物块都已在对应收纳区，未重复抓取。"
+    text = f"已将{'、'.join(moved)}放入对应收纳区。"
+    if skipped:
+        text += f"{'、'.join(skipped)}原本已在位，已跳过。"
+    return f"助手 > {text}{len(items)} 件物块的落点均已复核。"
+
+
 def _summarize_gripper(result: dict[str, Any]) -> str:
     if result.get("cancelled"):
         return "助手 > 已取消夹爪动作。"
@@ -810,14 +879,21 @@ def _format_number(value: Any) -> str:
         return "--"
 
 
-async def _call_mcp_tool(mcp: Client, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+async def _call_mcp_tool(mcp: Client, name: str, arguments: dict[str, Any], *, progress=None) -> dict[str, Any]:
     try:
-        result = await mcp.call_tool(name, arguments)
+        options = {"progress_handler": progress} if name == "store_all" and progress else {}
+        result = await mcp.call_tool(name, arguments, **options)
     except Exception as exc:
-        if name == "store_color" and re.search(r"unknown tool|tool .*not found", str(exc), re.I):
+        if name in STORAGE_TOOLS and re.search(r"unknown tool|tool .*not found", str(exc), re.I):
             return {"ok": False, "tool": name, "message": "当前 MCP 尚未加载收纳工具，请重启 RS 仿真。"}
         return {"ok": False, "tool": name, "message": str(exc), "error_type": exc.__class__.__name__}
     payload = _mcp_result_to_json(result)
+    if name == "store_all":
+        if isinstance(payload, dict) and payload.get("ok") is False:
+            return payload
+        if not isinstance(payload, dict) or payload.get("ok") is not True or not verified_batch(payload):
+            return {"ok": False, "tool": name, "failed_step": "verify_all",
+                    "message": "未能复核全部物块的落点，请检查收纳区。"}
     if name == "store_color":
         if isinstance(payload, dict) and payload.get("ok") is False:
             return payload
@@ -872,6 +948,7 @@ _TOOL_PARAMS = {
     "set_gripper_opening_mm": {"opening_mm"},
     "pick_color": {"color"},
     "store_color": {"color"},
+    "store_all": set(),
     "detect_blocks": {"preferred_color"},
     "get_robot_status": set(),
     "safe_home": set(),
@@ -1342,6 +1419,7 @@ const TOOL_I18N={
   'detect_blocks':{zh:{name:'检测方块',desc:'返回最新的模拟色块检测结果，可按颜色过滤'}},
   'pick_color':{zh:{name:'拾取色块',desc:'用"靠近-闭合-提升"序列拾取最新检测到的色块。需要 motion_mode=allow'}},
   'store_color':{zh:{name:'收纳色块',desc:'将指定颜色的物体放入同色收纳区并复核落点。仅用于 RS 物理仿真'}},
+  'store_all':{zh:{name:'全部收纳',desc:'逐件识别、抓取和放置桌面物块，再复核所有收纳区。仅用于 RS 物理仿真'}},
   'record_start':{zh:{name:'开始录制',desc:'如果模拟任务服务器正在运行，则开始 MuJoCo 任务录制'}},
   'record_stop':{zh:{name:'停止录制',desc:'停止 MuJoCo 任务录制并保存已捕获的 CSV'}},
   'record_replay':{zh:{name:'回放录制',desc:'回放内存中最新的 MuJoCo 任务录制。需要 motion_mode=allow'}},
@@ -1357,7 +1435,7 @@ function setLang(l){curLang=l;try{localStorage.setItem(LANG_KEY,l);}catch(_){}ap
 function initLang(){try{curLang=localStorage.getItem(LANG_KEY)||'zh';}catch(_){curLang='zh';}setLang(curLang);}
 
 /* ===== State ===== */
-const MOTION_TOOLS=["safe_home","gravity_compensation_start","set_gripper_opening_mm","move_to_pose","move_joints","pick_color","store_color","record_replay"];
+const MOTION_TOOLS=["safe_home","gravity_compensation_start","set_gripper_opening_mm","move_to_pose","move_joints","pick_color","store_color","store_all","record_replay"];
 const PARAMS_FILTER={"move_to_pose":["x","y","z","duration"]};
 let allTools=[];
 
@@ -1678,11 +1756,15 @@ def _agent_health(profiles) -> dict[str, Any]:
     }
 
 
+_TOOL_SUMMARIES = {
+    "pick_color": _summarize_pick_color, "store_color": _summarize_store_color, "store_all": _summarize_store_all,
+    "detect_blocks": _summarize_detect_blocks, "get_robot_status": _summarize_status,
+    "set_gripper_opening_mm": _summarize_gripper,
+}
+
+
 def _tool_reply(events, name, arguments, result, via):
-    summarize = {"pick_color": _summarize_pick_color, "store_color": _summarize_store_color,
-                 "detect_blocks": _summarize_detect_blocks,
-                 "get_robot_status": _summarize_status, "set_gripper_opening_mm": _summarize_gripper}[name]
-    text = summarize(result).removeprefix("助手 > ")
+    text = _TOOL_SUMMARIES[name](result).removeprefix("助手 > ")
     events.append({"type": "tool", "name": name, "arguments": arguments, "via": via, "result": result})
     events.append({"type": "assistant", "content": text})
     response = {"ok": bool(result.get("ok")), "text": text, "events": events}
@@ -1691,7 +1773,7 @@ def _tool_reply(events, name, arguments, result, via):
     return response
 
 
-async def _http_handle_chat(args: argparse.Namespace, payload: dict[str, Any], profiles=None) -> dict[str, Any]:
+async def _http_handle_chat(args: argparse.Namespace, payload: dict[str, Any], profiles=None, *, progress=None) -> dict[str, Any]:
     """Select a preconfigured provider. Never switch to a cloud service on failure."""
     profiles = profiles or _profiles(args)
     provider = payload.get("provider", next(iter(profiles)))
@@ -1700,7 +1782,7 @@ async def _http_handle_chat(args: argparse.Namespace, payload: dict[str, Any], p
     profile = profiles[provider]
     llm = ChatCompletionsLLM.from_args(profile)
     started = time.monotonic()
-    result = await _http_chat_turn(profile, payload, llm)
+    result = await _http_chat_turn(profile, payload, llm, progress=progress)
     result["provider"] = provider
     result["model"] = profile.model if llm.calls else ""
     result["timing"] = {"model_ms": round(llm.elapsed_sec * 1000), "model_calls": llm.calls,
@@ -1708,7 +1790,7 @@ async def _http_handle_chat(args: argparse.Namespace, payload: dict[str, Any], p
     return result
 
 
-async def _http_chat_turn(args, payload, llm):
+async def _http_chat_turn(args, payload, llm, *, progress=None):
     user_text = str(payload.get("text") or payload.get("message") or "").strip()
     reset = bool(payload.get("reset", False))
     if not user_text:
@@ -1751,11 +1833,9 @@ async def _http_chat_turn(args, payload, llm):
             elif command == "/status":
                 result = await _call_mcp_tool(mcp, "get_robot_status", {})
                 return _tool_reply(events, "get_robot_status", {}, result, "builtin")
-            elif command in ("/detect", "/pick", "/store"):
-                color = parts[1] if len(parts) > 1 else "auto"
-                name = {"/detect": "detect_blocks", "/pick": "pick_color", "/store": "store_color"}[command]
-                arguments = {"preferred_color" if command == "/detect" else "color": color}
-                result = await _call_mcp_tool(mcp, name, arguments)
+            elif command in ("/detect", "/pick", "/store", "/store_all"):
+                name, arguments = _vision_tool_request(command, parts)
+                result = await _call_mcp_tool(mcp, name, arguments, progress=progress)
                 reply = _tool_reply(events, name, arguments, result, intent.get("via", "builtin"))
                 if llm.local_qwen:
                     # Local follow-up questions can refer to prior observations, never use them for motion.
@@ -1776,7 +1856,7 @@ async def _http_chat_turn(args, payload, llm):
             return {"ok": False, "error": "LLM API key not configured. Set DEEPSEEK_API_KEY or REBOTARM_LLM_API_KEY."}
 
         mcp_tools = await mcp.list_tools()
-        tools = [_mcp_tool_to_chat_tool(tool) for tool in mcp_tools if tool.name != "store_color"]
+        tools = [_mcp_tool_to_chat_tool(tool) for tool in mcp_tools if tool.name not in STORAGE_TOOLS]
 
         args.messages.append({"role": "user", "content": user_text})
 
@@ -1855,6 +1935,43 @@ class _ChatHTTPHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _serve_chat(self, payload):
+        # Only switch to a stream once an MCP tool actually reports progress.
+        # Plain JSON clients and all other chat turns keep the existing contract.
+        streaming = False
+
+        def event(data):
+            try:
+                self.wfile.write((json.dumps(data, ensure_ascii=False) + "\n").encode("utf-8"))
+                self.wfile.flush()
+            except OSError:
+                # A closed browser must not interrupt an in-flight gripper operation.
+                pass
+
+        async def notify(done, total, message):
+            nonlocal streaming
+            if not streaming:
+                streaming = True
+                self.send_response(200)
+                self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_header("Connection", "close")
+                self.end_headers()
+            event({"type": "progress", "done": done, "total": total, "message": message})
+
+        progress = notify if "application/x-ndjson" in self.headers.get("Accept", "") else None
+        try:
+            result = asyncio.run(_http_handle_chat(self.server_args, payload, self.profiles, progress=progress))
+        except Exception as exc:
+            if not streaming:
+                raise
+            result = {"ok": False, "error": str(exc)}
+        if streaming:
+            event({"type": "result", "data": result})
+        else:
+            self._write_json(200, result)
+
     def do_OPTIONS(self):  # noqa: N802
         self._write_json(204, {})
 
@@ -1894,7 +2011,7 @@ class _ChatHTTPHandler(BaseHTTPRequestHandler):
                     self._write_json(200, {"ok": False, "error": "上一条指令仍在执行，本次未重复发送。"})
                     return
                 try:
-                    result = asyncio.run(_http_handle_chat(self.server_args, payload, self.profiles))
+                    return self._serve_chat(payload)
                 finally:
                     self.chat_lock.release()
             elif self.path == "/register_tool":
