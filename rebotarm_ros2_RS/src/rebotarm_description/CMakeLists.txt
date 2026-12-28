@@ -13,7 +13,7 @@ file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/ReBot_Arm_RS.urdf" "${xml}")
 set(dest "share/${PROJECT_NAME}/RS")
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/ReBot_Arm_RS.urdf" DESTINATION "${dest}/urdf")
 install(DIRECTORY "${rs}/meshes" "${rs}/mjcf" "${rs}/config" "${rs}/licenses" DESTINATION "${dest}")
-install(DIRECTORY "${rs}/cameras/meshes" "${rs}/cameras/urdf"
+install(DIRECTORY "${rs}/cameras/meshes" "${rs}/cameras/urdf" "${rs}/cameras/textures"
         DESTINATION "${dest}/cameras")
 install(FILES "${rs}/THIRD_PARTY_MODELS.md" DESTINATION "${dest}")
 install(FILES "${rs}/cameras/source.json" DESTINATION "${dest}/cameras")

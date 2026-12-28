@@ -111,6 +111,8 @@ python3 "$RS/tools/build_rs_finishes.py" --check
 
 轴线以[官方 STEP 的电机圆柱面](../../docs/RS_GRIPPER_MAPPING_ZH.md#j1-旋转轴心偏差)为基准。J1 通过底板孔组中心，`link1` 的局部质心和 J2 的原点已同步换算。J4 保留装配尺寸的小数位，J2、J5、J6 和 TCP 的直角变换使用双精度。改动关节坐标系后要重建局部网格，避免网格和转轴错位。
 
+官方 v1.0 STEP 中，`link2` 在 STEP 负 Z 侧的金属板 `2-LINK-2_3` 装反，四个安装孔比螺钉轴线低 11 mm。[生成脚本](tools/rs_geometry.py) 在分色和碰撞分片前识别这个偏差，绕经过 J2、J3 孔心连线中点的 STEP Z 向轴旋转该板 180°。打印件和对侧板保持原位。已修正的 STEP 会跳过这一步。[回归测试](tests/test_joint_frames.py) 核对两侧孔位以及折边、打印件和碰撞体的高度。
+
 仅更新 STEP 时可省略 `--urdf`，沿用 [rs_model.json](config/rs_model.json) 中的参数。导入上游 URDF 时，脚本用[原始 CSV](urdf/ReBot_Arm_RS.csv) 识别旧版关节原点和姿态，对仍为旧值的字段沿用本仓库的轴线校正，并将 `link1` 的质心及在旧坐标系中测得的 J2 原点换算到新坐标系。其他更新过的字段、质量和限位按输入导入。CSV 只在导入时使用。
 
 完整重建示例使用[开发指南中的 CAD 依赖](../../DEVELOPER_GUIDE_ZH.md#零件分色与装饰片)。
