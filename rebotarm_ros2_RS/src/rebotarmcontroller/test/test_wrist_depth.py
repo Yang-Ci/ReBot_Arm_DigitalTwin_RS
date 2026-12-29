@@ -152,6 +152,113 @@ def choose(rig, data, color='red'):
         setattr(rig.req, key, selected[key])
 
 
+@pytest.fixture
+def nominal(arm, tmp_path):
+    rig = DepthRig(arm, tmp_path, fixed=False)
+    rig.service.profiles.path(rig.camera.device.key).unlink()
+    rig.req.mount = 'urdf'
+    rig.cal = replace(rig.cal, tcp_camera=arm.d435i_optical)
+    rig.objects = [(RED, START[0])]
+    return rig
+
+
+def test_urdf_uses_colour_optical_frame_and_requires_an_independent_pick_reference(nominal, arm):
+    rig = nominal
+    # Independent of the ray caster. The stored attachment uses ROS optical axes.
+    np.testing.assert_allclose(arm.d435i_optical[:3, 3], [-.112765, .032472, .094367], atol=.00001)
+    np.testing.assert_allclose(arm.d435i_optical[:3, 2], [.86044, -.03144, -.50859], atol=.00001)
+    status = rig.request('status')
+    assert status['nominal'] and not status['saved'] and not status['draft']
+    for op in ('sample', 'solve', 'verify', 'reset', 'storage_observe', 'storage_begin'):
+        rig.request(op, 'operation')
+    first = rig.request('depth_scene')
+    assert first['depth']['mount'] == 'urdf' and not first['depth']['preview_only']
+    choose(rig, first)
+    plan = rig.request('plan')['plan']
+    assert len(plan['down']) > 1
+    for values in ([], [100., 0.], [np.nan, 0.]):
+        rig.req.reference_xy_mm = values
+        rig.request('confirm', 'urdf_reference')
+    rig.req.reference_xy_mm = [213., -120.]
+    assert rig.request('confirm')['plan'] == plan
+    rig.req.reference_xy_mm = [213., -119.]
+    rig.request('recheck', 'urdf_reference')
+    rig.req.reference_xy_mm = [213., -120.]
+    assert rig.request('recheck')['plan'] == plan
+    rig.request('recheck', 'expired')
+    rig.req.mount = 'wrist'
+    rig.request('depth_scene', 'unverified')
+    assert not list(rig.service.profiles.root.glob('*.json'))
+    assert not rig.service.hub.create_publisher.called and not rig.service.hub.create_client.called
+
+
+def test_urdf_display_fallback_returns_no_target_or_revision(nominal):
+    rig = nominal
+    first = rig.request('depth_scene')
+    choose(rig, first)
+    old = first['revision']
+    rig.table = .025
+    view = rig.request('depth_scene')
+    assert view['depth']['preview_only'] and view['depth']['issues'] == ['depth_table']
+    assert abs(view['depth']['table_mm']-25) < 1
+    assert not view['targets'] and not view['revision'] and not view['depth']['objects']
+    rig.req.revision = old
+    rig.request('plan', 'expired')
+    rig.capture(VIEW)
+    rig.service.feedback.rows.clear()
+    local = rig.request('depth_scene', q=None)
+    assert local['depth']['frame'] == 'table' and local['depth']['preview_only']
+    assert not local['targets'] and not local['revision']
+    assert 1000 < local['depth']['cloud']['count'] <= 76800
+    rig.request('confirm', 'expired')
+    rig.camera.device = replace(rig.camera.device, name='RealSense D435')
+    rig.service.hub.devices = [rig.camera.device]
+    rig.request('depth_scene', 'urdf_camera')
+
+
+def test_d435i_housing_collides_even_when_the_bare_arm_does_not(nominal, arm):
+    import pinocchio as pin
+
+    # Offline FK fixture. The camera case intersects the base, independent
+    # of table height. The nominal geometry must not alter the bare model.
+    q = np.array([-1.826082, 2.975879, .887568, -.819814, .639892, -2.961795])
+    cal = replace(nominal.cal, metrics={'source': 'urdf'})
+    with pytest.raises(Rejected, match='collision'):
+        arm.check_clearance(q, .052, cal, .008)
+    assert not pin.computeCollisions(arm.model, arm.data, arm.geometry, arm.geom_data,
+                                     arm.qpos(q, .052), True)
+    arm.check_clearance(VIEW, .052, cal, .008)
+
+
+def test_urdf_without_a_nearby_plane_shows_raw_ranges_only(nominal):
+    rig = nominal
+    rig.capture(VIEW)
+    rig.service.feedback.rows.clear()
+    rig.pair.metres.fill(1.1)
+    view = rig.request('depth_scene', q=None)
+    geo = view['depth']
+    assert geo['frame'] == 'camera' and geo['preview_only'] and geo['issues'] == ['local_view']
+    assert not view['targets'] and not view['revision'] and geo['rms_mm'] is None
+    records = np.frombuffer(b64decode(geo['cloud']['data']), dtype=[('xyz', '<i2', 3), ('rgb', 'u1', 3)])
+    assert len(records) and (records['xyz'][:, 1] == 1100).all()
+    rig.pair.metres.fill(0.)
+    rig.request('depth_scene', 'depth_sparse', q=None)
+
+
+def test_urdf_preview_cannot_cross_lenses_or_mounts(nominal):
+    rig = nominal
+    first = rig.request('depth_scene')
+    choose(rig, first)
+    rig.req.mount = 'fixed'
+    rig.request('plan', 'unverified')
+    rig.req.mount = 'urdf'
+    rig.capture(VIEW)
+    k = rig.pair.intrinsic.copy()
+    k[0, 0] += 2
+    rig.camera.latest_frame = (*rig.camera.latest_frame[:3], replace(rig.pair, intrinsic=k))
+    rig.request('plan', 'depth_lens', q=None)
+
+
 def test_scene_selection_direct_to_review_and_fresh_rechecks(rig, arm):
     rig.objects = list(zip(BLOCKS, START))
     first = rig.request('depth_scene')

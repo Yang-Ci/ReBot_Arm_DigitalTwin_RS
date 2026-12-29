@@ -15,7 +15,7 @@
   <link rel="manifest" href="./manifest.webmanifest">
   <script src="./js/appearance.js?v=20261227-studio1"></script>
   <link rel="stylesheet" href="./css/rebot-sim.css?v=20261229-teach1">
-  <link rel="stylesheet" href="./css/wrist-vision.css?v=20261229-gravity1">
+  <link rel="stylesheet" href="./css/wrist-vision.css?v=20261229-sweep1">
   <link rel="stylesheet" href="./css/leader-teleop.css?v=20261227-studio1">
 </head>
 <body>
@@ -617,6 +617,17 @@
                 <span data-i18n="camera.expand">放大预览</span>
               </button>
             </div>
+            <a id="tabletop-link" class="tabletop-entry" href="?view=tabletop" target="_blank" rel="noopener">
+              <span data-i18n="camera.tabletop">D435i 免标定建图</span>
+              <span class="tabletop-model">URDF ↗</span>
+            </a>
+            <div id="he-urdf-entry" hidden>
+              <button type="button" id="he-urdf-start" class="tabletop-entry" aria-controls="he-depth" aria-describedby="he-urdf-hint">
+                <span data-i18n="camera.tabletop">D435i 免标定建图</span>
+                <span class="tabletop-model">URDF →</span>
+              </button>
+              <p id="he-urdf-hint" role="status"></p>
+            </div>
             <label class="switch-row">
               <input type="checkbox" id="camera-window-visible" aria-controls="camera-window" checked>
               <span data-i18n="camera.showWindow">显示相机窗口</span>
@@ -635,6 +646,7 @@
               <span data-he="mountLabel">相机安装</span>
               <select id="he-mount">
                 <option value="wrist" data-he="wrist">装在腕部</option>
+                <option value="urdf" data-he="urdf">腕部 D435i · URDF 免标定</option>
                 <option value="fixed" data-he="fixed">固定俯拍</option>
               </select>
             </label>
@@ -677,6 +689,7 @@
             </div>
             <div class="he-row"><progress id="he-progress" max="12" value="0"></progress><strong id="he-count">0 / 12</strong></div>
             <p id="he-guide" data-he="sampleTip">保持全部角点可见，改变腕部的俯仰、侧倾和距离。每次静止半秒后采样。</p>
+            <p id="he-coverage"></p>
             <div id="he-gravity-row" hidden>
               <button type="button" id="he-gravity" aria-pressed="false" aria-keyshortcuts="Enter" aria-describedby="he-gravity-hint" disabled>重力补偿采集</button>
               <p id="he-gravity-hint" role="status"></p>
@@ -691,6 +704,7 @@
               <button type="button" id="he-verify" data-he="verify" class="primary-btn" hidden>复核并保存</button>
             </div>
             <p id="he-cal-message" role="status"></p>
+            <output id="he-diagnostics" hidden></output>
             <img id="he-board-image" decoding="async" alt="棋盘角点快照" hidden>
             <output id="he-result" hidden></output>
             <div class="he-row">
@@ -699,7 +713,7 @@
             </div>
           </details>
           <section id="he-depth" class="section he-section" hidden>
-            <div class="section-head"><h3 data-he="sceneTitle">三维桌面</h3><span id="he-depth-badge" class="mini-pill">RGB-D</span></div>
+            <div class="section-head"><h3 id="he-depth-title" data-he="sceneTitle">三维桌面</h3><span id="he-depth-badge" class="mini-pill">RGB-D</span></div>
             <label class="field-row"><span data-he="sceneView">三维显示</span>
               <select id="he-depth-style">
                 <option value="surface" data-he="surface">可见表面与拟合物块</option>
@@ -712,7 +726,51 @@
               <button type="button" id="he-clear" data-he="clearScene">清除快照</button>
             </div>
             <p role="status" id="he-depth-message"></p>
+            <div id="he-sweep" hidden>
+              <div class="section-head">
+                <h3 data-he="sweepTitle">五方向自动采集</h3>
+                <span class="mini-pill" id="he-sweep-progress">0 / 5</span>
+              </div>
+              <p data-he="sweepGuide">起点拍一张，再从左、右、前、后各拍一张。每次经起点换向，最后回到起点。仅用于点云预览。</p>
+              <button type="button" id="he-sweep-preview" data-he="sweepPreview" disabled>预检五方向路线</button>
+              <div id="he-sweep-review" hidden>
+                <output id="he-sweep-route"></output>
+                <label class="he-ack">
+                  <input type="checkbox" id="he-sweep-ack" autocomplete="off" disabled>
+                  <span data-he="sweepAck">我已核对路线和支架，夹爪空载，整个运动区域无人、无障碍，急停可用。</span>
+                </label>
+                <button type="button" id="he-sweep-start" data-he="sweepStart" disabled>确认移动真机并采集</button>
+              </div>
+              <button type="button" id="he-sweep-stop" data-he="sweepStop" hidden>停止运动和采集</button>
+              <p id="he-sweep-message" role="status"></p>
+              <div id="he-sweep-views" role="group" aria-labelledby="he-depth-title" hidden>
+                <button type="button" data-he="sweepMerged">合并</button>
+                <button type="button" data-he="sweepCentre">起点</button>
+                <button type="button" data-he="sweepLeft">左</button>
+                <button type="button" data-he="sweepRight">右</button>
+                <button type="button" data-he="sweepFront">前</button>
+                <button type="button" data-he="sweepBack">后</button>
+              </div>
+            </div>
             <div id="he-depth-data" hidden>
+              <div id="he-local" hidden>
+                <div id="he-local-view">
+                  <canvas id="he-local-cloud" tabindex="0" aria-label="D435i RGB-D"></canvas>
+                  <div class="he-row">
+                    <button type="button" id="he-angle" data-he="angleView">斜视</button>
+                    <button type="button" id="he-top" data-he="topView">俯视</button>
+                    <button type="button" id="he-side" data-he="sideView">侧视</button>
+                  </div>
+                </div>
+                <button type="button" id="he-enlarge" aria-haspopup="dialog" data-he="enlarge">放大查看点云</button>
+              </div>
+              <dialog id="he-local-dialog" aria-labelledby="he-local-title">
+                <div class="section-head">
+                  <h3 id="he-local-title" data-he="points">实测彩色点云</h3>
+                  <button type="button" id="he-local-close" data-he="closeView">关闭</button>
+                </div>
+                <p data-he="localHelp">拖动或按方向键旋转，滚轮缩放。切换视角可重置缩放。</p>
+              </dialog>
               <img id="he-depth-image" alt="RGB-D" decoding="async" hidden>
               <output id="he-depth-stats"></output>
               <div id="he-depth-parts" role="group"></div>
@@ -746,6 +804,13 @@
             <label class="field-row" id="he-target-row" hidden><span data-he="target">目标编号</span><select id="he-target"></select></label>
             <output id="he-pose" hidden></output>
             <div id="he-review" hidden>
+              <div id="he-reference" hidden>
+                <p data-he="referenceTip">以底座安装面为桌面。请独立实测物块中心相对基座的 X、Y，误差需在 4 mm 内。请勿照抄预览值。</p>
+                <div class="pose-grid">
+                  <label><span data-he="referenceX">实测 X (mm)</span><input id="he-ref-x" type="number" min="140" max="520" step="0.1" required placeholder="—"></label>
+                  <label><span data-he="referenceY">实测 Y (mm)</span><input id="he-ref-y" type="number" min="-400" max="400" step="0.1" required placeholder="—"></label>
+                </div>
+              </div>
               <label class="he-ack"><input id="he-ack" type="checkbox">
                 <span data-he="ack">已核对尺寸和落点，夹爪为空，路径无人且无障碍，物块静止，急停可用。</span></label>
               <div class="button-grid">
@@ -970,6 +1035,7 @@
     <div class="section-head">
       <h2 id="camera-dialog-title" data-i18n="camera.preview">相机预览</h2>
       <form method="dialog">
+        <a href="?view=tabletop" class="tabletop-entry" target="_blank" rel="noopener"><span data-i18n="camera.tabletop">D435i 免标定建图</span> ↗</a>
         <button type="button" id="camera-refresh" data-i18n="camera.refresh" hidden>刷新话题</button>
         <button type="submit" data-i18n="camera.close">返回控制台</button>
       </form>
@@ -1043,12 +1109,13 @@
   </dialog>
 
   <script src="./js/pwa.js?v=20261103-deepseek01"></script>
-  <script src="./js/i18n.js?v=20261229-teach1"></script>
+  <script src="./js/i18n.js?v=20261229-tabletop1"></script>
   <script src="./js/ros/rebot-ros-client.js?v=20261229-gravity1"></script>
   <script src="./js/control-mode.js?v=20261228-studio1"></script>
   <script src="./js/camera-window.js?v=20261227-console1"></script>
-  <script src="./js/ros/rebot-wrist-vision.js?v=20261229-gravity2"></script>
-  <script src="./js/ros/rebot-ros-ui.js?v=20261229-gravity2-teach1"></script>
+  <script src="./js/ros/rebot-table-view.js?v=20261229-sweep1"></script>
+  <script src="./js/ros/rebot-wrist-vision.js?v=20261229-sweep1"></script>
+  <script src="./js/ros/rebot-ros-ui.js?v=20261229-sweep1"></script>
   <template id="console-scripts">
     <script src="./lib/three-r128.min.js"></script>
     <script src="./lib/STLLoader-umd.js"></script>
@@ -1059,7 +1126,7 @@
     <script src="./js/tcp-gizmo.js?v=20261227-pose1"></script>
     <script src="./js/joint-callouts.js?v=20261227-studio1"></script>
     <script src="./js/pose-library.js?v=20261229-arm2"></script>
-    <script src="./js/rebot-sim.js?v=20261229-teach1"></script>
+    <script src="./js/rebot-sim.js?v=20261229-urdf3"></script>
     <script src="./js/ros/leader-model.js?v=20261007-leader02"></script>
     <script src="./js/ros/rebot-leader-ui.js?v=20261229-follow1"></script>
     <script src="./js/motorbridge/rebot-motorbridge-client.js?v=20260812-rs-ctrl32"></script>

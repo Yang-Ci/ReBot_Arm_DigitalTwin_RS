@@ -227,6 +227,7 @@
     'msg.yoloPlaceLost': { zh: 'YOLOE 未能复核落点，请检查物体位置和姿态。', en: 'YOLOE could not verify placement. Check the object position and orientation.' },
     'msg.yoloPlaceUnverified': { zh: '未确认物体稳定落桌，请检查夹爪和物体。', en: 'Table support not confirmed. Check the part and gripper.' },
     'camera.hardware': { zh: '真机摄像头', en: 'Hardware Camera' },
+    'camera.tabletop': { zh: 'D435i 免标定建图', en: 'D435i tabletop scan' },
     'camera.first': { zh: '相机 1', en: 'Camera 1' },
     'camera.second': { zh: '相机 2', en: 'Camera 2' },
     'camera.drag': { zh: '拖动预览，双击停靠', en: 'Drag preview, double-click to dock' },

@@ -6,7 +6,8 @@ import numpy as np
 import pytest
 
 from rebotarmcontroller.wrist.calibration import (
-    Calibration, Rejected, Sample, board_points, corners, distinct, separation, solve, transform,
+    Calibration, Rejected, Sample, board_points, check_stationary, corners, distinct, pose_coverage,
+    separation, solve, transform,
 )
 
 
@@ -99,3 +100,59 @@ def test_duplicates_and_degenerate_motion_are_not_calibration():
         sample.base_tcp = transform([0, 0, .05*i], [i*.02, 0, 0])
     with pytest.raises(Rejected, match='angles'):
         solve(samples, (640, 480), 20., 0.)
+
+
+def test_sdk_lens_is_fixed_and_each_pose_is_predicted_without_it(monkeypatch):
+    samples = list(observations())
+    monkeypatch.setattr(cv2, 'calibrateCamera', lambda *a, **kw: pytest.fail('SDK lens refit'))
+    calls = []
+    real_init = cv2.calibrateHandEye
+
+    def initialise(r, t, *args, **kwargs):
+        calls.append(np.array(t))
+        return real_init(r, t, *args, **kwargs)
+
+    monkeypatch.setattr(cv2, 'calibrateHandEye', initialise)
+    result = solve(samples[:12], (640, 480), 20., 2., lens=(K, DIST))
+    assert len(calls) == 13
+    for i, train in enumerate(calls[1:]):
+        np.testing.assert_array_equal(train, np.delete(calls[0], i, axis=0))
+    np.testing.assert_array_equal(result.intrinsic, K)
+    np.testing.assert_array_equal(result.distortion, DIST)
+    assert result.metrics['lens_source'] == 'sdk'
+    assert result.metrics['loo_median_mm'] < result.metrics['loo_max_mm'] < 1.5
+    t, a = separation(result.tcp_camera, MOUNT)
+    assert t < .001 and a < math.radians(.15)
+    result.verify(samples[-1], samples[:12])
+    assert Calibration.restore(result.export()).metrics['verify_mm'] < 1.5
+    for field, excess in [('loo_median_mm', 4.1), ('loo_max_mm', 6.1), ('source', 'urdf')]:
+        doc = result.export()
+        doc['metrics'] = dict(result.metrics, **{field: excess})
+        with pytest.raises(Rejected, match='unverified'):
+            Calibration.restore(doc)
+
+
+def test_held_out_error_can_reject_an_apparently_consistent_fit():
+    samples = list(observations())[:-1]
+    samples[2].base_tcp[0, 3] += .00613
+    with pytest.raises(Rejected, match='unstable') as exc:
+        solve(samples, (640, 480), 20., 2., lens=(K, DIST))
+    metrics = exc.value.details
+    assert metrics['max_mm'] < 6 < metrics['loo_max_mm']
+    assert metrics['loo_worst'] == 3
+
+
+def test_movement_in_same_pose_cannot_be_explained_by_an_unknown_mount():
+    samples = list(observations())
+    for i, sample in enumerate(samples):
+        check_stationary(samples[:i], sample, 20., (K, DIST))
+    near = Sample(samples[0].base_tcp.copy(), samples[0].pixels.copy())
+    near.base_tcp[0, 3] += .0002
+    check_stationary([samples[0]], near, 20., (K, DIST))
+    near.pixels[:, 0] += 27
+    with pytest.raises(Rejected, match='board_shift') as exc:
+        check_stationary([samples[0]], near, 20., (K, DIST))
+    assert exc.value.details['reference'] == 1 and exc.value.details['change_mm'] > 14
+    assert pose_coverage([near], (640, 480))['axis_deg'] == 0
+    with pytest.raises(Rejected, match='depth_lens'):
+        solve(samples, (640, 480), 20., 2., lens=(K, np.full(5, np.nan)))

@@ -15,7 +15,7 @@
 | 看模型、试关节和末端拖拽 | `node reBotArm_simulator-RS/server.js` | Node.js 18+、支持 WebGL 的浏览器 |
 | 验证碰撞、抓取和放置 | `./rebotarm start rs_sim` 和 `./rebotarm start web` | Ubuntu、ROS 2、MuJoCo |
 | 用本地 AI 助手抓取 | 在仿真和网页运行时执行 [`./rebotarm start agent local`](#本地-qwen-和云端-api) | 首次下载约 1.1 GB，无需密钥 |
-| 只看 USB 摄像头 | `./rebotarm start camera` 和 `./rebotarm start web` | ROS 2、USB 摄像头，无需 CAN |
+| 预览 USB 摄像头或[三维桌面](USER_MANUAL_ZH.md#d435i-三维桌面) | `./rebotarm start tabletop` | ROS 2、USB 摄像头，无需 CAN。三维预览需要 RGB-D 相机 |
 | 控制实体机械臂 | [按真机步骤启动](#连接真机) | ROS 2、SocketCAN、B601-RS |
 
 ### 先试网页
@@ -270,7 +270,7 @@ REBOTARM_RS_HARDWARE_CONFIRM=I_UNDERSTAND_RS_WILL_MOVE ./rebotarm start rs
 
 **腕部相机抓取**  在「RS 真机 → 视觉」打开[手眼标定](USER_MANUAL_ZH.md#腕部手眼标定与抓取)。将 [A4 棋盘格](reBotArm_simulator-RS/public/rs-handeye-a4.pdf) 按 100% 打印并固定在桌面。采集至少 12 组不同腕部姿态，换一个姿态复核并保存。填入单色物块的实测尺寸，按编号选择物块，预览目标残影后再确认是否抓取。单件抓取抬升后保持夹持。
 
-**D435i 三维桌面**  把 D435 或 D435i 通过 USB 接到 ROS 主机，在「视觉 → 抓取图像源」选择带 RGB-D 标记的设备。完成[腕部或固定俯拍标定](USER_MANUAL_ZH.md#d435i-三维桌面)后，点击「扫描桌面」或在真机助手发送 **扫描桌面**。可在三维视图切换实测点云与拟合表面，选中物块核对基座坐标、尺寸和朝向。扫描和预览不会驱动机械臂。固定俯拍可只启动相机和网页，手填棋盘角点的基座坐标后先测试建图。
+**D435i 三维桌面**  运行 `./rebotarm start tabletop`，在「RS 真机 → 视觉」选择带 RGB-D 标记的 D435i。使用标准腕部支架时，可选「腕部 D435i · URDF 免标定」并点击「扫描桌面」，无需棋盘。无关节反馈时可旋转查看局部点云。连接真机后，单件抓取还需通过桌面检查和实测位置复核。切到真机启动流程前先执行 `./rebotarm stop`。D435 和 D435i 也可使用[腕部或固定俯拍标定](USER_MANUAL_ZH.md#d435i-三维桌面)。批量收纳需要已复核的标定。
 
 **真机一句话收纳**  在「视觉 → 一句话收纳」[示教观察位和各色收纳位](USER_MANUAL_ZH.md#真机一句话收纳)，预检后允许本轮执行。在「工具 → 真机助手」打开「允许控制真机」，发送 **帮我把桌子上的物块都收纳起来**。机械臂逐件抓放，每次返回观察位，用新画面核对落点。收纳指令在当前网页处理，无需启动 Qwen 或仿真 Agent。只适用于同一桌面上完整可见、已配置尺寸的物块和独立平放位置。
 

@@ -13,6 +13,7 @@ usage() {
 Usage:
   ./rebotarm start web          # Start rosbridge + web server
   ./rebotarm start camera       # USB camera preview only, without CAN or arm control
+  ./rebotarm start tabletop     # Web + USB camera, without CAN or arm control
   ./rebotarm start rs           # Start RS hardware controller (requires confirmation)
   ./rebotarm start rs_sim       # Start RS MuJoCo simulation
   ./rebotarm setup local        # Cache and verify Qwen3 + llama.cpp for offline use
@@ -32,8 +33,29 @@ load_ros() {
   source "${ENV_SCRIPT}"
 }
 
+check_tabletop_session() {
+  local pid name
+  [[ -r "${PID_FILE}" ]] || return 0
+  while read -r pid name; do
+    if [[ "${name}" == usb-camera ]] && kill -0 "${pid}" 2>/dev/null; then
+      printf '%s\n' 'Tabletop preview already running. Use the existing console, or run ./rebotarm stop before switching modes.' >&2
+      return 1
+    fi
+  done <"${PID_FILE}"
+  return 0
+}
+
 start_web() {
+  check_tabletop_session
   load_ros
+  if [[ "${1:-}" == tabletop ]]; then
+    ROSBRIDGE_ADDRESS="${ROSBRIDGE_ADDRESS:-127.0.0.1}"
+    if pgrep -f '/lib/rebotarmcontroller/(UsbCamera|reBotArmController)( |$)' >/dev/null ||
+       ss -ltn "sport = :${PORT:-3002}" | grep -q LISTEN; then
+      printf '%s\n' 'Camera, controller or web server already running. Use the existing console or stop it before starting tabletop mode.' >&2
+      return 1
+    fi
+  fi
   mkdir -p "${RUNTIME_DIR}"
   : >"${PID_FILE}"
   PIDS=()
@@ -66,6 +88,11 @@ start_web() {
     printf 'ROS WebSocket: ws://localhost:%s (started by this command)\n' "${rosbridge_port}"
   fi
 
+  if [[ "${1:-}" == tabletop ]]; then
+    setsid ros2 run rebotarmcontroller UsbCamera &
+    PIDS+=("$!"); printf '%s %s\n' "$!" usb-camera >>"${PID_FILE}"
+    printf 'Tabletop preview only. Stop this session before starting the real controller.\n'
+  fi
   (cd "${WEB_DIR}" && exec setsid node server.js) &
   PIDS+=("$!"); printf '%s %s\n' "$!" web-server >>"${PID_FILE}"
   printf 'Web: http://localhost:3002\nCtrl+C stops processes started by this command.\n'
@@ -79,6 +106,7 @@ start_rs() {
     echo "Then set REBOTARM_RS_HARDWARE_CONFIRM=I_UNDERSTAND_RS_WILL_MOVE." >&2
     exit 2
   fi
+  check_tabletop_session
   exec "${SCRIPTS_DIR}/start_rs_hardware.sh"
 }
 
@@ -125,7 +153,8 @@ case "${1:-}" in
   start)
     case "${2:-}" in
       web) start_web ;;
-      camera) load_ros; exec ros2 run rebotarmcontroller UsbCamera ;;
+      tabletop) start_web tabletop ;;
+      camera) check_tabletop_session; load_ros; exec ros2 run rebotarmcontroller UsbCamera ;;
       rs) start_rs ;;
       rs_sim) shift 2; start_rs_sim "$@" ;;
       agent)

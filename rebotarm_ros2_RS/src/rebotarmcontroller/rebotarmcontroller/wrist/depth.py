@@ -1,7 +1,7 @@
 """Metric tabletop reconstruction. No motion, no fallback to RGB-only positions.
 
-All scene measurements are in the robot base frame in metres. The web cloud
-is a decimated copy of the visible surfaces. Fitting uses the full depth map.
+All grasp measurements are in the robot base frame in metres. Local clouds
+are display-only and never carry targets. Fitting uses the full depth map.
 """
 from base64 import b64encode
 from dataclasses import dataclass, replace
@@ -13,7 +13,7 @@ import cv2
 import numpy as np
 
 from .blocks import Block, HUES, colour_contours, rotation, same_target
-from .calibration import Calibration, Rejected, require, transform
+from .calibration import Calibration, Rejected, checked_lens, match_lens, require, transform
 from .storage import assign, draw_slots, project_slot, room_for_fingers, separation
 
 
@@ -34,28 +34,31 @@ def valid_ranges(depth):
 
 
 def check_lens(depth, cal):
-    # A fixed camera was registered with the SDK colour intrinsics. Wrist
-    # intrinsics were estimated independently during hand-eye calibration.
-    k = depth.intrinsic
-    if cal.mount == 'fixed':
-        require(np.allclose(k, cal.intrinsic) and np.allclose(depth.distortion, cal.distortion), 'depth_lens')
+    k, d = checked_lens(cal.size, depth.intrinsic, depth.distortion)
+    if cal.mount == 'fixed' or cal.metrics.get('lens_source') == 'sdk':
+        match_lens((k, d), (cal.intrinsic, cal.distortion))
         return
+    # Previously verified wrist profiles used independently fitted intrinsics.
     require(k.shape == (3, 3) and np.isfinite(k).all() and
             np.all(abs(k[:2, 2] - cal.intrinsic[:2, 2]) < np.array(cal.size)*.04) and
             np.all(abs(k.diagonal()[:2]/cal.intrinsic.diagonal()[:2]-1) < .055), 'depth_lens')
 
 
-def cloud(image, depth, cal, camera):
+def _project(image, depth, cal, camera, valid):
     require(cal.size == image.shape[1::-1], 'resolution')
     require(depth is not None and depth.metres.shape == image.shape[:2], 'depth_frame')
-    require(camera[2, 2] < -.5, 'look_down')
     check_lens(depth, cal)
     directions = rays(cal.size, tuple(cal.intrinsic.ravel()), tuple(cal.distortion))
     world = directions @ camera[:3, :3].T.astype(np.float32)
-    valid = valid_ranges(depth)
     world *= np.where(valid, depth.metres, 0.)[..., None]
     world += camera[:3, 3].astype(np.float32)
     return world, valid
+
+
+def cloud(image, depth, cal, camera):
+    require(camera[2, 2] < -.5, 'look_down')
+    require(depth is not None, 'depth_frame')
+    return _project(image, depth, cal, camera, valid_ranges(depth))
 
 
 def workspace(x, y):
@@ -63,8 +66,8 @@ def workspace(x, y):
     return (x >= .085) & (x <= .59) & (abs(y) <= .45) & (x*x + y*y < .61**2)
 
 
-def fit_table(world, valid, cal):
-    """Robust near-horizontal plane, independently checked against the board."""
+def _plane(world, valid, *, preview=False):
+    """Fit Z as a function of XY. Loose fits are for display only."""
     pts = world[::5, ::5][valid[::5, ::5]].astype(float)
     require(len(pts) >= 450, 'depth_sparse')
     # Draw non-collinear triplets deterministically so identical frames yield
@@ -72,8 +75,9 @@ def fit_table(world, valid, cal):
     rng = np.random.default_rng(75)
     a, b, c = pts[rng.integers(len(pts), size=(3, 80))]
     normals = np.cross(b-a, c-a)
+    slope_limit = .30 if preview else .06
     ok = (abs(normals[:, 2]) > .0008) & (np.linalg.norm(normals[:, :2], axis=1)
-                                       < .06*abs(normals[:, 2]))
+                                       < slope_limit*abs(normals[:, 2]))
     require(ok.any(), 'depth_plane')
     slopes = -normals[ok, :2] / normals[ok, 2:]
     intercept = a[ok, 2] - np.sum(slopes*a[ok, :2], axis=1)
@@ -81,19 +85,25 @@ def fit_table(world, valid, cal):
     best = np.argmax((abs(errors) < .004).sum(axis=0))
     distance = errors[:, best]
     design = np.c_[pts[:, :2], np.ones(len(pts))]
-    for band in (.005, .0035):
+    for band in ((.009, .006) if preview else (.005, .0035)):
         support = abs(distance) < band
-        require(support.sum() >= max(400, .4*len(pts)), 'depth_plane')
+        require(support.sum() >= max(400, (.25 if preview else .4)*len(pts)), 'depth_plane')
         plane = np.linalg.lstsq(design[support], pts[support, 2], rcond=None)[0]
         distance = design @ plane - pts[:, 2]
     support_xy = pts[support, :2]
     rms = np.sqrt(np.mean(distance[support]**2))
-    require(rms < .0023 and np.linalg.eigvalsh(np.cov(support_xy.T))[0] > .023**2,
+    require(rms < (.005 if preview else .0023) and np.linalg.eigvalsh(np.cov(support_xy.T))[0] > .023**2,
             'depth_plane')
-    x, y, z = plane
-    # Check the discrepancy across the covered table, not just at its centre.
     hull = cv2.convexHull(support_xy.astype(np.float32))
     rim = cv2.approxPolyDP(hull, .003, True).reshape(-1, 2)
+    return plane, rim, rms
+
+
+def fit_table(world, valid, cal):
+    """Robust near-horizontal plane, independently checked against the board."""
+    plane, rim, rms = _plane(world, valid)
+    x, y, z = plane
+    # Check the discrepancy across the covered table, not just at its centre.
     require(len(rim) >= 3 and math.hypot(x, y) <= math.tan(math.radians(2)) and
             all(abs(x*u + y*v + z - cal.table_z(u, v)) <= .005 for u, v in rim), 'depth_table')
     normal = np.array([x, y, -1.])
@@ -107,9 +117,90 @@ def fit_table(world, valid, cal):
     return measured, plane, np.c_[rim, rim @ plane[:2] + z].round(5).tolist(), float(rms*1000)
 
 
-def pack_cloud(world, image, keep, fitted):
-    """xyz int16 millimetres little-endian and sRGB bytes, at most 19,200 points."""
-    step = max(1, math.ceil(math.sqrt(keep.size / 19200)))
+def urdf_preview(image, depth, cal, tcp, issue):
+    """Partial scene after a failed nominal scan. No targets, plans or usable pose."""
+    valid = (depth.metres > .105) & (depth.metres < 1.35)
+    world, valid = _project(image, depth, cal, cal.camera_pose(tcp), valid)
+    x, y, z = np.moveaxis(world, 2, 0)
+    keep = valid & workspace(x, y) & (z > -.10) & (z < .50)
+    if keep.sum() < 450:
+        return local_tabletop(image, depth, cal.tcp_camera, 'outside_workspace')
+    result = dict(mount='urdf', preview_only=True, issues=[issue], objects=[],
+                  cloud=pack_cloud(world, image, keep, np.zeros_like(keep)),
+                  coverage=round(float(valid.mean())*100, 1), rim=[], rms_mm=None)
+    try:
+        plane, rim, rms = _plane(world, keep, preview=True)
+    except Rejected:
+        return result
+    result.update(rim=np.c_[rim, rim @ plane[:2] + plane[2]].round(5).tolist(),
+                  rms_mm=round(float(rms*1000), 2),
+                  tilt_deg=round(math.degrees(math.atan(np.linalg.norm(plane[:2]))), 2),
+                  table_mm=round(float(np.mean(rim, axis=0) @ plane[:2] + plane[2])*1000, 1))
+    return result
+
+
+def _local_plane(wrist, valid, optical):
+    """Estimate a display orientation only. Never use it for grasp poses."""
+    pts = wrist[::6, ::6][valid[::6, ::6]]
+    require(len(pts) >= 250, 'depth_sparse')
+    # A camera-only view can be at any roll/pitch. Use perpendicular distances.
+    rng = np.random.default_rng(435)
+    a, b, c = pts[rng.integers(len(pts), size=(3, 128))]
+    normals = np.cross(b-a, c-a)
+    lengths = np.linalg.norm(normals, axis=1)
+    good = lengths > .001
+    require(good.any(), 'depth_plane')
+    normals = normals[good]/lengths[good, None]
+    residual = pts @ normals.T - (normals*a[good]).sum(axis=1)
+    distance = residual[:, np.argmax((abs(residual) < .005).sum(axis=0))]
+    for band in (.007, .004):
+        support = pts[abs(distance) < band]
+        require(len(support) >= max(200, .20*len(pts)), 'depth_plane')
+        center = support.mean(axis=0)
+        _, spread, basis = np.linalg.svd(support-center, full_matrices=False)
+        require(spread[1]/math.sqrt(len(support)) > .02, 'depth_plane')
+        normal = basis[-1]
+        distance = (pts-center) @ normal
+    if normal @ (optical[:3, 3]-center) < 0:
+        normal = -normal
+    forward = np.cross(normal, optical[:3, 0])
+    require(np.linalg.norm(forward) > .20, 'depth_plane')
+    forward /= np.linalg.norm(forward)
+    axes = np.column_stack((np.cross(forward, normal), forward, normal))
+    local = (wrist-center) @ axes
+    xs, ys, zs = np.moveaxis(local, 2, 0)
+    extent = (support-center) @ axes
+    lo, hi = np.quantile(extent[:, :2], [.01, .99], axis=0)
+    keep = (valid & (zs > -.015) & (zs < .30) & (xs > lo[0]-.045) & (xs < hi[0]+.045)
+            & (ys > lo[1]-.045) & (ys < hi[1]+.045))
+    return local, keep, round(float(np.mean(extent[:, 2]**2)**.5*1000), 2)
+
+
+def local_tabletop(image, depth, optical, issue='local_table'):
+    """Read-only scene with no assumption about the robot's base pose."""
+    size = image.shape[1::-1]
+    k, d = checked_lens(size, depth.intrinsic, depth.distortion)
+    valid = (depth.metres > .105) & (depth.metres < 1.35)
+    require(valid.sum() >= 450, 'depth_sparse')
+    xyz = rays(size, tuple(k.ravel()), tuple(d)) * np.where(valid, depth.metres, 0.)[:, :, None]
+    wrist = xyz @ optical[:3, :3].T + optical[:3, 3]
+    try:
+        local, keep, rms = _local_plane(wrist, valid & (depth.metres < .9), optical)
+        frame = 'table'
+    except Rejected:
+        # A bare point cloud still helps the operator aim the lens. Show
+        # right/forward/up in viewer coordinates, without inventing a table.
+        local = np.stack((xyz[..., 0], xyz[..., 2], -xyz[..., 1]), axis=-1)
+        keep, rms, frame, issue = valid, None, 'camera', 'local_view'
+    cloud = pack_cloud(local, image, keep, np.zeros_like(keep), budget=76800)
+    require(cloud['count'] > 0, 'depth_sparse')
+    return dict(mount='urdf', frame=frame, preview_only=True, issues=[issue], objects=[],
+                cloud=cloud, coverage=round(float(valid.mean())*100, 1), rim=[], rms_mm=rms)
+
+
+def pack_cloud(world, image, keep, fitted, *, budget=19200):
+    """xyz int16 millimetres little-endian and sRGB bytes."""
+    step = max(1, math.ceil(math.sqrt(keep.size / budget)))
     use = keep[::step, ::step]
     xyz = np.rint(world[::step, ::step][use]*1000).astype('<i2')
     rgb = image[::step, ::step][use][:, ::-1]

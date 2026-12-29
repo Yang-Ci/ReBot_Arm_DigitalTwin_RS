@@ -20,6 +20,56 @@
     fixed_fit: ['深度与棋盘格不一致，请核对格长、打印比例和相机对齐。', 'Depth and board disagree. Check print scale, square size and alignment.'],
     mount: ['已保存的标定属于另一种安装方式。移动相机后请重新标定。', 'Saved calibration uses a different mount. Recalibrate after moving the camera.'],
     sceneTitle: ['三维桌面', '3D tabletop'], scan: ['扫描桌面', 'Scan table'], clearScene: ['清除快照', 'Clear scan'],
+    urdf: ['腕部 D435i · URDF 免标定', 'Wrist D435i · URDF'],
+    urdfTitle: ['D435i 免标定建图', 'D435i tabletop scan'],
+    urdfSelect: ['请在「抓取图像源」选择外接 D435i，等待相机列表更新。', 'Choose an external D435i under Pick camera and wait for the device list.'],
+    urdfConnect: ['在「控制」连接本机 ROS，接入 D435i 后即可扫描。', 'Connect to ROS in Control and attach a D435i to scan.'],
+    urdfGravity: ['重力补偿期间请保持当前模式。结束采集后可切换。', 'Finish gravity compensation capture before changing modes.'],
+    urdfTip: ['使用 D435i 标准支架和实时关节角估算位置。扫描只更新三维场景。抓取前需核对实测位置。',
+      'Uses the D435i mount model and measured joints. Scanning only updates the 3D view. Check the measured position before picking.'],
+    urdf_camera: ['URDF 模式需要标准腕部支架和 D435i 相机。', 'URDF mode needs the standard wrist bracket and a D435i.'],
+    urdf_reference: ['实测位置与估计值不符，已停止。核对物块中心、桌面高度和相机支架。',
+      'Stopped. Check the part centre, table height and camera bracket against the preview.'],
+    referenceTip: ['以底座安装面为桌面。请独立实测物块中心相对基座的 X、Y，误差需在 4 mm 内。请勿照抄预览值。',
+      'The table must be flush with the base. Independently measure the part centre in base X and Y, within 4 mm. Do not copy the preview.'],
+    referenceX: ['实测 X (mm)', 'Measured X (mm)'], referenceY: ['实测 Y (mm)', 'Measured Y (mm)'],
+    previewOnly: ['仅供查看，不能抓取', 'View only · picking unavailable'],
+    sweepTitle: ['五方向自动采集', 'Five-view scan'],
+    sweepGuide: ['以当前高位为起点，让镜头向下对准积木。起点拍一张，左、右、前、后各拍一张，每个方向拍完回到起点。仅用于点云预览。',
+      'Start high with the camera aimed down at the blocks. Capture the start, left, right, front and back views, returning to the start after each side. Preview only.'],
+    sweepPreview: ['预检五方向路线', 'Preview scan route'],
+    sweepAck: ['我已核对路线和支架，夹爪空载，整个运动区域无人、无障碍，急停可用。',
+      'I checked the route and mount. The gripper is empty, the entire motion area is clear of people and obstacles, and the emergency stop is accessible.'],
+    sweepStart: ['确认移动真机并采集', 'Move real arm and scan'],
+    sweepStop: ['停止运动和采集', 'Stop motion and scan'],
+    sweepMerged: ['合并', 'Merged'], sweepCentre: ['起点', 'Start'], sweepLeft: ['左', 'Left'],
+    sweepRight: ['右', 'Right'], sweepFront: ['前', 'Front'], sweepBack: ['后', 'Back'],
+    sweepWaiting: ['正在检查桌面、关节限位和整条路线。真机不会移动。', 'Checking table, joint limits and path. The arm will not move.'],
+    sweepReady: ['请在 45 秒内核对并确认。单帧深度无法排除遮挡和视野外障碍。', 'Review within 45 s. A single view cannot rule out hidden or off-camera obstacles.'],
+    sweepLock: ['可先预检。执行需使能真机、允许网页控制、退出重力补偿和示教，并保持关节、夹爪和相机反馈正常。',
+      'Preview is available. Enable the arm and web control, end hand guidance and teaching, and check joint, gripper and camera feedback.'],
+    sweepTravel: ['正在换向', 'Moving to view'], sweepSettle: ['等待停稳', 'Settling'],
+    sweepReturn: ['正在返回起点', 'Returning to start'], sweepCapture: ['正在采集', 'Capturing'],
+    sweepDone: ['五方向采集完成，已回到起点。可切换查看各方向。重影可能来自支架或关节误差。',
+      'All views captured. Back at start. Select a view to compare. Mount or joint errors may cause ghosting.'],
+    sweepStopped: ['已取消后续动作，不自动回位。请核对真机状态。', 'Remaining steps cancelled. No automatic return. Check the arm.'],
+    sweepExpired: ['路线已过期，请重新预检。', 'Route expired. Preview again.'],
+    sweepRoute: ['路线无效或超出预设范围，请重新预检。', 'Invalid or out-of-bounds route. Preview again.'],
+    sweepUpgrade: ['当前相机节点不支持五方向采集，请重载新版相机节点。', 'Restart the updated camera node to use five-view scanning.'],
+    sweep_view: ['请调整起点。让镜头高于基座安装面 28–70 cm，从水平向下俯约 50° 或更多，画面中心对准桌面工作区。', 'Adjust the start. Aim at the workspace from 28–70 cm above the base plane, about 50° or more below horizontal.'],
+    sweepUnreachable: ['此起点无法到达全部观察位，请把观察位移向工作区中部再预检。', 'Some views are unreachable. Move the start towards the workspace centre and preview again.'],
+    sweepFrame: ['未收到新的同步画面，请检查相机连接后重新预检。', 'No fresh synchronised frame. Check the camera and preview again.'],
+    sweep_table: ['桌面倾角、高度或拟合误差超出扫描范围，请检查支架和桌面。', 'Table tilt, height or fit exceeds scan limits. Check the mount and table.'],
+    sweep_obstacle: ['深度图中有高出桌面 100 mm 以上的未知区域。请检查遮挡或换观察位。', 'Unidentified depth above 100 mm. Check for obstructions or change the starting view.'],
+    angleView: ['斜视', 'Oblique'], topView: ['俯视', 'Top'], sideView: ['侧视', 'Side'],
+    enlarge: ['放大查看点云', 'Expand point cloud'], closeView: ['关闭', 'Close'],
+    localHelp: ['拖动或按方向键旋转，滚轮缩放。切换视角可重置缩放。',
+      'Drag or use arrow keys to rotate. Scroll to zoom. Choose a view to reset the zoom.'],
+    local_table: ['没有同步关节反馈。当前为桌面局部点云，拖动可旋转。', 'No joint feedback. Drag to rotate the cloud in the local table frame.'],
+    local_view: ['未找到稳定桌面，当前为相机点云。让桌面占据大部分画面后重新扫描。',
+      'Camera cloud only. Aim at a broad, flat part of the table and rescan.'],
+    outside_workspace: ['桌面偏离机械臂工作区。当前显示局部点云，请检查视角和支架位置。',
+      'Table outside the workspace. Local cloud only. Check the view and bracket.'],
     sceneView: ['三维显示', '3D view'], surface: ['可见表面与拟合物块', 'Surface and fitted parts'],
     points: ['实测彩色点云', 'Coloured point cloud'],
     sceneTip: ['让相机看清桌面与物块，静止后扫描。仅更新三维场景，不会移动机械臂。',
@@ -28,8 +78,11 @@
     depthBlocks: ['物块与抓取', 'Parts and pick'], depthParts: ['三维物块', 'Measured parts'],
     depthAlt: ['彩色点云对应的物块编号', 'Numbered parts from the RGB-D scan'],
     depthBusy: ['正在对齐彩色与深度图，拟合桌面…', 'Building the coloured cloud and fitting the table…'],
+    depthWait: ['等待相机首帧，画面就绪后自动扫描…', 'Waiting for a camera frame to start the scan…'],
     depth_required: ['请选择支持深度的 D435 或 D435i。', 'Choose an RGB-D D435 or D435i.'],
     depth_open: ['无法打开 RGB-D 相机。检查 USB 连接、权限，以及设备是否被占用。', 'Cannot open RGB-D camera. Check USB access, permissions and competing apps.'],
+    depth_busy: ['已识别 RGB-D 相机，但设备被占用。请在其他程序中结束采集，保持相机窗口开启即可自动重试。',
+      'RGB-D camera detected but busy. Stop capture in the other app and keep the camera view open to retry automatically.'],
     depth_serial: ['无法匹配相机序列号，请检查 USB 连接。', 'Cannot match the serial number. Check the USB connection.'],
     depth_sdk: ['ROS 主机缺少 RealSense SDK，请在项目环境安装 pyrealsense2。', 'Install pyrealsense2 in the project environment on the ROS host.'],
     depth_frame: ['没有配对的深度帧。请检查相机后重新扫描。', 'No paired depth frame. Check the camera and rescan.'],
@@ -131,6 +184,10 @@
     reprojection: ['重投影误差过大，请固定焦距并重新采样。', 'Excessive reprojection error. Lock focus and repeat.'],
     consistency: ['不同姿态测得的棋盘位置不一致。检查固定和格长，重新采样。', 'Inconsistent board poses. Check mounting and square size.'],
     verification: ['复核误差过大，未保存。检查棋盘是否移动，补采或重新标定。', 'Verification failed. Nothing saved. Check the board and capture more views.'],
+    board_shift: ['新旧姿态的棋盘位置冲突，本组未加入。检查棋盘、底座和支架，若有移动请重新开始。',
+      'Board positions disagree. View not added. Check the board, base and mount. Start a new set if anything moved.'],
+    unstable: ['逐组交叉验证未通过。检查固定情况，补采不同俯仰和侧倾的姿态。',
+      'Leave-one-out checks failed. Check the mount and add views at different pitch and roll angles.'],
     profile: ['已存标定与当前设备或模型不符，请重新标定。', 'Saved calibration is incompatible. Recalibrate.'],
     unverified: ['先完成相机标定和复核。', 'Calibrate and verify the camera first.'],
     dimensions: ['请输入实测尺寸。长 ≥ 宽，长 ≤ 130 mm，宽或直径 16–78 mm，高 20–90 mm。', 'Length ≥ width, length ≤ 130 mm, width or diameter 16–78 mm, height 20–90 mm.'],
@@ -214,7 +271,7 @@
     reached: ['已到目标上方，未下探。', 'Approach complete. No descent.']
   };
 
-  window.createWristVision = function ({ client, canMove, move, store, stop, syncFeed, gravity }) {
+  window.createWristVision = function ({ client, canMove, move, store, sweep, canSweep, stop, syncFeed, gravity, openTabletop = false }) {
     const $ = name => document.getElementById('he-' + name);
     const pane = document.getElementById('pane-vision');
     const tools = document.getElementById('pane-tools');
@@ -227,6 +284,10 @@
     const params = ['color', 'shape', 'width', 'height', 'length'];
     const anchors = ['ax', 'ay', 'bx', 'by', 'cx', 'cy'];
     const fixed = () => rgbd && $('mount').value === 'fixed';
+    const nominal = () => rgbd && $('mount').value === 'urdf';
+    const localCloud = depth => depth?.frame === 'table' || depth?.frame === 'camera' || depth?.frame === 'base';
+    const reference = ['ref-x', 'ref-y'];
+    const hasReference = () => reference.every(id => $(id).value !== '' && $(id).checkValidity());
     const info = (id, key, tone = '') => {
       const el = $(id);
       el.dataset.message = key;
@@ -236,10 +297,14 @@
     const blockMessage = (key, tone) => info('message', key, tone);
     const millimetres = metres => (Math.abs(metres) < .00005 ? 0 : metres * 1000).toFixed(1);
     let topic = '', generation = 0, busy = false, executing = false, loaded = false;
-    let calibration = {}, observation = null, expiry = 0;
+    let calibration = {}, diagnostics = null, observation = null, expiry = 0;
     let gravityPending = '', gravityNotice = '', gravityHere = false;
     let rgbd = false, depthError = '', autoMount = true;
-    let renderedDepth, depthLanguage;
+    let d435i = false, preferUrdf = openTabletop;
+    let renderedDepth, depthLanguage, localView;
+    let survey = null;
+    const viewButtons = [...$('sweep-views').children];
+    let lastFeedAt = -Infinity;
     let storing = false, storeResult = null, armedUntil = 0, armTimer = 0;
     let chatStopVisible = false, returning = false;
     let displayedLayout, displayedLanguage, snapshotTimer = 0;
@@ -251,6 +316,7 @@
     const needsFeed = () => Boolean(topic && (executing || (!panel.hidden &&
       (!pane.hidden || !tools.hidden))));
     function drawFeed(source) {
+      lastFeedAt = source ? performance.now() : -Infinity;
       for (const name of ['view', 'chat']) {
         const canvas = $(name + '-live');
         const show = source && mobile.matches && topic && !panel.hidden &&
@@ -276,12 +342,53 @@
     function formatResult(profile) {
       if (!profile) return '';
       const m = profile.metrics;
-      const verify = Number.isFinite(m.verify_mm) ? m.verify_mm.toFixed(2) + ' mm' : text('draft');
       const z = profile.base_board[2][3] + profile.board_height_mm / (1000 * profile.base_board[2][2]);
       return [profile.size.join(' × ') + ' · ' + m.count + (english() ? ' views' : ' 组'),
-        (english() ? 'Reprojection ' : '重投影 ') + m.rms_px.toFixed(2) + ' px   ·   ' +
-        (english() ? 'Check ' : '复核 ') + verify,
-        (english() ? 'Table Z  ' : '桌面 Z  ') + millimetres(z) + ' mm'].join('\n');
+        (english() ? 'Reprojection ' : '重投影 ') + m.rms_px.toFixed(2) + ' px',
+        (english() ? 'Table Z  ' : '桌面 Z  ') + millimetres(z) + ' mm',
+        formatChecks(m)].filter(Boolean).join('\n');
+    }
+
+    function formatChecks(m) {
+      if (!m) return '';
+      const lines = [];
+      const tr = (zh, en) => english() ? en : zh;
+      if (m.lens_source === 'sdk') lines.push(tr('相机出厂内参 · 已锁定', 'SDK colour intrinsics · locked'));
+      if (Number.isFinite(m.tilt_deg)) lines.push(tr('桌面倾角 ', 'Tilt ') + m.tilt_deg.toFixed(2) + '° / 2°');
+      if (Number.isFinite(m.max_mm) && Number.isFinite(m.fit_px) && m.worst_mm && m.worst_fit) lines.push(
+        tr('最大偏差 ', 'Max error ') + m.max_mm.toFixed(2) + ' / 6 mm  ·  #' + m.worst_mm,
+        tr('联合拟合 ', 'Joint fit ') + m.fit_px.toFixed(2) + ' / 2.5 px  ·  #' + m.worst_fit);
+      if (Number.isFinite(m.loo_max_mm) && Number.isFinite(m.loo_median_mm)) lines.push(tr('留一验证最大偏差 ', 'Max held-out error ') +
+        m.loo_max_mm.toFixed(2) + ' / 6 mm  ·  #' + m.loo_worst,
+        tr('留一验证中位数 ', 'Held-out median ') + m.loo_median_mm.toFixed(2) + ' / 4 mm');
+      if (Number.isFinite(m.verify_mm) && Number.isFinite(m.verify_px)) lines.push(
+        tr('复核偏差 ', 'Verification ') + m.verify_mm.toFixed(2) + ' / 4 mm',
+        tr('复核重投影 ', 'Reprojection ') + m.verify_px.toFixed(2) + ' / 1 px');
+      if (Number.isFinite(m.nearest_deg)) {
+        const range = calibration.coverage?.pitch_deg;
+        lines.push(tr('距最近采样姿态 ', 'Nearest orientation ') + m.nearest_deg.toFixed(1) + '°');
+        if (range && (m.pitch_deg < range[0] || m.pitch_deg > range[1])) {
+          lines.push(tr('当前俯仰超出采样范围 ', 'Pitch outside sampled range ') + m.pitch_deg.toFixed(1) + '°');
+        }
+      }
+      if (Number.isFinite(m.change_mm)) lines.push(
+        tr('相对第 ' + m.reference + ' 组，棋盘中心变化 ', 'Board shift from #' + m.reference + '  ') +
+        m.change_mm.toFixed(1) + ' mm');
+      return lines.join('\n');
+    }
+
+    function formatCoverage(c) {
+      if (!c) return '';
+      const pitch = c.pitch_deg.map(v => v.toFixed(1) + '°').join(' – ');
+      const span = c.image_pct.map(v => v.toFixed(0) + '%').join(' × ');
+      const summary = (english() ? 'Pitch ' : '俯仰 ') + pitch + (english() ? ' · Image ' : ' · 画面 ') + span +
+        (english() ? ' · Second axis ' : ' · 第二旋转轴离散度 ') + c.axis_deg.toFixed(1) + '°';
+      if (calibration.count < 3) return summary;
+      if (c.axis_deg <= 5) return summary + (english() ?
+        ' · Vary both pitch and roll.' : ' · 下一组尝试同时改变俯仰和侧倾。');
+      if (Math.min(...c.image_pct) <= 48) return summary + (english() ?
+        ' · Frame the fixed board closer to the image edges.' : ' · 保持棋盘固定，调整视角让角点覆盖更多画面。');
+      return summary;
     }
 
     function selected() { return observation?.targets?.[Number($('target').value) || 0]; }
@@ -300,22 +407,34 @@
     }
 
     function quickCaptureReady(state) {
-      return state.capture && !gravityPending && gravityNotice !== 'gravityFailed' &&
+      return !nominal() && state.capture && !gravityPending && gravityNotice !== 'gravityFailed' &&
         client.connected && topic && loaded && !fixed() && !depthError &&
         !calibration.samples_invalid && !calibration.draft && calibration.count < 36;
     }
 
+    function refreshTabletopEntry() {
+      refreshSweepLock();
+      const link = document.getElementById('tabletop-link');
+      link.hidden = openTabletop || client.connected;
+      $('urdf-entry').hidden = !link.hidden || nominal();
+      $('urdf-start').disabled = !client.connected || !d435i || !!depthError || $('mount').disabled;
+      const hint = !client.connected ? 'urdfConnect' : !d435i ? 'urdfSelect' :
+        depthError || (!busy && $('mount').disabled ? 'urdfGravity' : '');
+      if ($('urdf-hint').textContent !== (hint ? text(hint) : '')) info('urdf-hint', hint);
+    }
+
     function refreshGravity() {
-      if (!gravity) return;
+      if (!gravity) return refreshTabletopEntry();
       const state = gravity.state();
       const button = $('gravity');
       const active = state.active;
       if (!active && !gravityPending) gravityHere = false;
       if (gravityNotice === 'gravityOff' && (active || !state.enabled)) gravityNotice = '';
       const shortcut = quickCaptureReady(state);
-      $('gravity-row').hidden = fixed();
-      $('mount').disabled = busy || !!gravityPending || gravityHere;
-      button.disabled = !!gravityPending || fixed() || (active ? !state.stop :
+      $('gravity-row').hidden = fixed() || nominal();
+      $('mount').disabled = busy || !!gravityPending || gravityHere || (active && !nominal() && !fixed());
+      refreshTabletopEntry();
+      button.disabled = !!gravityPending || fixed() || nominal() || (active ? !state.stop :
         busy || !loaded || !topic || !!depthError || !!calibration.samples_invalid || !state.start);
       button.setAttribute('aria-pressed', String(active));
       const label = text(gravityPending || (active ? 'gravityStop' : 'gravityStart'));
@@ -399,10 +518,13 @@
       const { draft, saved, count = 0 } = calibration;
       const available = Boolean(client.connected && topic);
       const ready = Boolean(saved && count === 0 && !draft && !calibration.samples_invalid);
+      const urdf = nominal();
+      const canScan = ready || (urdf && loaded && calibration.nominal);
       const waiting = !available || busy || !!depthError;
       const plan = observation?.plan;
       const overhead = fixed();
       $('mount-row').hidden = !rgbd;
+      $('calibration').hidden = $('storage').hidden = urdf;
       refreshGravity();
       $('fixed').hidden = !overhead;
       if (overhead && $('fixed').previousElementSibling !== $('board-image')) $('fixed').before($('board-image'));
@@ -422,6 +544,10 @@
       $('guide').textContent = calibration.paused ? '' : text(overhead ? draft ? 'fixedVerify' : 'fixedSolve' :
         draft ? 'verifyTip' : ready ? 'reuse' : 'sampleTip');
       $('progress').parentElement.hidden = ready || overhead;
+      $('coverage').textContent = count && !overhead ? formatCoverage(calibration.coverage) : '';
+      const detail = formatChecks(diagnostics);
+      $('diagnostics').hidden = !detail;
+      $('diagnostics').textContent = detail;
       $('progress').value = count;
       $('count').textContent = count <= 12 ? count + ' / 12' : count + (english() ? ' views' : ' 组');
       $('result').hidden = !draft && !ready;
@@ -438,7 +564,7 @@
       $('sample').classList.toggle('primary-btn', count < 12 && !ready);
       $('solve').classList.toggle('primary-btn', (overhead || count >= 12) && !draft);
       $('export').disabled = !ready || busy;
-      $('state').textContent = text(busy ? 'busy' : !ready ? 'empty' :
+      $('state').textContent = text(busy ? 'busy' : !canScan ? 'empty' :
         plan ? 'planned' : selected() ? 'detected' : 'idle');
       const cylinder = $('shape').value === 'cylinder';
       $('length-row').hidden = cylinder;
@@ -446,14 +572,16 @@
       for (const key of params) $(key).disabled = busy;
       $('target-row').hidden = rgbd || !(observation?.targets.length > 1);
       $('target').disabled = busy;
-      $('detect').disabled = waiting || !ready;
-      $('plan').disabled = waiting || !ready || !selected() || !!plan || !!observation?.depth?.issues.length;
+      $('detect').disabled = waiting || !canScan;
+      $('plan').disabled = waiting || !canScan || !selected() || !!plan || !!observation?.depth?.issues.length;
       $('pose').hidden = !selected();
       $('pose').textContent = formatPose(selected(), plan);
       $('review').hidden = !plan || executing;
-      $('above').disabled = $('pick').disabled = waiting || !$('ack').checked || !plan;
-      $('stop').hidden = !executing || storing;
-      renderDepth(waiting, ready);
+      $('reference').hidden = !urdf;
+      for (const id of reference) $(id).disabled = busy || !urdf || !plan;
+      $('above').disabled = $('pick').disabled = waiting || !$('ack').checked || !plan || (urdf && !hasReference());
+      $('stop').hidden = !executing || storing || !!survey;
+      renderDepth(waiting, canScan);
       renderStorage(waiting, ready);
     }
 
@@ -464,12 +592,18 @@
     }
 
     function renderDepth(waiting, ready) {
+      renderSweep(waiting, ready);
       $('depth').hidden = !rgbd;
       if (!rgbd) return;
       const depth = observation?.depth;
-      $('depth-badge').textContent = 'RGB-D · ' + text(fixed() ? 'fixed' : 'wrist');
-      $('depth-badge').classList.toggle('online', !!depth);
-      $('depth-guide').textContent = text(!ready ? 'unverified' : 'sceneTip');
+      const local = localCloud(depth);
+      $('local').hidden = !local;
+      $('enlarge').disabled = !!survey && busy;
+      $('depth-style').parentElement.hidden = local;
+      $('depth-title').textContent = text(nominal() ? 'urdfTitle' : 'sceneTitle');
+      $('depth-badge').textContent = nominal() ? 'RGB-D · URDF' : 'RGB-D · ' + text(fixed() ? 'fixed' : 'wrist');
+      $('depth-badge').classList.toggle('online', !!depth && !depth.preview_only);
+      $('depth-guide').textContent = text(nominal() ? 'urdfTip' : !ready ? 'unverified' : 'sceneTip');
       $('scan').disabled = waiting || !ready;
       $('clear').disabled = busy || !(depth || storeResult?.depth);
       $('depth-data').hidden = !depth;
@@ -480,12 +614,28 @@
       $('depth-image').alt = text('depthAlt');
       $('depth-parts').setAttribute('aria-label', text('depthParts'));
       if (renderedDepth !== depth || depthLanguage !== english()) {
+        if (local && renderedDepth !== depth) {
+          localView ??= window.createLocalTableView($('local-cloud'));
+          localView.update(depth.cloud);
+          localView.preset(depth.frame === 'camera' ? 'side' : 'angle');
+        }
         renderedDepth = depth;
         depthLanguage = english();
         const count = depth.cloud.count.toLocaleString(english() ? 'en' : 'zh-CN');
-        $('depth-stats').textContent = english() ?
-          count + ' points · Valid depth ' + depth.coverage + '%\nTable RMS ' + depth.rms_mm + ' mm' :
-          count + ' 个点 · 有效深度 ' + depth.coverage + '%\n桌面拟合误差 ' + depth.rms_mm + ' mm';
+        const stats = [depth.merged ? (english() ? depth.merged + ' views · ' + count + ' points' :
+          depth.merged + ' 个视角合并 · ' + count + ' 个点') :
+          english() ? count + ' points · Valid depth ' + depth.coverage + '%' :
+          count + ' 个点 · 有效深度 ' + depth.coverage + '%'];
+        if (depth.merged) {
+          const tilts = survey.views.map(d => d.tilt_deg);
+          stats.push((english() ? 'Table tilt ' : '各方向桌面倾角 ') +
+            Math.min(...tilts) + '° – ' + Math.max(...tilts) + '°');
+        }
+        if (Number.isFinite(depth.rms_mm)) stats.push((english() ? 'Table RMS ' : '桌面拟合误差 ') + depth.rms_mm + ' mm');
+        if (Number.isFinite(depth.tilt_deg)) stats.push((english() ? 'Table tilt ' : '桌面倾角 ') +
+          depth.tilt_deg + '°  ·  Z ' + depth.table_mm + ' mm');
+        if (depth.preview_only) stats.push(text('previewOnly'));
+        $('depth-stats').textContent = stats.join('\n');
         $('depth-parts').replaceChildren(...observation.targets.map((item, i) => {
           const btn = document.createElement('button');
           btn.type = 'button';
@@ -655,13 +805,14 @@
     async function scanTable() {
       if (!rgbd) return editStorage('preview');
       if (!loaded && !busy && !depthError) await run('status');
-      const problem = setupProblem(false);
+      const problem = nominal() && loaded && calibration.nominal && !busy ? '' : setupProblem(false);
       if (problem) return { ok: false, error: text(problem) };
       const result = await run('depth_scene', true);
       if (!result?.depth) return { ok: false, error: text(result?.error || 'stopped') };
       const { targets, depth } = result;
       const lines = [english() ? '3D scan · ' + targets.length + ' part(s) in view' :
         '三维扫描 · 视野内识别到 ' + targets.length + ' 件物块'];
+      if (nominal()) lines.unshift('URDF · ' + (depth.preview_only ? text('previewOnly') : text('urdfTip')));
       for (const item of targets) {
         lines.push('#' + item.number + ' ' + describePart(item) + '\nXYZ  ' +
           [item.x, item.y, item.z].map(millimetres).join(' / ') + ' mm');
@@ -807,6 +958,7 @@
     disarm();
 
     function showTarget() {
+      if (localCloud(observation?.depth)) return;
       if (document.hidden || (!selected() && !observation?.depth) || (pane.hidden && !(observation?.chat && !tools.hidden))
           || panel.hidden || executing) return;
       const scene = document.getElementById('toggle-mujoco-scene');
@@ -816,6 +968,10 @@
     }
 
     function invalidate() {
+      survey = null;
+      $('sweep-ack').checked = false;
+      if ($('local-dialog').open) $('local-dialog').close();
+      localView?.update(null);
       window.reBotSim?.previewWristObservation?.(null);
       clearTimeout(expiry);
       observation = null;
@@ -825,6 +981,7 @@
       info('depth-message', '');
       $('target').replaceChildren();
       $('ack').checked = false;
+      for (const id of reference) $(id).value = '';
       $('block-image').hidden = true;
       $('block-image').removeAttribute('src');
       blockMessage('');
@@ -839,7 +996,7 @@
 
     function args(operation) {
       const cylinder = $('shape').value === 'cylinder';
-      const values = { operation, session_id: session, camera_topic: topic, mount: fixed() ? 'fixed' : 'wrist',
+      const values = { operation, session_id: session, camera_topic: topic, mount: nominal() ? 'urdf' : fixed() ? 'fixed' : 'wrist',
         square_mm: Number($('square').value),
         board_height_mm: Number($('backing').value), color: $('color').value, shape: $('shape').value,
         width_mm: Number($('width').value), length_mm: Number($(cylinder ? 'width' : 'length').value),
@@ -857,6 +1014,10 @@
         values.table_z_mm = Number($('table-z').value);
         values.reference_xy_mm = anchors.map(id => Number($(id).value));
       }
+      if (nominal() && ['confirm', 'recheck'].includes(operation)) {
+        if (!hasReference()) throw new Error('urdf_reference');
+        values.reference_xy_mm = reference.map(id => Number($(id).value));
+      }
       if (['detect', 'plan', 'confirm', 'recheck', 'storage_slot'].includes(operation) &&
           (!(values.length_mm >= values.width_mm) || !['width', 'height', ...(cylinder ? [] : ['length'])]
             .every(name => $(name).checkValidity()))) throw new Error('dimensions');
@@ -869,11 +1030,191 @@
       let response;
       try {
         response = await client.callService('/' + client.namespace + '/vision/wrist', 'rebotarm_msgs/srv/WristVision',
-          request, { retryOnTimeout: false, timeoutMs: quick ? 1500 : 20000 });
+          request, { retryOnTimeout: false, timeoutMs: quick || operation === 'sweep_capture' ? 1500 : 20000 });
       } catch { throw new Error('service'); }
-      if (!response.success) throw new Error(response.message === 'square' ? 'badBoard' : response.message);
+      if (!response.success) {
+        const error = new Error(response.message === 'square' ? 'badBoard' : response.message);
+        if (response.data_json) {
+          try { error.diagnostics = JSON.parse(response.data_json).diagnostics; } catch {}
+        }
+        throw error;
+      }
       return { data: JSON.parse(response.data_json), image: response.image_jpeg_base64 };
     }
+
+    // Survey clouds can be compared in the base frame. They are never a
+    // detection, a grasp revision, a calibration, or a storage observation.
+    function showSweepView(depth) {
+      if (depth?.frame !== 'base' || depth.mount !== 'urdf' || !depth.preview_only ||
+          !Array.isArray(depth.objects) || depth.objects.length ||
+          !Array.isArray(depth.issues) || depth.issues.length ||
+          (!depth.merged && ![depth.tilt_deg, depth.rms_mm, depth.table_mm, depth.coverage].every(Number.isFinite))) {
+        throw new Error('depth_frame');
+      }
+      observation = { depth, targets: [], revision: '' };
+    }
+
+    function refreshSweepLock() {
+      const review = survey?.phase === 'review';
+      const ready = review && !busy && !pane.hidden && !panel.hidden && !document.hidden && !!canSweep?.();
+      $('sweep-ack').disabled = !ready;
+      if (!ready) $('sweep-ack').checked = false;
+      $('sweep-start').disabled = !ready || !$('sweep-ack').checked;
+      if (review) {
+        const key = ready ? 'sweepReady' : 'sweepLock';
+        if ($('sweep-message').textContent !== text(key)) info('sweep-message', key, ready ? '' : 'warn');
+      }
+    }
+
+    function renderSweep(waiting, ready) {
+      $('sweep').hidden = !nominal();
+      if (!nominal()) return;
+      const support = !!calibration.sweep && !!sweep;
+      const running = survey?.phase === 'running';
+      const review = survey?.phase === 'review';
+      const count = survey?.views.length || 0;
+      $('sweep-progress').textContent = count + ' / 5';
+      $('sweep-preview').hidden = running;
+      $('sweep-preview').disabled = waiting || !ready || !support;
+      $('sweep-review').hidden = !review;
+      $('sweep-stop').hidden = !running;
+      $('sweep-stop').disabled = !executing;
+      $('sweep-views').hidden = busy || !count;
+      if (review) {
+        const peak = Math.max(...survey.route.flatMap(q => q.map((v, i) => Math.abs(v-survey.route[0][i]))));
+        const angle = (peak*180/Math.PI).toFixed(1);
+        $('sweep-route').textContent = english() ?
+          'Camera offset from start · left/right ±25 mm (Y), front/back ±25 mm (X)\n8 legs · max joint change ' + angle + '° · ≤ 0.12 rad/s' :
+          '相机相对起点 · 左右 Y ±25 mm，前后 X ±25 mm\n往返共 8 段 · 单关节最大变化 ' + angle + '° · ≤ 0.12 rad/s';
+        refreshSweepLock();
+      } else if (running) {
+        const name = text(viewButtons[survey.index+1].dataset.he);
+        $('sweep-message').textContent = name + ' · ' + text(survey.message);
+        $('sweep-message').dataset.tone = '';
+      } else {
+        const msg = survey?.message || (loaded && !support ? 'sweepUpgrade' : '');
+        info('sweep-message', msg, msg === 'sweepDone' ? 'ok' : 'warn');
+        if (msg === 'sweep_obstacle' && Number.isFinite(survey?.maxHeight)) {
+          $('sweep-message').textContent += (english() ? ' Highest return ' : ' 测得最高约 ') + survey.maxHeight + ' mm';
+        }
+      }
+      viewButtons.forEach((button, i) => {
+        const view = i ? survey?.views[i-1] : survey?.merged;
+        button.disabled = busy || !view;
+        button.setAttribute('aria-pressed', String(!!view && observation?.depth === view));
+      });
+    }
+
+    function sweepError(error) {
+      if (error.message === 'expired') return 'sweepExpired';
+      if (error.message === 'stopped') return 'sweepStopped';
+      if (error.message === 'look_down') return 'sweep_view';
+      if (error.message === 'unreachable') return 'sweepUnreachable';
+      if (error.message === 'frame') return 'sweepFrame';
+      return Object.hasOwn(words, error.message) ? error.message : 'processing';
+    }
+
+    async function previewSweep() {
+      if (busy || !nominal() || $('sweep-preview').disabled || pane.hidden || document.hidden) return;
+      disarm();
+      invalidate();
+      clearStorageResult();
+      const run = survey = { phase: 'checking', message: 'sweepWaiting', views: [] };
+      const token = generation;
+      busy = true;
+      render();
+      try {
+        const { data } = await call('sweep_preview');
+        if (survey !== run || token !== generation) return;
+        if (pane.hidden || document.hidden || panel.hidden) throw new Error('stopped');
+        if (!data.revision || !Array.isArray(data.route) || data.route.length !== 5 ||
+            data.route.some(q => !Array.isArray(q) || q.length !== 6 || !q.every(Number.isFinite)) ||
+            JSON.stringify(data.offsets_mm) !== '[[0,0],[0,25],[0,-25],[25,0],[-25,0]]') {
+          throw new Error('sweepRoute');
+        }
+        showSweepView(data.depth);
+        Object.assign(run, { phase: 'review', route: data.route, revision: data.revision });
+        expiry = setTimeout(() => {
+          if (survey !== run || run.phase !== 'review') return;
+          run.phase = 'expired';
+          run.message = 'sweepExpired';
+          render();
+        }, 45000);
+      } catch (e) {
+        run.phase = 'error';
+        run.maxHeight = e.diagnostics?.max_height_mm;
+        run.message = sweepError(e);
+      } finally {
+        if (token === generation) { busy = false; render(); }
+      }
+    }
+
+    async function executeSweep() {
+      refreshSweepLock();
+      if ($('sweep-start').disabled || !nominal() || survey?.phase !== 'review') return;
+      const run = survey, token = generation;
+      const valid = () => survey === run && generation === token && executing && nominal() && !!topic &&
+        !depthError && !document.hidden && !pane.hidden && !panel.hidden && !document.querySelector('dialog[open]');
+      clearTimeout(expiry);
+      run.phase = 'running';
+      busy = executing = true;
+      function progress(message, index) {
+        run.index = index;
+        run.message = message;
+        renderSweep(true, false);
+      }
+      async function capture(index) {
+        if (!valid() || index !== run.views.length) throw new Error('stopped');
+        progress('sweepCapture', index);
+        const before = performance.now();
+        const { data } = await call('sweep_capture', { revision: run.revision, target_index: index });
+        if (!valid()) throw new Error('stopped');
+        if (performance.now()-before > 1200 || data.index !== index ||
+            (index === 0 && JSON.stringify(data.route) !== JSON.stringify(run.route)) ||
+            (index < 4 ? !data.revision || data.revision === run.revision : data.revision !== '')) {
+          throw new Error('expired');
+        }
+        showSweepView(data.depth);
+        run.revision = data.revision;
+        run.views.push(data.depth);
+        render();
+      }
+      progress('sweepSettle', 0);
+      render();
+      $('sweep-stop').focus({ preventScroll: true });
+      $('sweep-stop').scrollIntoView({ block: 'nearest' });
+      try {
+        await sweep(run.route, valid, progress, text, capture);
+        if (!valid() || run.views.length !== 5) throw new Error('stopped');
+        run.message = 'sweepDone';
+      } catch (e) {
+        run.maxHeight = e.diagnostics?.max_height_mm;
+        run.message = executing ? sweepError(e) : 'sweepStopped';
+      } finally {
+        if (token === generation) {
+          busy = executing = false;
+          run.phase = 'finished';
+          if (survey === run && run.views.length) {
+            try {
+              run.merged = { frame: 'base', mount: 'urdf', preview_only: true, issues: [], objects: [],
+                merged: run.views.length, cloud: window.combineTableClouds(run.views.map(view => view.cloud)) };
+              showSweepView(run.merged);
+            } catch { run.message = 'depth_frame'; }
+          }
+          render();
+        }
+      }
+    }
+
+    $('sweep-preview').addEventListener('click', previewSweep);
+    $('sweep-ack').addEventListener('change', refreshSweepLock);
+    $('sweep-start').addEventListener('click', executeSweep);
+    $('sweep-stop').addEventListener('click', () => cancel());
+    viewButtons.forEach((button, i) => button.addEventListener('click', () => {
+      if (busy || !survey || button.disabled) return;
+      showSweepView(i ? survey.views[i-1] : survey.merged);
+      render();
+    }));
 
     async function run(op, chat = false) {
       if (busy || !client.connected || !topic) return;
@@ -883,15 +1224,28 @@
       const vision = ['detect', 'plan', 'depth_scene'].includes(op);
       const fromScene = op === 'depth_scene' || (op === 'plan' && observation?.fromScene);
       const message = fromScene ? 'depth-message' : vision ? 'message' : 'cal-message';
+      if (!vision) diagnostics = null;
       busy = true;
       if (op !== 'plan') invalidate();
       else clearTimeout(expiry);
       info(message, op === 'depth_scene' ? 'depthBusy' : 'busy');
       render();
       try {
+        // The device catalogue appears before the first decoded frame after
+        // USB reconnect. Wait only for a user-requested, read-only scan.
+        if (op === 'depth_scene' && performance.now() - lastFeedAt > 500) {
+          info(message, 'depthWait');
+          const deadline = performance.now() + 5000;
+          while (performance.now() - lastFeedAt > 500 && performance.now() < deadline) {
+            await new Promise(resolve => setTimeout(resolve, 80));
+            if (token !== generation) return;
+            if (document.hidden || !needsFeed()) throw new Error('stopped');
+          }
+          info(message, 'depthBusy');
+        }
         let { data, image } = await call(fixed() && ['solve', 'verify'].includes(op) ? 'fixed_' + op : op);
         if (token !== generation) return;
-        if (op === 'status' && rgbd && autoMount && !gravityHere && !gravityPending &&
+        if (op === 'status' && rgbd && !nominal() && autoMount && !gravityHere && !gravityPending &&
             !data.count && !data.draft && !data.samples_invalid &&
             data.saved_mount === 'fixed' && !fixed()) {
           $('mount').value = 'fixed';
@@ -913,7 +1267,7 @@
             issue || !selected() ? 'warn' : 'ok');
           blockMessage(issue || (data.plan ? 'review' : selected() ? 'found' : 'none'),
             selected() && !issue ? 'ok' : 'warn');
-          if (selected() || data.depth) expiry = setTimeout(() => {
+          if (selected() || (data.depth && !data.depth.preview_only)) expiry = setTimeout(() => {
             invalidate();
             info(message, 'expired', 'warn');
             render();
@@ -942,7 +1296,7 @@
           const result = { check: 'checked', sample: 'autosaved', verify: 'saved', solve: 'draft' };
           if (op === 'status' && data.count && data.sample_revision && !data.draft) result.status = 'restored';
           const problem = data.incompatible ? 'profile' : data.saved_mount && !data.saved ? 'mount' : '';
-          if (!fixed() && !data.sample_revision && (op === 'sample' || (op === 'status' && !problem))) {
+          if (!fixed() && !nominal() && !data.sample_revision && (op === 'sample' || (op === 'status' && !problem))) {
             info(message, op === 'sample' ? 'captured' : 'legacy_samples', 'warn');
           } else if (data.samples_invalid) info(message, 'samples_invalid', 'warn');
           else info(message, result[op] || problem, problem && !result[op] ? 'warn' : 'ok');
@@ -951,8 +1305,11 @@
       } catch (e) {
         if (token !== generation) return;
         if (vision) invalidate();
-        else picture('board-image', '');
-        info(message, e.message, 'warn');
+        else {
+          diagnostics = e.diagnostics || null;
+          picture('board-image', '');
+        }
+        info(nominal() && !vision ? 'depth-message' : message, e.message, 'warn');
         return { error: e.message };
       } finally {
         if (token === generation) {
@@ -965,7 +1322,7 @@
     }
 
     async function execute(aboveOnly) {
-      if (busy || !observation?.plan || !$('ack').checked) return;
+      if (busy || !observation?.plan || !$('ack').checked || (nominal() && !hasReference())) return;
       if (!canMove()) return blockMessage('locked', 'warn');
       const token = generation;
       const reviewed = observation.plan;
@@ -1007,21 +1364,29 @@
       if (!executing) return;
       executing = false;
       if (notify) stop();
+      if (survey?.phase === 'running') {
+        survey.message = 'sweepStopped';
+        renderSweep(true, false);
+        return;
+      }
       info(storing ? 'store-message' : 'message', 'stopped', 'warn');
     }
 
-    function source(next, hasDepth = false, error = '', switchMount = false) {
+    function source(next, hasDepth = false, error = '', isD435i = false, switchMount = false) {
       hasDepth = !!next && hasDepth;
       if (!hasDepth) error = '';
-      if (topic === next && rgbd === hasDepth && depthError === error && !switchMount) return;
+      isD435i = hasDepth && isD435i;
+      if (topic === next && rgbd === hasDepth && depthError === error && d435i === isD435i && !switchMount) return;
       const paused = calibration.count && calibration.sample_revision && !switchMount &&
         (!next || (next === topic && error));
       cancel();
       ++generation;
-      if (next !== topic || rgbd !== hasDepth) {
-        autoMount = true;
-        $('mount').value = 'wrist';
+      if (next !== topic || rgbd !== hasDepth || d435i !== isD435i) {
+        const useUrdf = preferUrdf && isD435i && !gravity?.state().active && !gravityPending;
+        autoMount = !useUrdf;
+        $('mount').value = useUrdf ? 'urdf' : 'wrist';
       }
+      d435i = isD435i;
       topic = next;
       rgbd = hasDepth;
       depthError = error;
@@ -1031,6 +1396,7 @@
       // Keep just the last acknowledged count while disconnected. The next
       // status response supplies fresh measurements, never a cached plan.
       calibration = paused ? { paused: true, count: calibration.count, sample_revision: calibration.sample_revision } : {};
+      diagnostics = null;
       invalidate();
       clearStorageResult();
       restoreSize();
@@ -1045,7 +1411,15 @@
 
     $('mount').addEventListener('change', () => {
       autoMount = false;
-      source(topic, rgbd, depthError, true);
+      preferUrdf = false;
+      source(topic, rgbd, depthError, d435i, true);
+    });
+    $('urdf-start').addEventListener('click', () => {
+      if ($('urdf-start').disabled || !d435i || nominal()) return;
+      $('mount').value = 'urdf';
+      $('mount').dispatchEvent(new Event('change'));
+      $('mount').focus({ preventScroll: true });
+      $('depth').scrollIntoView({ block: 'nearest' });
     });
     for (const key of ['a', 'b', 'c']) {
       $('read-' + key).addEventListener('click', async () => {
@@ -1071,6 +1445,20 @@
       });
     }
     $('scan').addEventListener('click', () => run('depth_scene'));
+    $('enlarge').addEventListener('click', () => {
+      if (!localCloud(observation?.depth)) return;
+      $('local-dialog').append($('local-view'));
+      $('local-dialog').showModal();
+      $('local-cloud').focus({ preventScroll: true });
+    });
+    $('local-close').addEventListener('click', () => $('local-dialog').close());
+    $('local-dialog').addEventListener('close', () => {
+      $('local').prepend($('local-view'));
+      if (!$('local').hidden) $('enlarge').focus({ preventScroll: true });
+    });
+    for (const key of ['angle', 'top', 'side']) {
+      $(key).addEventListener('click', () => localView?.preset(key));
+    }
     $('depth-style').addEventListener('change', () => window.reBotSim?.setDepthPoints?.($('depth-style').value === 'points'));
     $('depth-plan').addEventListener('click', () => run('plan'));
     $('clear').addEventListener('click', () => {
@@ -1097,6 +1485,10 @@
     }
     $('target').addEventListener('change', () => { showTarget(); render(); });
     $('ack').addEventListener('change', render);
+    for (const id of reference) $(id).addEventListener('input', () => {
+      $('ack').checked = false;
+      render();
+    });
     $('above').addEventListener('click', () => execute(true));
     $('pick').addEventListener('click', () => execute(false));
     $('stop').addEventListener('click', cancel);
@@ -1111,6 +1503,7 @@
     });
     const translate = () => {
       for (const el of labels) el.textContent = text(el.dataset.he);
+      $('local-cloud').setAttribute('aria-label', text('points') + ' · D435i');
       for (const id of ['view-live', 'chat-live']) $(id).setAttribute('aria-label', text('live'));
       for (const id of ['message', 'cal-message', 'store-message', 'depth-message']) {
         if ($(id).dataset.message) $(id).textContent = text($(id).dataset.message);
@@ -1121,11 +1514,13 @@
       if (!pane.hidden && topic && !loaded && !depthError) run('status');
       if (pane.hidden) {
         if (executing && !storing) cancel();
+        if (survey?.phase === 'review') refreshSweepLock();
         window.reBotSim?.previewWristObservation?.(null);
       } else showTarget();
     }).observe(pane, { attributes: true, attributeFilter: ['hidden'] });
     const feedObserver = new MutationObserver(() => {
       if (panel.hidden || (pane.hidden && tools.hidden)) {
+        if (survey && executing) cancel();
         clearStorageSnapshot();
         if (observation?.depth) window.reBotSim?.previewWristObservation?.(null);
       } else if (observation?.depth) showTarget();

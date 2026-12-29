@@ -128,7 +128,9 @@ def sample_at(wrist, monkeypatch):
         image = np.zeros((size[1], size[0], 3), np.uint8)
         camera.latest_frame = 9.95, time.monotonic(), image
         if camera.device.rgbd:
-            camera.latest_frame += (Mock(metres=image[:, :, 0]),)
+            camera.latest_frame += (Mock(metres=image[:, :, 0],
+                                         intrinsic=np.array([[600., 0, 320], [0, 600., 240], [0, 0, 1]]),
+                                         distortion=np.zeros(5)),)
         service.arm.fk.return_value = transform([0, 0, .1*i], [.3, .02*i, .3])
         return call(wrist, 'sample', expected)
 
@@ -224,6 +226,56 @@ def test_failed_write_keeps_last_committed_samples(wrist, sample_at, monkeypatch
     assert path.read_bytes() == raw and not list(path.parent.glob('*.tmp'))
     assert call(wrist, 'status') == before
     assert sample_at(3)['count'] == 3
+
+
+def test_sdk_model_persists_and_a_changed_lens_or_moved_board_cannot_be_appended(wrist, monkeypatch):
+    from test_wrist_calibration import K, DIST, observations
+    from rebotarmcontroller.realsense import AlignedDepth
+    service, camera, request = wrist
+    camera.device = replace(camera.device, name='RealSense D435i', rgbd=True, serial='sdk')
+    service.hub.devices = [camera.device]
+    samples = list(observations())
+    deliver(service.feedback)
+
+    def frame(i, shift=0, k=K):
+        camera.latest_frame = (9.95, time.monotonic(), np.zeros((480, 640, 3), np.uint8),
+                               AlignedDepth(np.ones((480, 640)), k, DIST))
+        service.arm.fk.return_value = samples[i].base_tcp
+        monkeypatch.setattr('rebotarmcontroller.wrist.service.corners',
+                            lambda _: samples[i].pixels + np.float32([shift, 0]))
+
+    for i in range(12):
+        frame(i)
+        call(wrist, 'sample')
+    path, = service.profiles.root.glob('*.samples.json')
+    raw = path.read_bytes()
+    assert json.loads(raw)['colour_lens']['distortion'] == DIST.tolist()
+    service.sessions.clear()
+    state = call(wrist, 'status')
+    assert state['coverage']['axis_deg'] > 5
+    changed = K.copy()
+    changed[0, 2] += 2
+    frame(12, k=changed)
+    call(wrist, 'sample', 'depth_lens')
+    call(wrist, 'solve', 'depth_lens')
+    frame(0, shift=28)
+    call(wrist, 'sample', 'board_shift')
+    frame(12)
+    draft = call(wrist, 'solve')['draft']
+    assert draft['metrics']['lens_source'] == 'sdk'
+    frame(12, k=changed)
+    call(wrist, 'verify', 'depth_lens')
+    frame(12, shift=30)
+    request.operation = 'verify'
+    failure = service.handle(request, WristVision.Response())
+    assert not failure.success and failure.message == 'verification'
+    details = json.loads(failure.data_json)['diagnostics']
+    assert details['verify_mm'] > 4 and details['nearest_deg'] > 0
+    assert call(wrist, 'status')['draft'] == draft and path.read_bytes() == raw
+    assert not service.profiles.path(camera.device.key).exists()
+    frame(12)
+    assert call(wrist, 'verify')['saved']['metrics']['verify_mm'] < 1.5
+    assert not path.exists()
 
 
 def test_resume_full_set_allows_undo_and_never_wraps_around(wrist, sample_at):

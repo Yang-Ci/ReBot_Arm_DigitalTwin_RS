@@ -1,20 +1,21 @@
-const CACHE_NAME = 'rebot-arm-rs-pwa-v199-teach-start';
+const CACHE_NAME = 'rebot-arm-rs-pwa-v204-sweep';
 // Cache optional 3D assets only when the user actually opens the console.
 const APP_SHELL = [
   '/', '/index.html', '/manifest.webmanifest', '/favicon.png',
   '/models/rs-poses.png', '/rs-handeye-a4.pdf',
   '/css/rebot-sim.css?v=20261229-teach1',
-  '/css/wrist-vision.css?v=20261229-gravity1',
+  '/css/wrist-vision.css?v=20261229-sweep1',
   '/css/leader-teleop.css?v=20261227-studio1',
   '/js/appearance.js?v=20261227-studio1',
   '/js/pwa.js?v=20261103-deepseek01',
-  '/js/i18n.js?v=20261229-teach1',
+  '/js/i18n.js?v=20261229-tabletop1',
   '/js/pose-library.js?v=20261229-arm2',
   '/js/ros/rebot-ros-client.js?v=20261229-gravity1',
   '/js/control-mode.js?v=20261228-studio1',
   '/js/camera-window.js?v=20261227-console1',
-  '/js/ros/rebot-wrist-vision.js?v=20261229-gravity2',
-  '/js/ros/rebot-ros-ui.js?v=20261229-gravity2-teach1',
+  '/js/ros/rebot-table-view.js?v=20261229-sweep1',
+  '/js/ros/rebot-wrist-vision.js?v=20261229-sweep1',
+  '/js/ros/rebot-ros-ui.js?v=20261229-sweep1',
   '/js/ros/rebot-leader-ui.js?v=20261229-follow1',
   '/js/rebot-arm-commands.js?v=20261229-arm2',
   '/js/rebot-arm-plan.js?v=20261229-arm2',

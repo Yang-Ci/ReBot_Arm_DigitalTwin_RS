@@ -56,6 +56,16 @@ def test_only_the_sdk_opens_depth_device_and_its_pair_is_dropped_on_failure(monk
     assert stream.latest_frame is None and stream.depth_error == 'depth_sync'
     sdk.return_value.release.assert_called_once()
     out.preview.publish.assert_called_once()
+    # A competing process may briefly own the camera after a reconnect.
+    sdk.side_effect = RuntimeError('xioctl(VIDIOC_S_FMT) failed, errno=16 Last Error: Device or resource busy')
+    stream.next_scan = 0.
+    stream.tick([out], 'optical')
+    assert stream.latest_frame is None and stream.depth_error == 'depth_busy'
+    sdk.side_effect = None
+    sdk.return_value.read_pair.side_effect = [(img, depth, usb.time.monotonic())]
+    stream.next_scan = 0.
+    stream.tick([out], 'optical')
+    assert stream.latest_frame[3] is depth and not stream.depth_error
 
 
 def _sdk_device(sdk, serial, asic=None, update_id=None):

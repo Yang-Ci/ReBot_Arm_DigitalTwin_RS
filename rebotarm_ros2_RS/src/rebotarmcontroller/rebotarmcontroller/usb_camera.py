@@ -178,7 +178,14 @@ class UsbCamera:
         except (cv2.error, RuntimeError, OSError, ValueError) as exc:
             self.release()
             if self.device.rgbd:
-                self.depth_error = str(exc) if isinstance(exc, DepthError) else 'depth_open'
+                # librealsense wraps VIDIOC_S_FMT failures in RuntimeError.
+                if isinstance(exc, DepthError):
+                    self.depth_error = str(exc)
+                elif (getattr(exc, 'errno', None) == errno.EBUSY or
+                      'device or resource busy' in str(exc).lower()):
+                    self.depth_error = 'depth_busy'
+                else:
+                    self.depth_error = 'depth_open'
             self.next_scan = time.monotonic() + 2
             self.node.get_logger().warning(f"Camera unavailable, retrying: {exc}", throttle_duration_sec=10)
 

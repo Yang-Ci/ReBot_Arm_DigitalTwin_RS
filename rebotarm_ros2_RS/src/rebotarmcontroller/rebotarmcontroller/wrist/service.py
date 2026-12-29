@@ -18,13 +18,15 @@ from rebotarm_msgs.srv import WristVision
 from sensor_msgs.msg import JointState
 
 from .blocks import Block, detect, same_target
-from .calibration import (Calibration, MAX_SAMPLES, PATTERN, Rejected, Sample, corners,
-                          distinct, require, solve)
-from .depth import check_lens, reconstruct, valid_ranges
+from .calibration import (Calibration, MAX_SAMPLES, PATTERN, VERIFY_MM, Rejected, Sample,
+                          check_stationary, checked_lens, corners, distinct, match_lens,
+                          pose_coverage, require, solve, transform)
+from .depth import check_lens, local_tabletop, reconstruct, urdf_preview, valid_ranges
 from .fixed import draw_anchors, solve_fixed, verify_fixed
 from .planning import Arm
 from .samples import WristSamples
 from .storage import Layout, Scene, atomic_json, scan
+from .sweep import OFFSETS_MM, Sweep, observation_route, observe
 
 
 def stamp_s(stamp):
@@ -100,16 +102,22 @@ class Session:
     image_stamp: float = 0.
     confirmed: bool = False
     batch: Batch | None = None
+    sweep: Sweep | None = None
     depth_targets: list | None = None
+    nominal_lens: tuple | None = None
+    reference: tuple | None = None
 
     def invalidate(self):
         self.batch = None
+        self.sweep = None
         self.revision = ''
         self.targets = []
         self.plan = None
         self.confirmed = False
         self.block = None
         self.depth_targets = None
+        self.nominal_lens = None
+        self.reference = None
 
 
 class Profiles:
@@ -200,7 +208,7 @@ class WristService:
         try:
             camera = self.camera(request.camera_topic)
             require(0 < len(request.session_id) <= 80, 'session')
-            require(request.mount in ('', 'wrist', 'fixed'), 'mount')
+            require(request.mount in ('', 'wrist', 'fixed', 'urdf'), 'mount')
             key = (camera.instance_id, request.session_id, request.mount or 'wrist')
             session = self.sessions.setdefault(key, Session())
             self.sessions.move_to_end(key)
@@ -215,6 +223,12 @@ class WristService:
             response.message = 'ok'
         except Rejected as exc:
             response.message = str(exc)
+            if exc.details:
+                # Expose only numerical diagnostics, never a rejected draft or plan.
+                try:
+                    response.data_json = json.dumps({'diagnostics': exc.details}, allow_nan=False)
+                except (ValueError, TypeError):
+                    pass
         except Exception as exc:
             # An exception escaping an rclpy service callback tears down the
             # executor, including both camera streams. Fail this request only.
@@ -227,6 +241,19 @@ class WristService:
         device = camera.device
         mount = req.mount or 'wrist'
         require(mount == 'wrist' or device.rgbd, 'depth_required')
+        if mount == 'urdf':
+            # A separate, explicitly selected session. Do not load, create, or
+            # replace any calibration, sample set, storage layout or batch.
+            require(device.serial and '435i' in device.name.lower(), 'urdf_camera')
+            if op == 'status':
+                data.update(rgbd=True, count=0, saved=None, draft=None, nominal=True, sweep=True)
+                return
+            if op in ('sweep_preview', 'sweep_capture'):
+                self.sweep(req, camera, session, data)
+                return
+            require(op in ('depth_scene', 'detect', 'plan', 'confirm', 'recheck'), 'operation')
+            self.targets(req, camera, session, None, 'urdf', data, response)
+            return
         # Only measurements survive page reloads and device re-enumeration.
         # A fit, target, reviewed plan or confirmation belongs to this session.
         progress = None
@@ -253,7 +280,7 @@ class WristService:
             session.invalidate()
         if op == 'undo':
             require(progress and progress.samples, 'samples')
-            progress.save(progress.samples[:-1], progress.board)
+            progress.save(progress.samples[:-1], progress.board, lens=progress.lens)
             session.draft = None
             session.invalidate()
 
@@ -277,7 +304,7 @@ class WristService:
                 session.draft = None
         elif op in ('sample', 'verify', 'check'):
             require(mount == 'wrist' or op == 'check', 'mount')
-            image, _, angles, _ = self.snapshot(camera, op != 'check')
+            image, _, angles, depth = self.snapshot(camera, op != 'check')
             points = corners(image)
             preview = image.copy()
             cv2.drawChessboardCorners(preview, PATTERN, points.reshape(-1, 1, 2), True)
@@ -289,15 +316,24 @@ class WristService:
                 require(15 <= req.square_mm <= 22 and 0 <= req.board_height_mm <= 40, 'square')
                 require(not progress.samples or progress.board == config, 'board_changed')
                 sample = Sample(self.arm.fk(angles), points)
+                lens = None
+                if device.rgbd:
+                    lens = checked_lens(config[0], depth.intrinsic, depth.distortion)
+                    if progress.lens is not None:
+                        match_lens(lens, progress.lens)
+                    if op == 'sample':
+                        check_stationary(progress.samples, sample, req.square_mm, lens)
                 distinct(progress.samples, sample.base_tcp)
                 if op == 'sample':
                     require(len(progress.samples) < MAX_SAMPLES, 'full')
-                    progress.save([*progress.samples, sample], config)
+                    progress.save([*progress.samples, sample], config, lens=lens)
                     session.draft = None
                 else:
                     require(session.draft and progress.samples, 'unverified')
                     checked = replace(session.draft, metrics=session.draft.metrics.copy())
-                    checked.verify(sample)
+                    if device.rgbd:
+                        check_lens(depth, checked)
+                    checked.verify(sample, progress.samples)
                     require(self.camera(req.camera_topic) is camera, 'camera')
                     self.profiles.save(device, self.arm.version, checked)
                     progress.save([])
@@ -308,7 +344,15 @@ class WristService:
             require(progress.samples and progress.board[1:] == (req.square_mm, req.board_height_mm),
                     'board_changed')
             session.invalidate()
-            session.draft = solve(progress.samples, *progress.board)
+            session.draft = None
+            lens = None
+            if device.rgbd:
+                image, _, _, depth = self.snapshot(camera, False)
+                require(image.shape[1::-1] == progress.board[0], 'resolution')
+                lens = checked_lens(progress.board[0], depth.intrinsic, depth.distortion)
+                if progress.lens is not None:
+                    match_lens(lens, progress.lens)
+            session.draft = solve(progress.samples, *progress.board, lens=lens)
         elif op.startswith('storage_') or op in ('depth_scene', 'detect', 'plan', 'confirm', 'recheck'):
             require(not (progress and progress.samples) and not session.draft, 'unverified')
             saved, profile_id = self.profiles.load(device, self.arm.version)
@@ -329,6 +373,8 @@ class WristService:
         data['count'] = len(progress.samples) if progress else 0
         data['rgbd'] = device.rgbd
         data['board'] = progress.board[1:] if data['count'] else None
+        if data['count']:
+            data['coverage'] = pose_coverage(progress.samples, progress.board[0])
         data['draft'] = session.draft.export() if session.draft else None
         try:
             saved, profile_id = self.profiles.load(device, self.arm.version)
@@ -463,8 +509,47 @@ class WristService:
         if next_op:
             session.batch = batch
 
+    def nominal_calibration(self, size, lens):
+        # Use the mounting surface at base Z=0, never a plane inferred from a preview.
+        plane = transform(np.diag([1., -1., -1.]), [.35, 0., 0.])
+        cal = Calibration(size, 20., 0., *lens, self.arm.d435i_optical, plane,
+                          dict(source='urdf', lens_source='sdk'))
+        cal.validate()
+        return cal
+
+    def sweep(self, req, camera, session, data):
+        # One-shot revisions bind the route to this camera instance, lens,
+        # measured starting pose and capture order. Failure retires the run.
+        sweep = session.sweep
+        session.invalidate()
+        frame, stamp, q, depth = self.snapshot(camera)
+        gap = self.feedback.opening(stamp)
+        require(gap is not None, 'no_joints')
+        if req.operation == 'sweep_preview':
+            size = frame.shape[1::-1]
+            lens = checked_lens(size, depth.intrinsic, depth.distortion)
+            cal = self.nominal_calibration(size, lens)
+            view = observe(self.arm, frame, depth, cal, q, gap)
+            route = observation_route(self.arm, cal, q, gap)
+            sweep = Sweep(route, cal, gap, stamp)
+            data.update(route=route, offsets_mm=OFFSETS_MM, depth=view)
+        else:
+            require(sweep is not None, 'expired')
+            sweep.validate(req, stamp, q, gap)
+            view = observe(self.arm, frame, depth, sweep.cal, q, gap)
+            require(self.hub.get_clock().now().nanoseconds*1e-9 - stamp < .65, 'frame')
+            data.update(index=sweep.index, depth=view)
+            if sweep.index == 0:
+                data['route'] = sweep.route
+            sweep.index += 1
+            sweep.stamp = stamp
+        sweep.advance(data)
+        if sweep.revision:
+            session.sweep = sweep
+
     def targets(self, req, camera, session, cal, profile_id, data, response):
         op = req.operation
+        nominal = req.mount == 'urdf'
         initial = op in ('detect', 'depth_scene')
         block = None if op == 'depth_scene' else Block.read(req)
         if initial:
@@ -481,10 +566,38 @@ class WristService:
                         and block.matches(session.targets[req.target_index]), 'depth_size')
             else:
                 require(session.block == block, 'expired')
-        need_joints = cal.mount != 'fixed' or op != 'depth_scene'
-        frame, stamp, angles, depth = self.snapshot(camera, need_joints)
+        need_joints = nominal or cal.mount != 'fixed' or op != 'depth_scene'
+        try:
+            frame, stamp, angles, depth = self.snapshot(camera, need_joints)
+        except Rejected as exc:
+            if not (nominal and op == 'depth_scene' and str(exc) == 'no_joints'):
+                raise
+            frame, _, _, depth = self.snapshot(camera, False)
+            geometry = local_tabletop(frame, depth, self.arm.d435i_optical)
+            data.update(depth=geometry, targets=[], revision='')
+            self.annotate(response, frame)
+            return
+        if nominal:
+            size = frame.shape[1::-1]
+            lens = checked_lens(size, depth.intrinsic, depth.distortion)
+            if initial:
+                session.nominal_lens = lens
+            else:
+                require(session.nominal_lens is not None, 'expired')
+                match_lens(lens, session.nominal_lens)
+            cal = self.nominal_calibration(size, lens)
         if depth is not None:
-            measured = self.depth_scene(frame, stamp, depth, cal, angles, initial or op == 'plan')
+            try:
+                measured = self.depth_scene(frame, stamp, depth, cal, angles, initial or op == 'plan')
+            except Rejected as exc:
+                if not (nominal and op == 'depth_scene' and str(exc) in
+                        ('depth_plane', 'depth_sparse', 'look_down', 'depth_table', 'uncertain')):
+                    raise
+                session.invalidate()
+                geometry = urdf_preview(frame, depth, cal, self.arm.fk(angles), str(exc))
+                data.update(depth=geometry, targets=[], revision='')
+                self.annotate(response, frame)
+                return
             cal, preview = measured.cal, measured.preview
             targets = measured.targets if block is None else measured.matching(block)
             if initial:
@@ -493,6 +606,8 @@ class WristService:
                 measured.compare(session.depth_targets)
             if measured.geometry:
                 data['depth'] = measured.geometry
+                if nominal:
+                    data['depth'].update(mount='urdf', preview_only=False)
         else:
             targets, preview = detect(frame, cal, self.arm.fk(angles), block)
         if initial or op == 'plan':
@@ -515,6 +630,16 @@ class WristService:
                 session.targets = [matches[0]]
             else:
                 require(session.plan and np.max(abs(angles - session.plan['start'])) < .005, 'moved')
+                if nominal:
+                    # Check the independently measured centre at both execution
+                    # gates. Never turn a nominal camera transform into a profile.
+                    reference = tuple(req.reference_xy_mm)
+                    require(len(reference) == 2 and (op == 'confirm' or reference == session.reference),
+                            'urdf_reference')
+                    for part in (target, matches[0]):
+                        error = np.array([part['x'], part['y'], part['table_z']])*1000 - (*reference, 0.)
+                        require(np.linalg.norm(error) <= VERIFY_MM, 'urdf_reference')
+                    session.reference = reference
                 # Execute exactly the reviewed path. No automatic re-planning.
                 require(self.hub.get_clock().now().nanoseconds*1e-9 - stamp < .5, 'frame')
             data['plan'] = session.plan

@@ -1,6 +1,7 @@
 """Read-only RS kinematics. Do not call the controller's target-setting IK service."""
 import hashlib
 import math
+from functools import cached_property
 from pathlib import Path
 
 import numpy as np
@@ -56,6 +57,50 @@ class Arm:
         pin.framesForwardKinematics(self.model, self.data, self.qpos(angles))
         return self.data.oMf[self.frame].homogeneous.copy()
 
+    @cached_property
+    def _d435i_mount(self):
+        """Use the same fixed model for the optical transform and the housing."""
+        import pinocchio as pin
+
+        path = self.share / 'RS/cameras/urdf/d435i.urdf'
+        require(path.is_file(), 'urdf_camera')
+        model = pin.buildModelFromUrdf(str(path))
+        root = model.getFrameId('gripper_end')
+        optical = model.getFrameId('camera_color_optical_frame')
+        require(model.nq == 0 and max(root, optical) < model.nframes, 'urdf_camera')
+        root_inv = model.frames[root].placement.inverse()
+        return model, path, root_inv, (root_inv * model.frames[optical].placement).homogeneous.copy()
+
+    @property
+    def d435i_optical(self):
+        """Fixed gripper_end_T_colour, in ROS optical axes, from the mount URDF."""
+        return self._d435i_mount[3]
+
+    @cached_property
+    def _d435i_geometry(self):
+        """Check the D435i housing against the whole arm and the measured table."""
+        import pinocchio as pin
+
+        if self.geometry is None:
+            self.load_geometry()
+        model, path, root_inv, _ = self._d435i_mount
+        camera = pin.buildGeomFromUrdf(model, str(path), pin.GeometryType.COLLISION)
+        require(len(camera.geometryObjects) > 0, 'urdf_camera')
+        tip = self.model.frames[self.frame]
+        geom = pin.GeometryModel(self.geometry)
+        boxes = list(self.boxes)
+        for body in camera.geometryObjects:
+            item = body.copy()
+            item.parentJoint, item.parentFrame = tip.parentJoint, self.frame
+            item.placement = tip.placement * root_inv * body.placement
+            index = geom.addGeometryObject(item)
+            for other in range(len(self.geometry.geometryObjects)):
+                geom.addCollisionPair(pin.CollisionPair(other, index))
+            item.geometry.computeLocalAABB()
+            aabb = item.geometry.aabb_local
+            boxes.append((index, (aabb.min_ + aabb.max_)/2, (aabb.max_ - aabb.min_)/2))
+        return geom, geom.createData(), boxes
+
     def inverse(self, start, target):
         import pinocchio as pin
         from scipy.optimize import least_squares
@@ -97,13 +142,15 @@ class Arm:
 
         if self.geometry is None:
             self.load_geometry()
+        geometry, data, boxes = self.geometry, self.geom_data, self.boxes
+        if cal.metrics.get('source') == 'urdf':
+            geometry, data, boxes = self._d435i_geometry
         q = self.qpos(angles, gap)
-        require(not pin.computeCollisions(self.model, self.data, self.geometry,
-                                         self.geom_data, q, True), 'collision')
+        require(not pin.computeCollisions(self.model, self.data, geometry, data, q, True), 'collision')
         normal = -cal.base_board[:3, 2]
         center = cal.base_board[:3, 3]
-        for i, offset, half in self.boxes:
-            pose = self.geom_data.oMg[i]
+        for i, offset, half in boxes:
+            pose = data.oMg[i]
             distance = normal @ (pose.act(offset) - center) + cal.board_height_mm/1000
             projection = np.abs(normal @ pose.rotation) @ half
             require(distance - projection >= clearance, 'clearance')

@@ -4,6 +4,7 @@ All browser traffic is intercepted. The camera, joint samples, controller and
 WebSocket live in memory. The page calls the real vision callback, not ROS.
 """
 import argparse
+from dataclasses import replace
 from base64 import b64encode
 import json
 from pathlib import Path
@@ -64,11 +65,11 @@ window.WebSocket = class extends EventTarget {
       if (path === ns + 'gripper/state') msg = { position: rig.width*50, velocity: 0,
         status_code: rig.gripperFault ? 1 : 0 };
       if (path === ns + 'arm_status' && !rig.pauseStatus) msg = { enabled: !!rig.enabled, mode: 'mit',
-        state_machine: rig.gravity ? 'GRAVITY_COMP' : 'IDLE', control_loop_active: true,
+        state_machine: rig.gravity ? 'GRAVITY_COMP' : rig.travelling ? 'TRAJ_RUNNING' : 'IDLE', control_loop_active: true,
         error_codes: [], per_joint_status_code: rig.fault ? [0,0,0,0,0,1] :
           rig.base64Status ? 'AAAAAAAA' : [0,0,0,0,0,0] };
       // The real controller sends ArmStatus on changes and service calls.
-      if (window.mockGravity && msg && path === ns + 'arm_status') {
+      if ((window.mockGravity || window.mockSweep) && msg && path === ns + 'arm_status') {
         const status = JSON.stringify(msg);
         if (this.lastStatus === status) continue;
         this.lastStatus = status;
@@ -89,6 +90,13 @@ window.WebSocket = class extends EventTarget {
           await new Promise(resolve => rig.finishSample = resolve);
         }
         values = await wrist(v.args, rig.q, rig.placed, window.cameraOnly);
+        if (window.mockSweep && values.success) {
+          if (v.args.operation === 'sweep_preview') rig.route = JSON.parse(values.data_json).route;
+          if (v.args.operation === 'sweep_capture') {
+            (rig.captures ??= []).push(v.args.target_index);
+            if (rig.delayView === v.args.target_index) await new Promise(resolve => rig.reply = resolve);
+          }
+        }
         if (rig.legacy && values.success) {
           const data = JSON.parse(values.data_json);
           delete data.sample_revision;
@@ -101,6 +109,10 @@ window.WebSocket = class extends EventTarget {
         }
       } else if (window.mockGravity && v.service === '/rosapi/services') {
         values.services = ['start', 'status', 'stop'].map(op => ns + 'gravity_compensation/' + op);
+      } else if (window.mockSweep && v.service === '/rosapi/services') {
+        values.services = [ns + 'gripper/assist/status'];
+      } else if (window.mockSweep && v.service === ns + 'gripper/assist/status') {
+        values = { success: false, message: 'gripper position hold active' };
       } else if (v.service === ns + 'gravity_compensation/status') {
         this.lastStatus = null;
         values = { success: rig.gravity };
@@ -116,9 +128,19 @@ window.WebSocket = class extends EventTarget {
       this.receive({ op: 'service_response', id, result: true, values });
     } else if (v.op === 'send_action_goal') {
       if (v.action !== ns + 'follow_joint_trajectory') rig.errors.push(v.action);
+      if (rig.holdMotion) {
+        rig.travelling = id;
+        this.feedback();
+        return;
+      }
       rig.q = v.args.trajectory.points.at(-1).positions;
       rig.actions.push(rig.q);
       this.receive({ op: 'action_result', result: true, id, status: 4, values: {error_code: 0} });
+    } else if (v.op === 'cancel_action_goal' && id === rig.travelling) {
+      rig.cancelled = id;
+      rig.travelling = null;
+      this.feedback();
+      this.receive({ op: 'action_result', result: false, id, status: 5, values: {error_code: -1} });
     } else if (v.op === 'publish') {
       if (v.topic !== ns + 'gripper/cmd/mit') rig.errors.push(v.topic);
       const goal = v.msg.pos / 50;
@@ -334,11 +356,132 @@ def check_gravity(page, rig, open_vision):
     assert not page.evaluate('rig.errors')
 
 
+def check_sweep(page, rig):
+    """Five real ray-cast views, with only the in-memory transport moving."""
+    preview = page.locator('#he-sweep-preview')
+    start = page.locator('#he-sweep-start')
+    stop = page.locator('#he-sweep-stop')
+    ack = page.locator('#he-sweep-ack')
+    progress = page.locator('#he-sweep-progress')
+    views = page.locator('#he-sweep-views button')
+    stats = page.locator('#he-depth-stats')
+
+    def review():
+        preview.click()
+        expect(ack).to_be_visible(timeout=15000)
+        expect(ack).not_to_be_checked()
+        expect(start).to_be_disabled()
+        expect(progress).to_contain_text('0 / 5')
+
+    def begin():
+        review()
+        ack.check()
+        expect(start).to_be_enabled()
+        start.click()
+        expect(stop).to_be_visible()
+        expect(page.locator('#he-scan')).to_be_disabled()
+        expect(page.locator('#he-mount')).to_be_disabled()
+
+    # A tilted or raised scene can have a high scan route without ever
+    # qualifying as a grasp observation. Preview needs no motion grant.
+    rig.table = .025
+    page.select_option('#he-mount', 'urdf')
+    page.evaluate('rig.q = [0, .001, .008, .01, 0, -.05]')
+    preview.click()
+    expect(page.locator('#he-sweep-message')).to_contain_text('调整起点')
+    expect(start).to_be_hidden()
+    page.evaluate('q => { rig.q = q; }', VIEW.tolist())
+    review()
+    expect(ack).to_be_disabled()
+    assert page.evaluate('rig.calls.at(-1)') == 'sweep_preview'
+    assert not page.evaluate('rig.actions.length + rig.fingers.length + rig.gravityCommands.length')
+    page.click('#he-clear')
+    page.click('#tab-control')
+    page.evaluate('rig.enabled = true')
+    page.check('#ros-control-enable')
+    page.click('#tab-vision')
+
+    # Expiry after the user has reviewed the route must fail before leaving
+    # the centre. No trial run or automatic retry may be sent.
+    review()
+    ack.check()
+    expect(start).to_be_enabled()
+    for session in rig.service.sessions.values():
+        if session.sweep:
+            session.sweep.deadline = 0.
+    start.click()
+    page.wait_for_function("rig.calls.includes('sweep_capture')")
+    expect(stop).to_be_hidden()
+    assert not page.evaluate('rig.actions.length')
+
+    # A gripper fault in flight must cancel that exact goal. No subsequent
+    # frame, motion, or jaw command should be requested after cancellation.
+    page.evaluate('rig.holdMotion = true')
+    begin()
+    page.wait_for_function('!!rig.travelling')
+    moving_id = page.evaluate('rig.travelling')
+    page.evaluate('rig.gripperFault = true')
+    expect(stop).to_be_hidden()
+    assert page.evaluate('rig.cancelled') == moving_id
+    assert page.evaluate('rig.captures') == [0]
+    assert not page.evaluate('rig.actions.length + rig.fingers.length')
+    page.evaluate('rig.gripperFault = rig.holdMotion = false; rig.captures = []')
+
+    # Hold the first side view's successful response. A late response after
+    # Stop must not send even a single return-to-centre command.
+    page.evaluate('rig.delayView = 1')
+    begin()
+    page.wait_for_function('typeof rig.reply === "function"', timeout=15000)
+    expect(progress).to_contain_text('1 / 5')
+    stop.click()
+    page.evaluate('rig.reply(); delete rig.delayView')
+    expect(stop).to_be_hidden()
+    expect(preview).to_be_enabled()
+    assert page.evaluate('rig.actions') == [page.evaluate('rig.route[1]')]
+    assert page.evaluate('rig.captures') == [0, 1]
+
+    # Reposition the simulated arm by hand and start an entirely new sweep.
+    page.evaluate('q => { rig.q = q; rig.actions = []; rig.captures = []; }', VIEW.tolist())
+    begin()
+    expect(progress).to_contain_text('5 / 5', timeout=32000)
+    expect(stop).to_be_hidden(timeout=12000)
+    route = page.evaluate('rig.route')
+    assert page.evaluate('rig.actions') == [route[i] for i in (1, 0, 2, 0, 3, 0, 4, 0)]
+    assert page.evaluate('rig.captures') == list(range(5))
+    expect(views).to_have_count(6)
+    expect(page.locator('#he-local-cloud')).to_be_visible()
+    expect(page.locator('#he-plan')).to_be_disabled()
+    expect(page.locator('#he-depth-plan')).to_be_hidden()
+    expect(stats).to_contain_text('仅供查看')
+    combined = stats.inner_text()
+    for index in range(1, 6):
+        views.nth(index).click()
+        expect(stats).to_contain_text('仅供查看')
+        assert stats.inner_text() != combined
+    views.first.click()
+    expect(stats).to_have_text(combined)
+    for width, height, lang, theme in [(320, 667, 'en', 'dark'), (1440, 960, 'zh', 'light')]:
+        page.set_viewport_size({'width': width, 'height': height})
+        page.evaluate('([l,t]) => {rebotI18n.setLang(l);document.documentElement.dataset.theme=t}', [lang, theme])
+        views.last.click()
+        assert page.locator('#he-depth').evaluate('el => el.scrollWidth <= el.clientWidth + 1')
+        assert page.locator('#he-sweep-views').evaluate('el => el.scrollWidth <= el.clientWidth + 1')
+    page.click('#he-clear')
+    expect(page.locator('#he-sweep-views')).to_be_hidden()
+    expect(page.locator('#he-local')).to_be_hidden()
+    assert not page.evaluate('rig.fingers.length + rig.gravityCommands.length + rig.errors.length')
+    assert not list(rig.service.profiles.root.glob('*.json'))
+
+
 def check(browser, root, camera='rgb'):
     arm = Arm()
     rgbd = camera != 'rgb'
     fixed = camera == 'fixed'
     rig = DepthRig(arm, root, fixed=fixed) if rgbd else Rig(arm, root)
+    if camera in ('urdf', 'sweep'):
+        rig.service.profiles.path(rig.camera.device.key).unlink()
+        rig.cal = replace(rig.cal, tcp_camera=arm.d435i_optical)
+        rig.objects = [(BLOCKS[0], START[0])]
     if fixed:
         rig.service.profiles.path(rig.camera.device.key).unlink()
         rig.board = True
@@ -356,6 +499,7 @@ def check(browser, root, camera='rgb'):
             errors.append(path)
         assets = {'/index.html', '/css/rebot-sim.css', '/css/wrist-vision.css', '/js/i18n.js',
                   '/js/ros/rebot-ros-client.js', '/js/ros/rebot-ros-ui.js', '/js/ros/rebot-wrist-vision.js',
+                  '/js/ros/rebot-table-view.js',
                   '/js/control-mode.js', '/js/rebot-llm.js', '/js/rebot-arm-commands.js',
                   '/js/rebot-arm-chat.js', '/js/rebot-arm-plan.js'}
         if path in assets:
@@ -373,6 +517,12 @@ def check(browser, root, camera='rgb'):
             for i in range(placed):
                 rig.objects[i] = (BLOCKS[i], DEST[i])
         rig.capture(np.array(q))
+        if camera == 'sweep':
+            # Rig.capture supplies the six joints. Match each image to the
+            # same two-finger opening as the browser's encoder feedback.
+            rows = rig.service.feedback.rows
+            for i, (stamp, angles, _) in enumerate(rows):
+                rows[i] = (stamp, angles, .098)
         if camera_only:
             rig.service.feedback.rows.clear()
         out = rig.service.handle(req, WristVision.Response())
@@ -382,6 +532,7 @@ def check(browser, root, camera='rgb'):
     page.route('**/*', serve)
     page.add_init_script('window.mockDepth = ' + json.dumps(rgbd) + ';' +
                          'window.mockGravity = ' + json.dumps(camera == 'gravity') + ';' +
+                         'window.mockSweep = ' + json.dumps(camera == 'sweep') + ';' +
                          'window.cameraOnly = ' + json.dumps(fixed) + ';' +
                          SOCKET.replace('VIEW', json.dumps(VIEW.tolist())))
 
@@ -397,6 +548,115 @@ def check(browser, root, camera='rgb'):
 
     page.goto('http://offline.test/index.html')
     open_vision()
+    if camera == 'sweep':
+        check_sweep(page, rig)
+        assert not errors, errors
+        page.close()
+        return
+    if camera == 'urdf':
+        page.select_option('#he-mount', 'urdf')
+        expect(page.locator('#he-calibration')).to_be_hidden()
+        expect(page.locator('#he-storage')).to_be_hidden()
+        page.evaluate('window.cameraOnly = true')
+        page.click('#he-scan')
+        expect(page.locator('#he-local')).to_be_visible()
+        expect(page.locator('#he-depth-message')).to_contain_text('局部点云')
+        expect(page.locator('#he-plan')).to_be_disabled()
+        page.click('#he-top')
+        canvas = page.locator('#he-local-cloud')
+        def painted():
+            return canvas.evaluate('''async el => {
+                await new Promise(requestAnimationFrame);
+                return el.toDataURL().length;
+            }''')
+        top = painted()
+        page.click('#he-side')
+        assert top > 2000 and top != painted()
+        small = canvas.bounding_box()['width']
+        page.click('#he-enlarge')
+        expect(page.locator('#he-local-dialog')).to_be_visible()
+        expect(canvas).to_be_focused()
+        assert canvas.bounding_box()['width'] > small
+        enlarged = painted()
+        page.keyboard.press('ArrowRight')
+        assert painted() != enlarged
+        rotated = painted()
+        canvas.hover()
+        page.mouse.wheel(0, -120)
+        page.wait_for_function('n => document.getElementById("he-local-cloud").toDataURL().length !== n',
+                               arg=rotated)
+        page.keyboard.press('Escape')
+        expect(page.locator('#he-local-dialog')).to_be_hidden()
+        expect(page.locator('#he-enlarge')).to_be_focused()
+        for width, height, lang, theme in [(320, 667, 'en', 'dark'), (390, 844, 'zh', 'light')]:
+            page.set_viewport_size({'width': width, 'height': height})
+            page.evaluate('([l,t]) => {rebotI18n.setLang(l);document.documentElement.dataset.theme=t}', [lang, theme])
+            page.click('#he-angle')
+            assert page.locator('#he-depth').evaluate('el => el.scrollWidth <= el.clientWidth + 1')
+            page.click('#he-enlarge')
+            assert page.locator('#he-local-dialog').evaluate('el => el.scrollWidth <= el.clientWidth + 1')
+            page.click('#he-local-close')
+        page.set_viewport_size({'width': 1440, 'height': 960})
+        page.click('#he-clear')
+        expect(page.locator('#he-local')).to_be_hidden()
+        rig.modify = lambda rgb, pair: pair.metres.fill(1.1)
+        page.click('#he-scan')
+        expect(page.locator('#he-depth-message')).to_contain_text('相机点云')
+        expect(page.locator('#he-local')).to_be_visible()
+        expect(page.locator('#he-plan')).to_be_disabled()
+        assert painted() > 2000
+        rig.modify = None
+        page.evaluate('window.cameraOnly = false')
+        rig.table = .025
+        page.click('#he-scan')
+        expect(page.locator('#he-depth-stats')).to_contain_text('仅供查看')
+        expect(page.locator('#he-plan')).to_be_disabled()
+        rig.table = 0.
+        page.click('#he-scan')
+        expect(page.locator('#he-depth-plan')).to_be_enabled()
+        page.click('#he-depth-plan')
+        expect(page.locator('#he-reference')).to_be_visible(timeout=20000)
+        page.check('#he-ack')
+        expect(page.locator('#he-pick')).to_be_disabled()
+        page.fill('#he-ref-x', '213')
+        page.fill('#he-ref-y', '-120')
+        expect(page.locator('#he-ack')).not_to_be_checked()
+        page.check('#he-ack')
+        expect(page.locator('#he-pick')).to_be_enabled()
+        page.click('#he-pick')
+        expect(page.locator('#he-message')).to_contain_text('控制')
+        page.select_option('#he-mount', 'wrist')
+        expect(page.locator('#he-review')).to_be_hidden()
+        expect(page.locator('#he-scan')).to_be_disabled()
+        assert not page.evaluate('rig.actions.length + rig.fingers.length + rig.gravityCommands.length')
+        # Enable only the in-memory feedback simulator above. A bad reference
+        # must stop before even the first simulated jaw command.
+        page.click('#tab-control')
+        page.evaluate('rig.enabled = true')
+        page.check('#ros-control-enable')
+        page.click('#tab-vision')
+        page.select_option('#he-mount', 'urdf')
+        for x in ('230', '213'):
+            page.click('#he-scan')
+            page.click('#he-depth-plan')
+            expect(page.locator('#he-review')).to_be_visible(timeout=15000)
+            expect(page.locator('#he-ref-x')).to_have_value('')
+            page.fill('#he-ref-x', x)
+            page.fill('#he-ref-y', '-120')
+            page.check('#he-ack')
+            page.click('#he-pick')
+            if x == '230':
+                expect(page.locator('#he-message')).to_contain_text('实测位置与估计值不符')
+                assert not page.evaluate('rig.actions.length + rig.fingers.length')
+            else:
+                expect(page.locator('#he-message')).to_contain_text('已完成抬升', timeout=15000)
+                assert page.evaluate('rig.calls.slice(-2)') == ['confirm', 'recheck']
+                assert page.evaluate('rig.actions.length') == 3
+                assert not page.evaluate('rig.errors.length + rig.gravityCommands.length')
+        assert not list(rig.service.profiles.root.glob('*.json'))
+        assert not errors, errors
+        page.close()
+        return
     if camera == 'gravity':
         check_gravity(page, rig, open_vision)
         assert not errors, errors
@@ -680,13 +940,17 @@ def check(browser, root, camera='rgb'):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
-    parser.add_argument('--camera', choices=['rgb', 'wrist', 'fixed', 'gravity'], default='rgb')
+    parser.add_argument('--camera', choices=['rgb', 'wrist', 'fixed', 'gravity', 'urdf', 'sweep'], default='rgb')
     args = parser.parse_args()
     with sync_playwright() as playwright, TemporaryDirectory() as folder:
         chromium = playwright.chromium.launch()
         check(chromium, Path(folder), args.camera)
         chromium.close()
-        if args.camera == 'gravity':
+        if args.camera == 'sweep':
+            print('Offline five-view sweep, expiry, cancellation and read-only cloud comparison passed.')
+        elif args.camera == 'urdf':
+            print('Offline URDF scan, camera-only view, reference gates and simulated pick passed.')
+        elif args.camera == 'gravity':
             print('Offline gravity compensation, Space capture and sample recovery passed.')
         else:
             print(f'{args.camera}: Offline teaching, preview, command and verified placements passed.')

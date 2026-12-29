@@ -6,7 +6,7 @@ from uuid import uuid4
 
 import numpy as np
 
-from .calibration import MAX_SAMPLES, PATTERN, Rejected, Sample, distinct, require
+from .calibration import MAX_SAMPLES, PATTERN, Rejected, Sample, checked_lens, distinct, require
 from .storage import atomic_json
 
 
@@ -29,6 +29,7 @@ class WristSamples:
         self.model = model
         self.samples = []
         self.board = ()
+        self.lens = None
         self.revision = 'empty'
         self.invalid = False
         try:
@@ -71,29 +72,39 @@ class WristSamples:
                     and np.all((pixels > 6) & (pixels < np.array(size)-6)), 'samples_invalid')
             distinct(samples, pose)
             samples.append(Sample(pose, pixels))
+        # Legacy snapshots have no colour model. Use the matching camera's
+        # current SDK model at solve time, without rewriting them on load.
+        if 'colour_lens' in doc:
+            model = doc['colour_lens']
+            self.lens = checked_lens(size, model['intrinsic'], model['distortion'], 'samples_invalid')
         self.samples = samples
         self.board = (size, square, height)
         self.revision = doc['revision']
 
-    def save(self, samples, board=()):
+    def save(self, samples, board=(), *, lens=None):
         """Commit first. A failed write must not advance the displayed count."""
         revision = uuid4().hex if samples else 'empty'
         try:
             if samples:
                 size, square, height = board
-                atomic_json(self.path, {
+                doc = {
                     'schema': 1, 'device': self.device, 'model': self.model, 'mount': 'wrist',
                     'pattern': PATTERN, 'revision': revision,
                     'saved_at': datetime.now(timezone.utc).isoformat(),
                     'size': size, 'square_mm': square, 'board_height_mm': height,
                     'samples': [{'base_tcp': s.base_tcp.tolist(), 'pixels': s.pixels.tolist()}
                                 for s in samples],
-                })
+                }
+                if lens is not None:
+                    k, d = checked_lens(size, *lens)
+                    doc['colour_lens'] = dict(intrinsic=k.tolist(), distortion=d.tolist())
+                atomic_json(self.path, doc)
             else:
                 self.path.unlink(missing_ok=True)
         except (OSError, ValueError) as exc:
             raise Rejected('samples_io') from exc
         self.samples = samples
         self.board = board if samples else ()
+        self.lens = lens if samples else None
         self.revision = revision
         self.invalid = False

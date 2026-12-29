@@ -592,7 +592,8 @@
     if (!hardwareFeedbackDriven || cloud?.format !== 'xyz16le-rgb8-mm' ||
         !Number.isInteger(cloud.count) || cloud.count < 1 || cloud.count > 19200 ||
         typeof cloud.data !== 'string' || cloud.data.length !== cloud.count*12 ||
-        !Array.isArray(depth.rim) || depth.rim.length < 3 || depth.rim.length > 256 ||
+        !Array.isArray(depth.rim) || depth.rim.length > 256 ||
+        (depth.rim.length < 3 && !(depth.preview_only && depth.mount === 'urdf' && !depth.rim.length)) ||
         !depth.rim.every(p => Array.isArray(p) && p.length === 3 && p.every(Number.isFinite))) return;
     let binary;
     try { binary = atob(cloud.data); } catch { return; }
@@ -617,12 +618,15 @@
     }));
     points.name = 'rgbd-points';
     const rim = depth.rim.map(([x, y, z]) => new THREE.Vector3(x, z+.001, -y));
-    const outline = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(rim),
-      new THREE.LineBasicMaterial({ color: 0x169787, toneMapped: false }));
-    outline.name = 'rgbd-table';
     depthSnapshot = new THREE.Group();
     depthSnapshot.name = 'rgbd-scene';
-    depthSnapshot.add(points, outline);
+    depthSnapshot.add(points);
+    if (rim.length) {
+      const outline = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(rim),
+        new THREE.LineBasicMaterial({ color: depth.preview_only ? 0xe4a240 : 0x169787, toneMapped: false }));
+      outline.name = 'rgbd-table';
+      depthSnapshot.add(outline);
+    }
     const triangles = depthTriangles(cloud, positions);
     if (triangles.length) {
       const surface = new THREE.Group();
