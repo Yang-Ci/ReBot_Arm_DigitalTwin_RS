@@ -12,7 +12,14 @@ from .motion_profiles import (
     advance_jerk_limited_reference_over_elapsed,
     advance_velocity_limited_reference,
 )
-from .leader_policy import TeleopLease, finite_vector
+from .leader_policy import (
+    DIRECT_FEEDBACK_TIMEOUT_S,
+    JOINT_NAMES,
+    TeleopLease,
+    finite_vector,
+    validate_follow_speed,
+)
+from .leader_response import LeaderVelocityAssist
 
 _TELEOP_BLOCKED_METHODS = {
     "hold_current_position", "set_joint_position_target", "update_trajectory_reference",
@@ -59,6 +66,8 @@ class HardwareManager:
     ) -> None:
         self._cmd_lock = threading.RLock()
         self._teleop_lease = TeleopLease()
+        self._leader_assist = None
+        self._direct_feedback = None
         self._feedback_refreshed_at = 0.0
         hardware_config_path, hardware_data = resolve_hardware_config(
             hardware_config,
@@ -121,6 +130,12 @@ class HardwareManager:
             if self.has_gripper and self._gripper_group.joint_names
             else ""
         )
+        # MotorBridge get_state() for RobStride reads its native RX cache.
+        # Never call it on an unknown vendor in the timing-critical sender.
+        self._direct_motor_ids = {
+            joint.name: joint.motor_id for joint in self._robot._all_joints
+            if joint.vendor == "robstride"
+        }
         self._gripper_mit_kp = (
             np.array(getattr(self._gripper_group, "_mit_kp"), dtype=np.float64)
             if self.has_gripper
@@ -187,6 +202,7 @@ class HardwareManager:
         self._enabled = False
         self._control_output_enabled = False
         self._state_machine = "IDLE"
+        self._assistant_axes = None
         self._error_codes: list[str] = []
         self._gravity_comp_active = False
         self._gravity_comp_q_target: np.ndarray | None = None
@@ -253,6 +269,10 @@ class HardwareManager:
         return self._state_machine
 
     @property
+    def assistant_active(self) -> bool:
+        return getattr(self, "_assistant_axes", None) is not None
+
+    @property
     def error_codes(self) -> list[str]:
         return list(self._error_codes)
 
@@ -283,6 +303,8 @@ class HardwareManager:
             "SAFE_HOMING",
         ):
             raise ValueError(f"unsupported state machine value: {state}")
+        if state != "TRAJ_RUNNING" and self.assistant_active:
+            self._release_assistant_locked(success=False)
         self._state_machine = state
 
     # ------------------------------------------------------------------
@@ -340,6 +362,9 @@ class HardwareManager:
         request_feedback: bool = True,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         if not request_feedback:
+            direct = getattr(self, "_direct_feedback", None)
+            if direct is not None:
+                return tuple(values[:len(self.joint_names)].copy() for values in direct)
             return (
                 self._cached_arm_position.copy(),
                 self._cached_arm_velocity.copy(),
@@ -347,16 +372,22 @@ class HardwareManager:
             )
         pos, vel, torq = self._robot_get_state(request_feedback=request_feedback)
         n = len(self.joint_names)
+        # Keep the last complete hold pose and its original timestamp on a
+        # malformed poll. Invalid positions must never become a hold target.
+        pose = np.asarray(pos, dtype=np.float64)
+        count = n + int(self.has_gripper)
+        if pose.ndim != 1 or len(pose) < count or not np.all(np.isfinite(pose[:count])):
+            raise RuntimeError("missing or non-finite follower position feedback")
         # Replace complete arrays atomically so the control thread can take a
         # lock-free snapshot while ROS performs the slower hardware refresh.
-        self._cached_arm_position = np.array(pos[:n], dtype=np.float64, copy=True)
+        self._cached_arm_position = pose[:n].copy()
         self._cached_arm_velocity = np.array(vel[:n], dtype=np.float64, copy=True)
         self._cached_arm_torque = np.array(torq[:n], dtype=np.float64, copy=True)
-        self._feedback_refreshed_at = time.monotonic()
-        if self.has_gripper and len(pos) > n:
-            self._cached_gripper_position = float(pos[n])
+        if self.has_gripper:
+            self._cached_gripper_position = float(pose[n])
             self._cached_gripper_velocity = float(vel[n])
             self._cached_gripper_torque = float(torq[n])
+        self._feedback_refreshed_at = time.monotonic()
         return (
             self._cached_arm_position.copy(),
             self._cached_arm_velocity.copy(),
@@ -640,6 +671,90 @@ class HardwareManager:
         self._mit_stream_acceleration.fill(0.0)
         self._endpos_ctrl._qd_target[:] = 0.0
         self.set_state_machine("TRAJ_RUNNING")
+
+    def _assistant_measurement(self):
+        if (not self.enabled or not self.control_loop_active or not self._control_output_enabled
+                or self.teleop_owned or self._gravity_comp_active or self._gripper_assist_active
+                or self._error_codes or self.mode not in ("mit", "pos_vel") or not self.has_gripper
+                or self._gripper_group.mode != "mit"):
+            raise RuntimeError("unavailable")
+        if time.monotonic() - self._feedback_refreshed_at > 0.30:
+            raise RuntimeError("stale")
+        # The SDK's bulk poll can supply zeroes for a missing motor. Check
+        # every native RS reply, including IDs and fault bits, without CAN I/O.
+        q, v, _ = self._read_direct_feedback()
+        bounds = np.array([*self.teleop_limits, (0., 5.)])
+        slack = np.array([.008]*6 + [.075])
+        if np.any(q < bounds[:, 0] - slack) or np.any(q > bounds[:, 1] + slack):
+            raise RuntimeError("tracking")
+        return q, v
+
+    @_locked
+    def assistant_begin(self, axes, start):
+        """Acquire an already enabled, stationary RS without changing modes."""
+        self._require_idle("assistant")
+        q, v = self._assistant_measurement()
+        ctrl = self._endpos_ctrl
+        if (self.motion_active() or np.max(np.abs(v[:6])) > .12 or abs(v[6]) > .2
+                or np.max(np.abs(ctrl._qd_target)) > .03
+                or np.max(np.abs(ctrl._q_target - q[:6])) > .10
+                or (self._mit_stream_target is not None and
+                    np.max(np.abs(self._mit_stream_target - ctrl._q_target)) > .002)
+                or (self._mit_gripper_target is not None and
+                    abs(self._mit_gripper_target - ctrl._gripper_target) > .01)
+                or np.any(np.abs(q[axes] - start) > np.array([.008]*6 + [.075])[axes])):
+            raise RuntimeError("moved")
+        # Do not re-enable motors or start a loop on behalf of a text command.
+        self._mit_stream_target = None
+        self._lowlevel_pos_target = None
+        self._mit_stream_velocity.fill(0.)
+        self._mit_stream_acceleration.fill(0.)
+        self._endpos_ctrl._qd_target[:] = 0.
+        self._assistant_axes = axes
+        self._assistant_hold = q
+        self.set_state_machine("TRAJ_RUNNING")
+
+    @_locked
+    def assistant_step(self, axes, target, speed):
+        # The exact list is the ownership handle. Delayed cleanup from a
+        # preempted request cannot affect a new trajectory or safe home.
+        if self._assistant_axes is not axes or self.state_machine != "TRAJ_RUNNING":
+            raise RuntimeError("preempted")
+        q, v = self._assistant_measurement()
+        self._assistant_hold = q
+        if np.any(np.abs(target - q[axes]) > np.array([.10]*6 + [.32])[axes]):
+            raise RuntimeError("tracking")
+        if 0 in axes:
+            self.update_trajectory_reference(target[:6], speed[:6])
+        if 6 in axes:
+            self._mit_gripper_target = float(target[-1])
+            self._mit_gripper_vlim = 1.0
+            self._gripper_target_position = None
+        return q[axes], v[axes]
+
+    @_locked
+    def assistant_finish(self, axes, success):
+        if self._assistant_axes is not axes:
+            return
+        self._release_assistant_locked(success)
+        self.set_state_machine("IDLE")
+
+    def _release_assistant_locked(self, success):
+        axes, q = self._assistant_axes, self._assistant_hold
+        self._assistant_axes = self._assistant_hold = None
+        if not success:
+            try:
+                q, _ = self._assistant_measurement()
+            except Exception:
+                # A missing or faulted encoder must never replace the last
+                # verified hold point with a synthesized zero.
+                pass
+            if 0 in axes:
+                self._endpos_ctrl._q_target[:] = q[:6]
+                self._endpos_ctrl._qd_target[:] = 0.
+            if 6 in axes:
+                self._mit_gripper_target = None
+                self._endpos_ctrl._gripper_target = float(q[6])
 
     def move_to_pose_traj(
         self, x, y, z, roll, pitch, yaw, duration: float
@@ -1160,6 +1275,9 @@ class HardwareManager:
             self._get_arm_state(request_feedback=True)
         pos = self._cached_gripper_position
         vel = self._cached_gripper_velocity
+        direct = getattr(self, "_direct_feedback", None)
+        if not request_feedback and direct is not None:
+            pos, vel = direct[0][-1], direct[1][-1]
         status = 0
         torque = self._cached_gripper_torque
         try:
@@ -1212,6 +1330,8 @@ class HardwareManager:
         self._gripper_target_position = None
 
     def _begin_gripper_command(self, *, allow_endpos: bool = False) -> None:
+        if self.assistant_active:
+            raise RuntimeError("assistant is moving")
         if not self._enabled:
             raise RuntimeError("rejecting gripper command while arm is disabled")
         if self._gravity_comp_active or self.state_machine == "GRAVITY_COMP":
@@ -1357,6 +1477,8 @@ class HardwareManager:
 
     @_locked
     def stop_motion(self) -> None:
+        if self.assistant_active:
+            self.set_state_machine("IDLE")
         self._endpos_ctrl._stop_send.set()
         if self._endpos_ctrl._send_thread is not None:
             self._endpos_ctrl._send_thread.join(timeout=5.0)
@@ -1366,12 +1488,31 @@ class HardwareManager:
     def motion_active(self) -> bool:
         return bool(self._endpos_ctrl._moving)
 
+    def _read_direct_feedback(self):
+        """Read existing MIT replies only. No CAN requests or parameter reads."""
+        states = []
+        names = self.joint_names
+        if self.has_gripper:
+            names.append(self._gripper_name)
+        for name in names:
+            motor_id = self._direct_motor_ids[name]
+            state = self._robot._motor_map[name].get_state()
+            if state is None or state.can_id != motor_id:
+                raise RuntimeError(f"missing follower feedback: {name}")
+            if state.status_code:
+                raise RuntimeError(f"follower motor fault: {name} ({state.status_code})")
+            states.append((state.pos, state.vel, state.torq))
+        values = np.asarray(states, dtype=np.float64)
+        if not np.all(np.isfinite(values)):
+            raise RuntimeError("invalid follower feedback")
+        return tuple(values.T)
+
     def _endpos_loop_cb(self, robot, dt: float) -> None:
         del dt
         if not self._cmd_lock.acquire(blocking=False):
             return
         try:
-            self._teleop_watchdog_locked()
+            self._teleop_watchdog_locked(sender_tick=True)
             if not self._control_output_enabled:
                 return
             leader_following = self.teleop_owned and not self._teleop_lease.paused
@@ -1382,7 +1523,14 @@ class HardwareManager:
                 self.state_machine == "LOWLEVEL_STREAMING"
                 and self._mit_stream_target is not None
             ):
-                if leader_following:
+                if leader_following and self._teleop_lease.direct:
+                    # No integration, prediction or discarded displacement.
+                    # Each tick takes the last validated six-axis sample as a
+                    # whole. This sender-clock derivative is diagnostic only.
+                    next_position = self._mit_stream_target
+                    next_velocity = (next_position - self._endpos_ctrl._q_target) / loop_dt
+                    next_acceleration = (next_velocity - self._mit_stream_velocity) / loop_dt
+                elif leader_following:
                     # Leader samples are already a hand-generated trajectory.
                     # The browser's attractor adds phase lag and a long tail
                     # after the leader stops; follow the latest target with
@@ -1430,17 +1578,22 @@ class HardwareManager:
                 # Gravity is feed-forward only; feedback remains the motor's
                 # MIT position/velocity loop.  Use the most recent measured
                 # pose without a CAN transaction in this timing-critical path.
-                tau_ff = self._gravity_comp_torque(
-                    self._cached_arm_position.copy()
-                )
+                direct = getattr(self, "_direct_feedback", None)
+                measured = (direct[0][:len(self.joint_names)] if direct is not None
+                            else self._cached_arm_position)
+                tau_ff = self._gravity_comp_torque(measured.copy())
+                velocity = self._endpos_ctrl._qd_target
+                if leader_following:
+                    # Never differentiate the 125 Hz position staircase for
+                    # MIT. Only the opt-in mode uses UART-clock feedforward.
+                    if self._teleop_lease.direct and self._leader_assist is not None and direct is not None:
+                        velocity = self._leader_assist.velocity(
+                            time.monotonic(), measured, direct[1][:len(measured)])
+                    else:
+                        velocity = np.zeros_like(velocity)
                 self._arm_group.send_mit(
                     self._endpos_ctrl._q_target,
-                    # Official RS teleoperation uses v_des=0. Differentiating
-                    # a 60 Hz position staircase at 125 Hz creates alternating
-                    # velocity pulses and Kd*v_des torque kicks. Reference
-                    # velocity remains available on the diagnostic topic.
-                    vel=(np.zeros_like(self._endpos_ctrl._qd_target) if leader_following
-                         else self._endpos_ctrl._qd_target),
+                    vel=velocity,
                     kp=(self._leader_mit_kp if leader_following
                         else getattr(self._arm_group, "_mit_kp")),
                     kd=(self._leader_mit_kd if leader_following
@@ -1470,7 +1623,7 @@ class HardwareManager:
         return bool(lease and lease.session_id)
 
     @_locked
-    def teleop_acquire(self):
+    def teleop_acquire(self, *, direct=False, enhanced=False):
         if self.teleop_owned:
             raise RuntimeError("leader control is already owned")
         if not self.enabled or self._arm_control_mode != "mit":
@@ -1479,13 +1632,21 @@ class HardwareManager:
             raise RuntimeError(f"follower is busy: {self.state_machine}; stop other motion first")
         if self.has_gripper and self._gripper_assist_active:
             raise RuntimeError("return gripper to position hold before starting leader")
-        if time.monotonic() - self._feedback_refreshed_at > 0.5:
+        if time.monotonic() - self._feedback_refreshed_at > (DIRECT_FEEDBACK_TIMEOUT_S if direct else 0.5):
             raise RuntimeError("follower feedback is stale")
+        assist = None
+        if enhanced:
+            models = {j.name: j.model for j in self._robot._all_joints if j.vendor == "robstride"}
+            if (not direct or tuple(self.joint_names) != JOINT_NAMES or
+                    [models.get(name) for name in JOINT_NAMES] != ["rs-06"] * 3 + ["rs-00"] * 3):
+                raise RuntimeError("enhanced follow requires an RS MIT follower")
+            assist = LeaderVelocityAssist(self._leader_mit_kp, self._leader_mit_kd, self.teleop_limits)
         self._hold_teleop_locked()
         self._begin_lowlevel_streaming("mit")
         if self.has_gripper:
             self._begin_gripper_lowlevel("mit")
-        session = self._teleop_lease.acquire()
+        session = self._teleop_lease.acquire(direct=direct)
+        self._leader_assist = assist
         self._mit_stream_target = self._cached_arm_position.copy()
         self._mit_stream_velocity.fill(0)
         self._mit_stream_acceleration.fill(0)
@@ -1511,8 +1672,10 @@ class HardwareManager:
         if self._teleop_watchdog_locked():
             raise RuntimeError("leader session timed out")
         self._teleop_lease.require(session)
-        if time.monotonic() - self._feedback_refreshed_at > 0.5:
+        timeout = DIRECT_FEEDBACK_TIMEOUT_S if self._teleop_lease.direct else 0.5
+        if time.monotonic() - self._feedback_refreshed_at > timeout:
             raise RuntimeError("follower feedback is stale")
+        self._hold_teleop_locked()
         self._teleop_lease.paused = False
         self._teleop_lease.last_sample = time.monotonic()
         self._teleop_lease.last_seq = -1
@@ -1521,6 +1684,10 @@ class HardwareManager:
     @_locked
     def teleop_stop(self, session, reason="stopped"):
         self._teleop_lease.require(session)
+        self._release_teleop_locked(reason)
+
+    def _release_teleop_locked(self, reason):
+        self._leader_assist = None
         self._hold_teleop_locked()
         self._teleop_lease.release(reason)
 
@@ -1534,13 +1701,10 @@ class HardwareManager:
         for value, (lo, hi) in zip(target, self.teleop_limits):
             if not lo <= value <= hi:
                 raise ValueError("leader target outside follower URDF limits")
-        if not np.isfinite(speed) or not 0.05 <= speed <= self.teleop_speed_max:
-            raise ValueError(
-                f"leader speed must be 0.05..{self.teleop_speed_max:g} rad/s"
-            )
+        direct = self._teleop_lease.direct
+        validate_follow_speed(speed, self.teleop_speed_max, direct=direct)
         if time.monotonic() - self._feedback_refreshed_at > 0.5:
-            self._hold_teleop_locked()
-            self._teleop_lease.release("follower feedback timed out")
+            self._release_teleop_locked("follower feedback timed out")
             raise RuntimeError("follower feedback timed out")
         if gripper is not None:
             if not self.has_gripper or not np.isfinite(gripper) or not (
@@ -1549,34 +1713,57 @@ class HardwareManager:
                 raise ValueError("invalid leader gripper target")
         self._teleop_lease.sample(session, seq, sampled_at)
         self._mit_stream_target = np.array(target)
-        self._mit_stream_vlim.fill(speed)
+        if direct and self._leader_assist is not None:
+            self._leader_assist.observe(seq, sampled_at, self._mit_stream_target)
+        if not direct:
+            self._mit_stream_vlim.fill(speed)
         if gripper is not None:
             self._mit_gripper_target = float(gripper)
-            self._mit_gripper_vlim = min(speed * 6, self._leader_gripper_velocity_limit)
+            # J7 has a separate 6:1 mapping and its own configured limit.
+            self._mit_gripper_vlim = (self._leader_gripper_velocity_limit if direct else
+                                      min(speed * 6, self._leader_gripper_velocity_limit))
         self.set_state_machine("LOWLEVEL_STREAMING")
 
     def _hold_teleop_locked(self):
         # No blocking CAN query in the periodic sender/watchdog. Discard every
         # old streaming target so neither J1-J6 nor J7 can resume it later.
         self._mit_stream_target = None
+        if self._leader_assist is not None:
+            self._leader_assist.reset()
         self._lowlevel_pos_target = None
         self._mit_stream_velocity.fill(0)
         self._mit_stream_acceleration.fill(0)
-        self._endpos_ctrl._q_target[:] = self._cached_arm_position
+        direct = getattr(self, "_direct_feedback", None)
+        self._direct_feedback = None
+        self._endpos_ctrl._q_target[:] = (direct[0][:len(self.joint_names)] if direct is not None
+                                         else self._cached_arm_position)
         self._endpos_ctrl._qd_target[:] = 0
         self._mit_gripper_target = None
         self._gripper_target_position = None
         if self.has_gripper:
-            self._endpos_ctrl._gripper_target = self._cached_gripper_position
+            self._endpos_ctrl._gripper_target = (float(direct[0][-1]) if direct is not None
+                                                 else self._cached_gripper_position)
         self.set_state_machine("IDLE")
 
-    def _teleop_watchdog_locked(self):
+    def _teleop_watchdog_locked(self, *, sender_tick=False):
         if not self.teleop_owned:
             return ""
         reason = self._teleop_lease.expired()
+        if not reason and self._teleop_lease.direct and not self._teleop_lease.paused:
+            # LeaderMapping checks consecutive UART samples. Multiple valid
+            # samples may arrive between sender ticks, so the previous motor
+            # reference is not the previous leader sample.
+            if time.monotonic() - self._feedback_refreshed_at > DIRECT_FEEDBACK_TIMEOUT_S:
+                reason = "follower feedback timed out"
+            elif sender_tick and self._mit_stream_target is not None:
+                try:
+                    # Keep the independent ROS refresh watchdog intact.
+                    # Reading the native cache cannot renew its timestamp.
+                    self._direct_feedback = self._read_direct_feedback()
+                except Exception as exc:
+                    reason = f"direct follower feedback unavailable: {exc}"
         if reason:
-            self._hold_teleop_locked()
-            self._teleop_lease.release(reason)
+            self._release_teleop_locked(reason)
         return reason
 
     @_locked

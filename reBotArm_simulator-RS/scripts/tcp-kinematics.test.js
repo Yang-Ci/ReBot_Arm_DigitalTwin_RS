@@ -261,7 +261,8 @@ test('teaching captures a stationary TCP turning and returning, but skips duplic
   let time = 0;
   const state = {
     THREE, robot: {}, currentAngles: { joint6: 0 }, armNames: ['joint6'],
-    teachingRecording: true, teachingWaypoints: [], teachingLastSample: 0, teachingStart: 0,
+    teachingRecording: true, teachingSource: 'web', teachingMode: 'path',
+    teachingWaypoints: [], teachingLastSample: 0, teachingStart: 0,
     TEACH_SAMPLE_INTERVAL_MS: 90, TEACH_MIN_TCP_STEP: 0.004, DEG: Math.PI / 180,
     performance: { now: () => time }, getTcpPosition: () => new THREE.Vector3(0.3, 0.2, 0),
     threeToRos: v => v, updateTeachingStatus() {}
@@ -275,4 +276,92 @@ test('teaching captures a stationary TCP turning and returning, but skips duplic
     state.recordTeachingWaypoint(false);
   }
   assert.deepEqual(state.teachingWaypoints.map(p => p.joints.joint6), [0, 0.15, 0.3, 0.15, 0]);
+});
+
+function assistantFixture() {
+  const { solver, base, arm } = rsFixture();
+  for (const name of ['rebot-arm-commands', 'rebot-arm-plan']) {
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../public/js/' + name + '.js'), 'utf8'), { THREE, window });
+  }
+  const model = {
+    kinematics: solver, base: base.quaternion, joints: [...arm, { name:'gripper', min:0, max:.1 }],
+    presets: {}, library: {list: () => []}
+  };
+  const source = fs.readFileSync(path.join(__dirname, '../public/js/rebot-sim.js'), 'utf8');
+  const presets = vm.runInNewContext(source.slice(source.indexOf('  const presets ='),
+    source.indexOf('  const PRESET_MIN_DURATION_MS')) + '\npresets');
+  for (const [id, { angles }] of Object.entries(presets)) {
+    model.presets[id] = Object.fromEntries(model.joints.map(({ name }, index) =>
+      [name, angles[index] * (index === 6 ? .001 : Math.PI / 180)]));
+  }
+  const start = Object.freeze({ ...model.presets.ready, gripper: .05 });
+  const planner = window.ReBotArmPlan;
+  const plan = (text, q=start, vlim=1.2) => planner.plan(model, q, window.ReBotArmCommands.read(text), vlim);
+  return { model, planner, start, plan };
+}
+
+test('assistant RS plans never move a second axis for a joint or gripper-only request', () => {
+  const { plan, start, model } = assistantFixture();
+  const j = plan('第二关节旋转 15°');
+  assert.ok(Math.abs(j.goal.joint2 - Math.PI/3) < 1e-9);
+  assert.equal(j.grip, false);
+  for (const name of Object.keys(start)) if (name !== 'joint2') assert.equal(j.goal[name], start[name]);
+  const grip = plan('夹爪再闭合10毫米');
+  assert.equal(grip.goal.gripper, .04);
+  assert.equal(grip.arm, false);
+  assert.equal(grip.grip, true);
+  for (const id of Object.keys(model.presets)) {
+    const p = plan(window.ReBotArmCommands.presets[id][0]);
+    const target = { ...model.presets[id] };
+    if (id === 'fold') target.gripper = start.gripper;
+    assert.deepEqual({ ...p.goal }, target);
+    assert.ok(p.speed <= .25 && p.duration >= .6);
+    assert.equal(p.grip, id !== 'fold');
+  }
+  assert.equal(plan('回零').goal.gripper, .05);
+  assert.equal(plan('夹爪再打开3厘米', {...start,gripper:.07}).goal.gripper, .1);
+  assert.equal(plan('回到中位就绪', {...start,joint2:-.0002}).start.joint2, 0);
+  assert.throws(() => plan('回到中位就绪',{...start,joint2:-.02}), /limits/);
+  assert.throws(() => plan('J2转到-0.01度'), /limits/);
+  assert.ok(plan('J1转到10度', start, .05).duration > plan('J1转到10度').duration);
+});
+
+test('assistant Cartesian commands are preflighted along the path in the ROS base frame', () => {
+  const { plan, model, start } = assistantFixture();
+  const initial = model.kinematics.pose(start);
+  for (const [text, index, amount] of [
+    ['末端向左移动 3 厘米，保持当前朝向',1,.03], ['末端抬高 5 厘米',2,.05],
+    ['TCP X+10mm',0,.01], ['TCP right 1 cm',1,-.01], ['末端向后移动1厘米',0,-.01],
+    ['末端向下移动1厘米',2,-.01]
+  ]) {
+    const p = plan(text);
+    assert.equal(p.grip, false);
+    assert.ok(p.path.length >= 3);
+    p.path.forEach((q,i) => {
+      assert.equal(q.gripper,start.gripper);
+      const pose = window.ReBotArmPlan.pose(model,q);
+      const xyz = p.from.xyz.slice();
+      xyz[index] += amount*i/(p.path.length-1);
+      assert.ok(Math.hypot(...pose.xyz.map((v,k) => v - xyz[k])) < .00051,text);
+      assert.ok(initial.orientation.angleTo(model.kinematics.pose(q).orientation) < .0044);
+      if (i) assert.ok(p.times[i] > p.times[i-1]);
+    });
+  }
+  const turn = plan('末端绕 Z 轴旋转 5 度');
+  assert.ok(Math.abs(turn.to.rpy[2] - 5*Math.PI/180) < .0044);
+  assert.ok(initial.position.distanceTo(model.kinematics.forward(turn.goal)) < .00051);
+  const absolute = plan('TCP 到 320,0,300 mm RPY 0,25,0度');
+  assert.ok(Math.hypot(...absolute.to.xyz.map((v,i) => v - [.32,0,.3][i])) < .00051);
+});
+
+test('assistant rejects invalid feedback, unreachable paths, no-ops and limit violations without clamping', () => {
+  const { plan, start } = assistantFixture();
+  for (const [text, code] of [
+    ['J2转到-1度','limits'], ['J4转到90度','limits'], ['夹爪张开101毫米','width'],
+    ['夹爪再闭合8厘米','width'], ['末端向上移动11厘米','shiftRange'],
+    ['末端绕z轴旋转100度','turnRange'],['TCP 到 900,0,0 mm','unreachable'],
+    ['J1转到0度','same'],['夹爪开度50mm','same']
+  ]) assert.throws(() => plan(text), new RegExp(code), text);
+  assert.throws(() => plan('回零',{...start,joint1:NaN}), /limits/);
+  assert.throws(() => plan('回零',{...start,gripper:undefined}), /width/);
 });

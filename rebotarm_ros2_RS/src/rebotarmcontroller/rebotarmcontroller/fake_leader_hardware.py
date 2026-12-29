@@ -4,7 +4,7 @@ from __future__ import annotations
 import math
 import time
 
-from .leader_policy import DEFAULT_LIMITS, TeleopLease, finite_vector
+from .leader_policy import DEFAULT_LIMITS, TeleopLease, finite_vector, validate_follow_speed
 
 
 class FakeLeaderHardware:
@@ -17,12 +17,13 @@ class FakeLeaderHardware:
         self.teleop_limits = DEFAULT_LIMITS
         configured_speed = float(getattr(node, "max_joint_speed", 1.0))
         # The fake driver uses zero to disable its general joint speed limit.
-        # Leader control still needs a finite ceiling in that configuration.
+        # Keep a finite ceiling for the optional limited mode in that case.
         self.teleop_speed_max = (1.0 if configured_speed <= 0.0
                                  else max(0.05, min(1.0, configured_speed)))
         self.gripper_close_position = 0.0
         self.gripper_open_position = node.gripper_open_position
         self.has_gripper = True
+        self._previous_speeds = None
 
     @property
     def teleop_owned(self):
@@ -34,12 +35,16 @@ class FakeLeaderHardware:
     def get_gripper_state(self, request_feedback=False):
         return self.node.gripper_position, self.node.gripper_velocity, 0, 0
 
-    def teleop_acquire(self):
+    def teleop_acquire(self, *, direct=False, enhanced=False):
         with self._cmd_lock:
-            if not self.node.enabled or self.node.state_machine != "IDLE":
+            if enhanced:
+                raise RuntimeError("enhanced follow requires an RS MIT follower")
+            if self.teleop_owned or not self.node.enabled or self.node.state_machine != "IDLE":
                 raise RuntimeError("fake follower is disabled or busy")
             self._hold()
-            return self._teleop_lease.acquire()
+            self._previous_speeds = (getattr(self.node, "max_joint_speed", 1.0),
+                                     getattr(self.node, "max_gripper_speed", 5.0))
+            return self._teleop_lease.acquire(direct=direct)
 
     def teleop_heartbeat(self, session):
         with self._cmd_lock:
@@ -52,24 +57,31 @@ class FakeLeaderHardware:
             targets = finite_vector(targets, 6)
             if any(not lo <= value <= hi for value, (lo, hi) in zip(targets, self.teleop_limits)):
                 raise ValueError("target out of limits")
-            if not math.isfinite(speed) or not 0.05 <= speed <= self.teleop_speed_max:
-                raise ValueError(
-                    f"invalid leader speed: 0.05..{self.teleop_speed_max:g} rad/s"
-                )
+            direct = self._teleop_lease.direct
+            validate_follow_speed(speed, self.teleop_speed_max, direct=direct)
             if gripper is not None and (not math.isfinite(gripper) or not 0 <= gripper <= self.gripper_open_position):
                 raise ValueError("invalid gripper target")
             self._teleop_lease.sample(session, seq, sampled_at)
             self.node.targets = list(targets)
+            # The fake driver's zero means direct positions. Only an
+            # explicitly acquired direct lease can reach that value.
             self.node.max_joint_speed = speed
             if gripper is not None:
                 self.node.gripper_target = gripper
-                self.node.max_gripper_speed = min(speed * 6, 3.0)
+                self.node.max_gripper_speed = 3.0 if direct else min(speed * 6, 3.0)
             self.node.state_machine = "LOWLEVEL_STREAMING"
 
     def _hold(self):
         self.node.targets = list(self.node.positions)
         self.node.gripper_target = self.node.gripper_position
         self.node.state_machine = "IDLE"
+
+    def _release(self, reason):
+        self._hold()
+        if self._previous_speeds is not None:
+            self.node.max_joint_speed, self.node.max_gripper_speed = self._previous_speeds
+            self._previous_speeds = None
+        self._teleop_lease.release(reason)
 
     def teleop_pause(self, session):
         with self._cmd_lock:
@@ -89,13 +101,11 @@ class FakeLeaderHardware:
     def teleop_stop(self, session, reason="stopped"):
         with self._cmd_lock:
             self._teleop_lease.require(session)
-            self._hold()
-            self._teleop_lease.release(reason)
+            self._release(reason)
 
     def teleop_watchdog(self):
         with self._cmd_lock:
             reason = self._teleop_lease.expired()
             if reason:
-                self._hold()
-                self._teleop_lease.release(reason)
+                self._release(reason)
             return reason

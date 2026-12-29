@@ -46,6 +46,10 @@ def check(browser):
     expect(field).to_be_enabled()
     expect(send).to_be_disabled()
     expect(provider).to_have_value("local")
+    grant = page.locator("#llm-hardware-enable")
+    expect(grant).to_be_visible()
+    expect(grant).not_to_be_checked()
+    expect(grant).to_be_disabled()
     assert provider.evaluate("""select => {
         const box = select.getBoundingClientRect();
         return document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2) === select;
@@ -133,6 +137,7 @@ def check(browser):
     page.evaluate("rebotI18n.setLang('en')")
     expect(expand).to_have_accessible_name("Expand chat")
     provider.select_option("cloud")
+    expect(grant).to_be_hidden()
     expect(log.locator(".llm-message-user")).to_have_count(0)
     expect(log).to_contain_text("Cloud API")
     assert not errors, errors

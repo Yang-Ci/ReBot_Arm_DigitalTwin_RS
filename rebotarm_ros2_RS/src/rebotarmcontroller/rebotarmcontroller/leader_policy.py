@@ -13,6 +13,24 @@ LEADER_RANGES = ((-150, 150), (-1, 170), (-200, 1),
                  (-80, 90), (-90, 90), (-130, 130), (0, 270))
 SAMPLE_MAX_AGE_S = 1.0
 SAMPLE_CLOCK_SKEW_S = 0.1
+# Direct mode has no reference ramp to absorb a delayed UART update. At
+# 100 Hz, allow ten missing reads before ending the session, and never feed
+# a backlog older than three periods to the motors.
+DIRECT_SAMPLE_TIMEOUT_S = 0.100
+DIRECT_FRAME_MAX_AGE_S = 0.030
+DIRECT_FEEDBACK_TIMEOUT_S = 0.200
+MAX_LEADER_JUMP_DEG = 25.0
+MAX_ALIGNMENT_ERROR_RAD = 0.15
+
+
+def validate_follow_speed(speed, maximum, *, direct):
+    # An omitted ROS float defaults to zero. Only the explicit direct modes
+    # may request that sentinel, never a legacy start request.
+    if direct:
+        if speed != 0.0:
+            raise ValueError("direct follow requires speed=0")
+    elif not math.isfinite(speed) or not 0.05 <= speed <= maximum:
+        raise ValueError(f"leader speed must be 0.05..{maximum:g} rad/s")
 
 
 def finite_vector(values, size):
@@ -22,15 +40,58 @@ def finite_vector(values, size):
     return result
 
 
-def fresh_angles(monitors):
-    """Read the SDK's reliability-filtered angle from each monitor response."""
-    angles = []
-    for servo_id in range(7):
-        sample = monitors.get(servo_id)
+class LeaderSampler:
+    """Separate lost replies from MotorBridge 0.0.4's per-axis zero filter."""
+
+    # The SDK confirms angles within ±0.2° every 30 replies, even at rest.
+    # In between it returns the last confirmed angle with reliable=False.
+    ZERO_EPS_DEG = 0.2
+    ZERO_CONFIRM_SAMPLES = 30
+
+    def __init__(self, bus):
+        self.bus = bus
+        # Without this, a missing packet and a received but filtered angle
+        # are indistinguishable. With it, a single missing ID raises before
+        # sync_monitor can return cached telemetry for that ID.
+        bus.set_loss_threshold(1)
+        self.confirmed = [None] * 7
+        self.held = [0] * 7
+        self.approaching_zero = [False] * 7
+
+    def _accept(self, servo_id, sample):
         if sample is None:
             raise RuntimeError(f"leader servo {servo_id}: missing sample")
-        angles.append(float(sample.angle_deg))
-    return finite_vector(angles, 7)
+        angle = float(sample.angle_deg)
+        if not math.isfinite(angle):
+            raise ValueError(f"leader servo {servo_id}: invalid angle")
+        previous = self.confirmed[servo_id]
+        if sample.reliable:
+            self.approaching_zero[servo_id] = (
+                previous is not None and previous * angle > 0
+                and self.ZERO_EPS_DEG < abs(angle) < abs(previous)
+            )
+            self.confirmed[servo_id] = angle
+            self.held[servo_id] = 0
+        else:
+            self.held[servo_id] += 1
+            # Count every reply, including a recheck. Never invent an initial
+            # zero or trust a change the SDK hasn't confirmed.
+            if angle != previous or self.held[servo_id] >= self.ZERO_CONFIRM_SAMPLES:
+                raise RuntimeError(f"leader servo {servo_id}: unconfirmed angle")
+        return angle
+
+    def read(self):
+        monitors = self.bus.sync_monitor(list(range(7)))
+        angles = [self._accept(i, monitors.get(i)) for i in range(7)]
+        # At a fast crossing one filtered zero can combine two normal steps
+        # into a single jump. Recheck only those moving arm axes once, in one
+        # request. Keep the original batch timestamp and all jump checks.
+        recheck = [i for i in range(6) if self.held[i] == 1 and self.approaching_zero[i]]
+        if recheck:
+            fresh = self.bus.sync_monitor(recheck)
+            for i in recheck:
+                angles[i] = self._accept(i, fresh.get(i))
+        return angles
 
 
 def unwrap_angles(values):
@@ -64,7 +125,7 @@ class LeaderMapping:
     def map(self, angles):
         values = unwrap_angles(angles)
         # Detect a reset, a turn discontinuity or an implausible per-frame step.
-        if any(abs(a - b) > 25 for a, b in zip(values, self.previous)):
+        if any(abs(a - b) > MAX_LEADER_JUMP_DEG for a, b in zip(values, self.previous)):
             raise ValueError("leader angle jumped >25 degrees; recheck zero and reconnect")
         self.previous = values[:]
         targets = []
@@ -85,15 +146,17 @@ class TeleopLease:
         self.clock = clock
         self.session_id = ""
         self.paused = False
+        self.direct = False
         self.last_sample = 0.0
         self.last_heartbeat = 0.0
         self.last_seq = -1
         self.reason = ""
 
-    def acquire(self):
+    def acquire(self, *, direct=False):
         if self.session_id:
             raise RuntimeError("leader control is already owned by another session")
         self.session_id = secrets.token_hex(16)
+        self.direct = direct
         self.last_sample = self.last_heartbeat = self.clock()
         self.last_seq = -1
         self.paused = False
@@ -114,6 +177,9 @@ class TeleopLease:
         if self.paused:
             raise RuntimeError("leader session is paused")
         age = now - sampled_at
+        if self.direct and (not 0 <= age < DIRECT_FRAME_MAX_AGE_S or
+                            (self.last_seq >= 0 and sampled_at <= self.last_sample)):
+            raise RuntimeError("stale or out-of-order direct leader sample")
         if seq <= self.last_seq or not -SAMPLE_CLOCK_SKEW_S <= age < SAMPLE_MAX_AGE_S:
             raise RuntimeError("stale or out-of-order leader sample")
         self.last_seq = seq
@@ -125,11 +191,13 @@ class TeleopLease:
         now = self.clock()
         if now - self.last_heartbeat > 3.0:
             return "browser heartbeat timed out"
-        if not self.paused and now - self.last_sample > SAMPLE_MAX_AGE_S:
+        timeout = DIRECT_SAMPLE_TIMEOUT_S if self.direct else SAMPLE_MAX_AGE_S
+        if not self.paused and now - self.last_sample >= timeout:
             return "leader sample timed out"
         return ""
 
     def release(self, reason="stopped"):
         self.session_id = ""
         self.paused = False
+        self.direct = False
         self.reason = reason

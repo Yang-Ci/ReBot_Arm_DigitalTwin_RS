@@ -1,0 +1,35 @@
+# Read-only with respect to the robot. Never enables motors or sends goals.
+# status, check, sample, undo, reset, solve, verify, detect, plan, confirm, recheck
+# RGB-D: depth_scene, read_tcp, fixed_solve, fixed_verify
+# storage_observe, storage_slot, storage_remove, storage_view, storage_preview, storage_begin
+# storage_scan, storage_confirm, storage_recheck, storage_release, storage_verify
+# storage_release only verifies the measured release pose. It cannot open the jaws.
+string operation
+# Exact per-device CameraHub topic, never the automatically assigned alias.
+string camera_topic
+string session_id
+# Empty or "wrist" for eye-in-hand. "fixed" requires an RGB-D camera.
+string mount
+# Fixed-camera board registration, measured in the robot base frame.
+float64 table_z_mm
+# Inner corners A, B, C as [ax, ay, bx, by, cx, cy]. C checks the fit.
+float64[] reference_xy_mm
+# A4 target: 9 x 6 inner corners. Thickness includes any backing above the table.
+float64 square_mm
+float64 board_height_mm
+# Physical dimensions of one upright, single-colour object.
+string color
+string shape
+float64 length_mm
+float64 width_mm
+float64 height_mm
+# Detection, layout revision, or single-use step returned to this camera session.
+string revision
+# Zero-based detection number or slot index (storage_remove).
+int32 target_index
+---
+bool success
+# Machine-readable result. Translations live in the web console.
+string message
+string data_json
+string image_jpeg_base64

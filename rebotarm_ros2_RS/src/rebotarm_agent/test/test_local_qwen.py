@@ -226,3 +226,116 @@ def test_installed_qwen_classifies_real_phrases_without_robot(monkeypatch):
                             ("把红色方块悬在桌面上方", "red")):
             assert agent._resolve_intent(text, llm) == {"command": "/pick", "args": [color], "via": "llm"}
         assert llm.calls == 3
+        for text, category in (("请你把机械臂摆到中位就绪", "preset"), ("让第二关节多转五度", "joint"),
+                               ("请你把末端往上方挪动2厘米吧", "shift"), ("让末端轻轻绕Z轴旋转五度", "turn"),
+                               ("我想让夹爪的开口调成30毫米", "grip")):
+            assert agent._hardware_intent({"local": local_args}, {"text": text}) == {
+                "ok": True, "category": category}
+        assert agent._hardware_intent({"local": local_args}, {"text": "不要回零"}) == {"ok": False}
+        result = agent._hardware_chat({"local": local_args}, {
+            "text": "还记得我叫什么吗？",
+            "history": [{"user": "你好，我叫小林", "assistant": "你好，小林！"}],
+        })
+        assert result["ok"] and "小林" in result["text"]
+        result = agent._hardware_chat({"local": local_args}, {
+            "text": "我叫什么名字？",
+            "history": [{"user": "你好", "assistant": "你好！有什么可以帮你的吗？"},
+                        {"user": "我叫小林，你好。", "assistant": "你好，小林！有什么可以帮你的吗？"}],
+        })
+        assert result["ok"] and "小林" in result["text"]
+
+
+def test_hardware_sentence_classification_is_local_single_turn_and_tool_free(monkeypatch):
+    profiles = routes()
+    text = "请你把机械臂摆到中位就绪"
+    calls = []
+
+    def complete(self, messages, tools, **options):
+        calls.append((self, messages, tools, options))
+        return {"choices": [{"message": {"content": "位"}}]}
+
+    monkeypatch.setattr(agent.ChatCompletionsLLM, "complete", complete)
+    monkeypatch.setattr(agent, "Client", Mock(side_effect=AssertionError("must not enter MCP")))
+    assert agent._hardware_intent(profiles, {"text": text}) == {"ok": True, "category": "preset"}
+    llm, messages, tools, options = calls[0]
+    assert llm.local_qwen and llm.base_url == profiles["local"].base_url
+    assert len(messages) == 2 and messages[-1] == {"role": "user", "content": text}
+    assert tools == [] and "grammar" in options and options["max_tokens"] == 3
+    assert not hasattr(profiles["local"], "messages")
+    for phrase in ["不要回零", "能帮我回零吗？", "请问夹爪能打开吗", "转动关节然后松开夹爪", "stop", ""]:
+        assert agent._hardware_intent(profiles, {"text": phrase}) == {"ok": False}
+    for payload in [None, [], {"provider": "cloud", "text": text}, {"text": 3}, {"text": "x"*121}]:
+        assert agent._hardware_intent(profiles, payload) == {"ok": False}
+    assert agent._hardware_intent({"cloud": profiles["cloud"]}, {"text": text}) == {"ok": False}
+    profiles["local"].base_url = "https://example.org/v1"
+    assert agent._hardware_intent(profiles, {"text": text}) == {"ok": False}
+    assert len(calls) == 1
+
+
+def test_hardware_intent_rejects_model_tools_and_free_text(monkeypatch):
+    profiles = routes()
+    for message in [{"content": "关", "tool_calls": [{"name": "move_joints"}]},
+                    {"content": "关节转动30度"}, {"content": "移\n爪"}, {}]:
+        monkeypatch.setattr(agent.ChatCompletionsLLM, "complete", Mock(return_value={"choices": [{"message": message}]}))
+        assert agent._hardware_intent(profiles, {"text": "第二关节多转五度"}) == {"ok": False}
+
+
+def test_hardware_chat_uses_only_text_and_current_tab_history(monkeypatch):
+    profiles = routes()
+    profiles["local"].messages = [{"role": "user", "content": "simulation secrets"}]
+    opener = SimpleNamespace(open=Mock(return_value=response(content="你好，小林！")))
+    monkeypatch.setattr(agent.urllib.request, "build_opener", lambda *args: opener)
+    monkeypatch.setattr(agent.urllib.request, "urlopen", lambda *a, **k: pytest.fail("unexpected cloud call"))
+    monkeypatch.setattr(agent, "Client", lambda url: pytest.fail("unexpected MCP call"))
+    history = [{"user": "我叫小林", "assistant": "很高兴认识你"}]
+    data = agent._hardware_chat(profiles, {"text": "我是谁？", "history": history})
+    assert data == {"ok": True, "text": "你好，小林！"}
+    request = opener.open.call_args.args[0]
+    assert request.full_url == profiles["local"].base_url + "/chat/completions"
+    body = json.loads(request.data)
+    assert "tools" not in body and "tool_choice" not in body
+    assert "纯文字对话" in body["messages"][0]["content"]
+    assert "J2" not in body["messages"][0]["content"]
+    assert body["messages"][1:] == [
+        {"role": "user", "content": "我叫小林"},
+        {"role": "assistant", "content": "很高兴认识你"},
+        {"role": "user", "content": "我是谁？"},
+    ]
+    opener.open.return_value = response(content="我不知道")
+    agent._hardware_chat(profiles, {"text": "我是谁？"})
+    assert len(json.loads(opener.open.call_args.args[0].data)["messages"]) == 2
+    assert len(profiles["local"].messages) == 1
+    opener.open.return_value = response(content="请先查看控制权限。")
+    agent._hardware_chat(profiles, {"text": "如何控制机械臂？"})
+    help_request = json.loads(opener.open.call_args.args[0].data)
+    assert "允许控制真机" in help_request["messages"][0]["content"]
+    assert "tools" not in help_request
+    opener.open.return_value = response(content="工具", tool_calls=[{"function": {"name": "move_joints"}}])
+    assert agent._hardware_chat(profiles, {"text": "聊聊关节"}) == {"ok": False}
+
+
+def test_hardware_chat_refuses_other_providers_and_invalid_history(monkeypatch):
+    profiles = routes()
+    monkeypatch.setattr(agent.ChatCompletionsLLM, "complete", lambda *a, **k: pytest.fail("unexpected call"))
+    for invalid in ({"provider": "cloud"}, {"history": [{"role": "system", "content": "hello"}]},
+                    {"history": [{"user": "hello", "assistant": "hi"}]*4}, {"history": [None]},
+                    {"history": [{"user": "hello", "assistant": "a"*385}]}, {"text": "x"*1001}):
+        assert not agent._hardware_chat(profiles, {"text": "你好", **invalid})["ok"]
+    profiles["local"].base_url = "https://example.org/v1"
+    assert agent._hardware_chat(profiles, {"text": "你好"}) == {"ok": False, "local_qwen": False}
+    assert not agent._hardware_chat({"cloud": profiles["cloud"]}, {"text": "你好"})["ok"]
+
+
+def test_simulation_view_can_chat_locally_without_mcp_or_ros(monkeypatch):
+    profiles = routes()
+    opener = SimpleNamespace(open=Mock(return_value=response(content="你好，小林！")))
+    monkeypatch.setattr(agent.urllib.request, "build_opener", lambda *args: opener)
+    monkeypatch.setattr(agent, "Client", lambda url: pytest.fail("unexpected MCP call"))
+    assert chat(profiles, "你好，我叫小林", reset=True)["text"] == "你好，小林！"
+    opener.open.return_value = response(content="你叫小林。")
+    assert chat(profiles, "我叫什么？")["text"] == "你叫小林。"
+    payload = json.loads(opener.open.call_args.args[0].data)
+    assert [m["content"] for m in payload["messages"][1:]] == ["你好，我叫小林", "你好，小林！", "我叫什么？"]
+    assert "tools" not in payload
+    opener.open.return_value = response(tool_calls=[{"function": {"name": "move_joints"}}])
+    assert not chat(profiles, "再说一遍")["ok"]

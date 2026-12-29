@@ -22,7 +22,7 @@ def action(monkeypatch):
     server = object.__new__(ros_actions.ArmActions)
     server._node = Mock()
     server._node.get_clock().now().to_msg.return_value = Time()
-    hw = server._hardware = Mock(teleop_owned=False, state_machine="TRAJ_RUNNING")
+    hw = server._hardware = Mock(teleop_owned=False, assistant_active=False, state_machine="TRAJ_RUNNING")
     hw.joint_names = ["joint1"]
     hw._cmd_lock = RLock()
     hw.get_joint_positions.return_value = np.zeros(1)
@@ -97,3 +97,12 @@ def test_feedback_preserves_teaching_time_across_retiming_and_pause(action):
         sample = samples[round(elapsed * 100)]
         assert seconds(sample.actual.time_from_start) == elapsed
         assert seconds(sample.desired.time_from_start) == source
+
+
+def test_failed_older_move_does_not_release_or_hold_an_assistant_action(action):
+    server, hw, _ = action
+    hw.assistant_active = True
+    server._hold_after_failure()
+    server._release_action_state()
+    hw.hold_current_position.assert_not_called()
+    hw.set_state_machine.assert_not_called()

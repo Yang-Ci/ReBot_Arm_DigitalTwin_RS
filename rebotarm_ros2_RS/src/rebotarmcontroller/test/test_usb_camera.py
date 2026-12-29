@@ -87,6 +87,7 @@ def test_camera_on_demand_unplug_reconnect_and_shared_topics(monkeypatch):
     images.get_subscription_count.return_value = 0
     tick()
     open_camera.assert_not_called()
+    assert stream.latest_frame is None
     images.get_subscription_count.return_value = 1
     raw_images.get_subscription_count.return_value = 1
     alias.jpeg.get_subscription_count.return_value = 1
@@ -100,9 +101,11 @@ def test_camera_on_demand_unplug_reconnect_and_shared_topics(monkeypatch):
     assert bytes(raw.data) == frame.tobytes()
     assert msg.format == "bgr8; jpeg compressed bgr8"
     assert bytes(msg.data).startswith(b"\xff\xd8")
+    assert stream.latest_frame[2] is frame
     tick()
     camera.release.assert_called_once()
     assert stream.capture is None
+    assert stream.latest_frame is None
     stream.next_scan = 0
     images.get_subscription_count.return_value = 0
     alias.jpeg.get_subscription_count.return_value = 0
@@ -113,6 +116,7 @@ def test_camera_on_demand_unplug_reconnect_and_shared_topics(monkeypatch):
     tick()
     assert camera.release.call_count == 2
     assert stream.capture is None
+    assert stream.latest_frame is None
 
 
 def test_hub_hotplug_waits_for_pending_capture_before_destroying_topics(monkeypatch):
@@ -153,6 +157,8 @@ def test_preview_only_and_simultaneous_full_resolution_share_capture(monkeypatch
     outputs.raw.publish.assert_not_called()
     outputs.jpeg.publish.assert_not_called()
     outputs.preview.publish.assert_called_once()
+    assert stream.latest_frame[0] == 7.0
+    assert stream.latest_frame[2] is frame  # Calibration never uses downscaled preview pixels.
     outputs.jpeg.get_subscription_count.return_value = 1
     stream.tick([outputs], "optical")
     assert capture.read.call_count == 2

@@ -86,14 +86,15 @@ class ArmActions:
 
     def _hold_after_failure(self):
         with self._hardware._cmd_lock:
-            if not self._hardware.teleop_owned:
+            if not self._hardware.teleop_owned and not self._hardware.assistant_active:
                 self._hardware.hold_current_position()
 
     def _release_action_state(self):
         # A goal accepted before leader acquisition can fail during execution.
         # Its cleanup must not overwrite the newly acquired leader state.
         with self._hardware._cmd_lock:
-            if not self._hardware.teleop_owned and self._hardware.state_machine != "SAFE_HOMING":
+            if (not self._hardware.teleop_owned and self._hardware.state_machine != "SAFE_HOMING"
+                    and not self._hardware.assistant_active):
                 self._hardware.set_state_machine("IDLE")
                 self._node.publish_arm_status()
 

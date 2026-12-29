@@ -56,6 +56,8 @@
   const armJoints = jointDefs.filter(joint => joint.name !== 'gripper');
   const armNames = armJoints.map(joint => joint.name);
   let kinematics;
+  let poseLibrary;
+  let assistantPreview = false;
 
   // J1–J6 in degrees, then jaw opening in mm. In base_link, +X is forward
   // and +Y is left. J1 rotates about -Z. The RS model folds at zero.
@@ -89,6 +91,9 @@
   let hardwareFeedbackDriven = false;
   let simulationFeedbackDriven = false;
   let mujocoSceneGroup;
+  let wristSnapshot;
+  let depthSnapshot;
+  let showDepthPoints = false;
   let envelopeGroup;
   let workspacePlanarReach = NOMINAL_REACH;
   let workspaceVerticalReach = NOMINAL_REACH;
@@ -144,6 +149,10 @@
   let teachingPlayback = null;
   let teachingSource = 'web';
   let teachingMode = 'path';
+  const teachingZero = Object.fromEntries(armJoints.map(joint => [joint.name, joint.home]));
+  let teachingInitialJoints = teachingZero;
+  let readTeachingPose = () => hardwareFeedbackDriven ? null : currentAngles;
+  const teachingStartOptions = new Map();
   let hardwareTeachOriginNs = null;
   let hardwareTeachFallbackStart = 0;
   const TEACH_SAMPLE_INTERVAL_MS = 90;
@@ -175,6 +184,10 @@
     teachRecord: document.getElementById('teach-record'),
     teachHardwareRecord: document.getElementById('teach-hardware-record'),
     teachHardwareMode: document.getElementById('teach-hardware-mode'),
+    teachStartRow: document.getElementById('teach-start-row'),
+    teachStartPose: document.getElementById('teach-start-pose'),
+    teachStartCapture: document.getElementById('teach-start-capture'),
+    teachStartAngles: document.getElementById('teach-start-angles'),
     teachReplay: document.getElementById('teach-replay'),
     teachExport: document.getElementById('teach-export'),
     teachImport: document.getElementById('teach-import'),
@@ -186,6 +199,7 @@
     presets: document.getElementById('preset-buttons'),
     customPoses: document.getElementById('custom-poses'),
     planTrajectory: document.getElementById('plan-trajectory'),
+    playPath: document.getElementById('play-path'),
     stopPath: document.getElementById('stop-path'),
     toggleDrag: document.getElementById('toggle-drag')
   };
@@ -229,7 +243,7 @@
     });
 
     if (window.createPoseLibrary) {
-      window.createPoseLibrary(els.customPoses, jointDefs, () => ({ ...currentAngles }), moveToPreset);
+      poseLibrary = window.createPoseLibrary(els.customPoses, jointDefs, () => ({ ...currentAngles }), moveToPreset);
     } else {
       els.customPoses.hidden = true;
     }
@@ -488,6 +502,230 @@
       points.push(new THREE.Vector3(Math.cos(yaw) * r, y, Math.sin(yaw) * r));
     }
     return new THREE.Line(new THREE.BufferGeometry().setFromPoints(points), mat);
+  }
+
+  const wristColors = { red: 0xe13932, blue: 0x236bd0, yellow: 0xfabb0b, green: 0x239a63, orange: 0xf77b23, purple: 0x8f53db };
+
+  function measuredPart(target, block, destination = false) {
+    const width = block.width_mm / 1000, height = block.height_mm / 1000, length = block.length_mm / 1000;
+    const geom = block.shape === 'cylinder' ? new THREE.CylinderGeometry(width/2, width/2, height, 48)
+      : new THREE.BoxGeometry(length, height, width);
+    const mesh = new THREE.Mesh(geom, new THREE.MeshStandardMaterial({
+      color: wristColors[block.color], roughness: .55, metalness: .03,
+      transparent: destination, opacity: destination ? .18 : 1, depthWrite: !destination
+    }));
+    mesh.position.set(target.x, target.z, -target.y);
+    mesh.rotation.y = target.yaw;
+    mesh.castShadow = !destination;
+    if (destination) {
+      mesh.add(new THREE.LineSegments(new THREE.EdgesGeometry(geom, 20),
+        new THREE.LineBasicMaterial({ color: wristColors[block.color] })));
+    }
+    return mesh;
+  }
+
+  function depthTriangles(cloud, positions) {
+    if (!Array.isArray(cloud.grid) || cloud.grid.length !== 2 ||
+        !cloud.grid.every(d => Number.isInteger(d) && d >= 2 && d <= 640)) return [];
+    const [rows, cols] = cloud.grid;
+    const length = rows*cols;
+    if (length > 19200 || typeof cloud.mask !== 'string' || cloud.mask.length > 3200) return [];
+    let mask, solids;
+    if (typeof cloud.solids !== 'string' || cloud.solids.length > 3200) return [];
+    try { mask = atob(cloud.mask); solids = atob(cloud.solids); } catch { return []; }
+    if (mask.length !== Math.ceil(length/8) || solids.length !== Math.ceil(cloud.count/8)) return [];
+    const grid = new Int32Array(length);
+    let n = 0;
+    for (let i = 0; i < length; i++) {
+      grid[i] = -1;
+      if (!(mask.charCodeAt(i >> 3) & (1 << (i & 7)))) continue;
+      if (!(solids.charCodeAt(n >> 3) & (1 << (n & 7)))) grid[i] = n;
+      n++;
+    }
+    if (n !== cloud.count) return [];
+    const indices = [];
+    // Only join adjacent samples on the same visible surface. Never span
+    // invalid pixels, a depth discontinuity or an occluded region.
+    function edge(a, b) {
+      const dx = positions[3*a] - positions[3*b];
+      const dy = positions[3*a+1] - positions[3*b+1];
+      const dz = positions[3*a+2] - positions[3*b+2];
+      return Math.abs(dy) <= .009 && dx*dx + dy*dy + dz*dz < .014**2;
+    }
+    function face(a, b, c) {
+      if (a >= 0 && b >= 0 && c >= 0 && edge(a, b) && edge(b, c) && edge(a, c)) indices.push(a, b, c);
+    }
+    for (let row = 1; row < rows; row++) {
+      for (let col = 1; col < cols; col++) {
+        const i = row*cols + col;
+        face(grid[i-cols-1], grid[i-cols], grid[i-1]);
+        face(grid[i-cols], grid[i], grid[i-1]);
+      }
+    }
+    return indices;
+  }
+
+  function setDepthPoints(enabled) {
+    showDepthPoints = Boolean(enabled);
+    if (!depthSnapshot) return;
+    const surface = depthSnapshot.getObjectByName('rgbd-surface');
+    const points = depthSnapshot.getObjectByName('rgbd-points');
+    points.visible = showDepthPoints || !surface;
+    if (surface) surface.visible = !showDepthPoints;
+    depthSnapshot.userData.view = points.visible ? 'points' : 'surface';
+    invalidateScene(true);
+  }
+
+  // Cloud records are XYZ int16 millimetres in ROS base coordinates plus
+  // three sRGB bytes. The physical surfaces are never MuJoCo collision bodies.
+  function previewDepthScene(depth) {
+    if (depthSnapshot) {
+      scene.remove(depthSnapshot);
+      depthSnapshot.traverse(part => {
+        part.geometry?.dispose();
+        part.material?.dispose();
+      });
+      depthSnapshot = null;
+      invalidateScene(true);
+    }
+    const cloud = depth?.cloud;
+    if (!hardwareFeedbackDriven || cloud?.format !== 'xyz16le-rgb8-mm' ||
+        !Number.isInteger(cloud.count) || cloud.count < 1 || cloud.count > 19200 ||
+        typeof cloud.data !== 'string' || cloud.data.length !== cloud.count*12 ||
+        !Array.isArray(depth.rim) || depth.rim.length < 3 || depth.rim.length > 256 ||
+        !depth.rim.every(p => Array.isArray(p) && p.length === 3 && p.every(Number.isFinite))) return;
+    let binary;
+    try { binary = atob(cloud.data); } catch { return; }
+    if (binary.length !== cloud.count*9) return;
+    const bytes = new DataView(Uint8Array.from(binary, c => c.charCodeAt(0)).buffer);
+    const positions = new Float32Array(cloud.count*3);
+    const colors = new Float32Array(cloud.count*3);
+    const linear = Float32Array.from({ length: 256 }, (_, i) =>
+      new THREE.Color(i/255, 0, 0).convertSRGBToLinear().r);
+    for (let i = 0; i < cloud.count; i++) {
+      const offset = i*9;
+      positions[i*3] = bytes.getInt16(offset, true)/1000;
+      positions[i*3+1] = bytes.getInt16(offset+4, true)/1000;
+      positions[i*3+2] = -bytes.getInt16(offset+2, true)/1000;
+      for (let c = 0; c < 3; c++) colors[i*3+c] = linear[bytes.getUint8(offset+6+c)];
+    }
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    const points = new THREE.Points(geometry, new THREE.PointsMaterial({
+      size: .006, vertexColors: true, sizeAttenuation: true, toneMapped: false
+    }));
+    points.name = 'rgbd-points';
+    const rim = depth.rim.map(([x, y, z]) => new THREE.Vector3(x, z+.001, -y));
+    const outline = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(rim),
+      new THREE.LineBasicMaterial({ color: 0x169787, toneMapped: false }));
+    outline.name = 'rgbd-table';
+    depthSnapshot = new THREE.Group();
+    depthSnapshot.name = 'rgbd-scene';
+    depthSnapshot.add(points, outline);
+    const triangles = depthTriangles(cloud, positions);
+    if (triangles.length) {
+      const surface = new THREE.Group();
+      surface.name = 'rgbd-surface';
+      const surfaceGeometry = geometry.clone();
+      surfaceGeometry.setIndex(triangles);
+      surface.add(new THREE.Mesh(surfaceGeometry, new THREE.MeshBasicMaterial({
+        vertexColors: true, side: THREE.DoubleSide, toneMapped: false
+      })));
+      // Filled solids represent the measured upright shapes, including the
+      // sides the camera cannot see. The points view hides all fitted solids.
+      if (Array.isArray(depth.objects) && depth.objects.length <= 24) {
+        for (const item of depth.objects) {
+          if (!item || !Object.hasOwn(wristColors, item.color) ||
+              ![item.x, item.y, item.z, item.yaw, item.width_mm, item.length_mm, item.height_mm]
+                .every(Number.isFinite)) continue;
+          const part = measuredPart(item, item);
+          part.name = 'rgbd-part-' + item.number;
+          surface.add(part);
+        }
+      }
+      depthSnapshot.add(surface);
+    }
+    depthSnapshot.userData = { points: cloud.count, triangles: triangles.length/3,
+      mount: depth.mount, rmsMm: depth.rms_mm };
+    scene.add(depthSnapshot);
+    setDepthPoints(showDepthPoints);
+  }
+
+  // A measured snapshot has no contact or carrying semantics.
+  // Retire it before motion, or when its camera/selection expires.
+  function previewWristObservation(target, block, plan, depth) {
+    if (!hardwareFeedbackDriven || !scene) return;
+    previewDepthScene(depth);
+    if (wristSnapshot) {
+      scene.remove(wristSnapshot);
+      wristSnapshot.traverse(part => {
+        part.geometry?.dispose();
+        part.material?.dispose();
+      });
+      if (wristSnapshot.userData.plan) setGhostDisplay(false);
+      wristSnapshot = null;
+      invalidateScene(true);
+    }
+    if (!target || !block) return;
+    const { x, y, z, yaw, table_z } = target;
+    const width = block.width_mm / 1000;
+    const height = block.height_mm / 1000;
+    const length = block.length_mm / 1000;
+    if (![x, y, z, yaw, table_z, width, height, length].every(Number.isFinite)) return;
+    wristSnapshot = depth ? new THREE.Group() : measuredPart(target, block);
+    if (depth) {
+      wristSnapshot.position.set(x, z, -y);
+      wristSnapshot.rotation.y = yaw;
+    }
+    wristSnapshot.name = 'wrist-observation';
+    wristSnapshot.userData.plan = Boolean(plan);
+    const radius = Math.hypot(length, width)/2 + .009;
+    const ring = new THREE.Mesh(new THREE.RingGeometry(radius, radius+.0025, 64),
+      new THREE.MeshBasicMaterial({ color: 0x168873, side: THREE.DoubleSide }));
+    ring.rotation.x = -Math.PI/2;
+    ring.position.y = table_z-z+.0005;
+    wristSnapshot.add(ring);
+    scene.add(wristSnapshot);
+    if (plan) {
+      const q = plan.down.at(-1);
+      const goal = Object.fromEntries(armNames.map((name, i) => [name, q[i]]));
+      updateGhostTarget({ ...goal, gripper: width });
+      setGhostDisplay(true);
+    }
+    invalidateScene(true);
+  }
+
+  function previewWristStorage({ targets, jobs, depth }, slots) {
+    if (!hardwareFeedbackDriven || !scene) return;
+    previewWristObservation(null, null, null, depth);
+    if (!targets.length || targets.some(p => ![p.x, p.y, p.z, p.yaw, p.table_z].every(Number.isFinite) ||
+        !slots.some(s => s.color === p.color)) || slots.some(s =>
+          ![s.x, s.y, s.table_z, s.length_mm, s.width_mm, s.height_mm].every(Number.isFinite)) ||
+        jobs.some(j => !slots[j.slot] || slots[j.slot].color !== targets[j.target]?.color)) return;
+    const snapshot = new THREE.Group();
+    snapshot.name = 'wrist-storage';
+    for (const target of depth ? [] : targets) {
+      const block = slots.find(slot => slot.color === target.color);
+      snapshot.add(measuredPart(target, block));
+    }
+    for (const job of jobs) {
+      const source = targets[job.target], slot = slots[job.slot];
+      const dest = { ...slot, z: slot.table_z + slot.height_mm/2000, yaw: source.yaw };
+      const outline = measuredPart(dest, slot, true);
+      outline.name = 'wrist-slot-' + (job.slot + 1);
+      snapshot.add(outline);
+      // Show the assignment at table level, not a simulated collision body.
+      const points = [source, dest].map(p => new THREE.Vector3(p.x, p.table_z + .001, -p.y));
+      const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(points),
+        new THREE.LineDashedMaterial({color: wristColors[slot.color], dashSize: .009, gapSize: .005}));
+      line.computeLineDistances();
+      snapshot.add(line);
+    }
+    snapshot.userData.storage = { targets: targets.length, assignments: jobs.length };
+    wristSnapshot = snapshot;
+    scene.add(snapshot);
+    invalidateScene(true);
   }
 
   function createTaskSpace() {
@@ -806,22 +1044,11 @@
       sceneResizeObserver.observe(els.host);
     }
     document.getElementById('reset-camera').addEventListener('click', resetCamera);
-    document.getElementById('play-path').addEventListener('click', playPath);
+    els.playPath.addEventListener('click', playPath);
     els.stopPath.addEventListener('click', stopActiveMotion);
     if (els.planTrajectory) els.planTrajectory.addEventListener('click', generateTrajectory);
     if (els.toggleDrag) els.toggleDrag.addEventListener('click', toggleDragMode);
-    if (els.teachRecord) els.teachRecord.addEventListener('click', toggleTeachingRecord);
-    if (els.teachReplay) els.teachReplay.addEventListener('click', replayTeaching);
-    if (els.teachExport) els.teachExport.addEventListener('click', exportTeachingWaypoints);
-    if (els.teachImport) els.teachImport.addEventListener('click', () => els.teachImportFile?.click());
-    if (els.teachImportFile) {
-      els.teachImportFile.addEventListener('change', () => {
-        const file = els.teachImportFile.files && els.teachImportFile.files[0];
-        if (file) importTeachingFile(file);
-        els.teachImportFile.value = '';
-      });
-    }
-    if (els.teachClear) els.teachClear.addEventListener('click', clearTeaching);
+    setupTeachingControls();
     tcpGizmo = window.createTcpGizmo(
       document.getElementById('tcp-gizmo'), els.tcpFrame, ROS_TO_THREE_FRAME, () => {
         if (!draggingTcp && !dragSettling) setDragStatus(t('sim.dragHint'));
@@ -856,25 +1083,29 @@
     els.showGhost.addEventListener('change', updateGhostVisibility);
   }
 
-  function applyPreset(key) {
-    const preset = presets[key];
-    if (!preset) return;
+  function presetAngles(preset) {
     const next = {};
     jointDefs.forEach((joint, index) => {
       const raw = preset.angles[index] || 0;
       next[joint.name] = clamp(joint.unit === 'm' ? raw / 1000 : raw * DEG, joint.min, joint.max);
     });
-    moveToPreset(next, t(preset.label));
+    return next;
+  }
+
+  function applyPreset(key) {
+    const preset = presets[key];
+    if (preset) moveToPreset(presetAngles(preset), t(preset.label));
   }
 
   // Built-in and user poses share one motion path, in radians and metres.
   function moveToPreset(next, label) {
+    if (animation || rosMotionActive) return;
     cancelTcpDrag();
     const transitionDuration = presetTransitionDurationMs(next);
     // When connected feedback drives the robot, show the preset as a target
     // and let measured joint positions move the solid model.
     if (hardwareFeedbackDriven || simulationFeedbackDriven) {
-      teachingPlayback = null;
+      stopTeachingReplay();
       moveStart = 0;
       targetAngles = { ...next };
       // The simulation bridge displays the accepted endpoint. A second click
@@ -960,7 +1191,7 @@
   }
 
   function moveToAngles(nextAngles, duration, options) {
-    teachingPlayback = null;
+    stopTeachingReplay();
     moveStartAngles = { ...currentAngles };
     targetAngles = { ...nextAngles };
     moveStart = performance.now();
@@ -1004,7 +1235,7 @@
   }
 
   function syncGhostToRobot() {
-    if (!ghostRobot) return;
+    if (!ghostRobot || wristSnapshot?.userData.plan || assistantPreview) return;
     jointDefs.forEach((joint) => setGhostJoint(joint.name, currentAngles[joint.name] ?? 0));
   }
 
@@ -1492,6 +1723,87 @@
 
   let hardwareTeachLastStatusAt = 0;
 
+  function selectedTeachingMode() {
+    return els.teachHardwareMode?.value === 'endpoint' ? 'endpoint' : 'path';
+  }
+
+  function setupTeachingControls() {
+    els.teachRecord?.addEventListener('click', toggleTeachingRecord);
+    els.teachReplay?.addEventListener('click', replayTeaching);
+    els.teachExport?.addEventListener('click', exportTeachingWaypoints);
+    els.teachImport?.addEventListener('click', () => els.teachImportFile?.click());
+    els.teachImportFile?.addEventListener('change', () => {
+      const file = els.teachImportFile.files?.[0];
+      if (file) importTeachingFile(file);
+      els.teachImportFile.value = '';
+    });
+    els.teachClear?.addEventListener('click', clearTeaching);
+    els.teachHardwareMode?.addEventListener('change', () => {
+      if (teachingRecording || teachingPlayback) return;
+      teachingMode = selectedTeachingMode();
+      if (els.teachExportText) els.teachExportText.value = '';
+      if (teachingMode === 'endpoint') renderTeachingStart();
+      updateTeachingStatus();
+    });
+    els.teachStartPose?.addEventListener('focus', renderTeachingStart);
+    els.teachStartPose?.addEventListener('change', () => {
+      setTeachingStart(teachingStartOptions.get(els.teachStartPose.value));
+    });
+    els.teachStartCapture?.addEventListener('click', () => setTeachingStart(readTeachingPose()));
+    renderTeachingStart();
+  }
+
+  // The start is a snapshot of J1–J6, independent of later edits to a saved
+  // pose. Choosing it must never apply a preset or change the gripper.
+  function renderTeachingStart() {
+    const select = els.teachStartPose;
+    if (!select) return;
+    teachingStartOptions.clear();
+    const options = [];
+    let selected;
+    function add(key, label, joints) {
+      const option = document.createElement('option');
+      option.value = key;
+      option.textContent = label;
+      options.push(option);
+      teachingStartOptions.set(key, joints);
+      if (!selected && armNames.every(name => joints[name] === teachingInitialJoints[name])) selected = key;
+    }
+    add('zero', t('teach.startZero'), teachingZero);
+    for (const [key, preset] of Object.entries(presets)) {
+      if (key !== 'fold') add(key, t(preset.label), presetAngles(preset));
+    }
+    poseLibrary?.list().forEach((pose, index) => add('saved-' + index, pose.name, pose.joints));
+    if (!selected) add('custom', t('teach.startCustom'), teachingInitialJoints);
+    if (select.firstElementChild?.localName === 'button') options.unshift(select.firstElementChild);
+    select.replaceChildren(...options);
+    select.value = selected;
+    select.title = select.selectedOptions?.[0]?.textContent || '';
+    els.teachStartAngles.hidden = selected === 'zero';
+    els.teachStartAngles.replaceChildren(...armNames.map((name, index) => {
+      const item = document.createElement('span');
+      item.textContent = 'J' + (index + 1) + '  ' + (teachingInitialJoints[name] * RAD).toFixed(1) + '°';
+      return item;
+    }));
+  }
+
+  function validTeachingStart(joints, tolerance = 0) {
+    return armJoints.every(({ name, min, max }) => Number.isFinite(joints?.[name]) &&
+      joints[name] >= min - tolerance && joints[name] <= max + tolerance);
+  }
+
+  function setTeachingStart(joints) {
+    if (teachingPlayback || teachingMode !== 'endpoint') return;
+    if (!joints) return updateTeachingStatus(t('adv.planFeedback'));
+    // Allow a small encoder error at the physical stops, never an out-of-range goal.
+    if (!validTeachingStart(joints, 0.005)) return updateTeachingStatus(t('teach.startInvalid'));
+    teachingInitialJoints = Object.fromEntries(armJoints.map(({ name, min, max }) =>
+      [name, clamp(joints[name], min, max)]));
+    if (els.teachExportText) els.teachExportText.value = '';
+    renderTeachingStart();
+    updateTeachingStatus(t('teach.startSet'));
+  }
+
   function beginHardwareTeaching() {
     if (teachingPlayback) {
       updateTeachingStatus('回放中，请先停止或等待完成');
@@ -1502,9 +1814,7 @@
     gripperMotion = null;
     teachingRecording = true;
     teachingSource = 'hardware';
-    teachingMode = els.teachHardwareMode && els.teachHardwareMode.value === 'endpoint'
-      ? 'endpoint'
-      : 'path';
+    teachingMode = selectedTeachingMode();
     teachingWaypoints = [];
     hardwareTeachOriginNs = null;
     hardwareTeachFallbackStart = performance.now();
@@ -1614,7 +1924,7 @@
     } else {
       teachingWaypoints = [];
       teachingSource = 'web';
-      teachingMode = 'path';
+      teachingMode = selectedTeachingMode();
       hardwareTeachOriginNs = null;
       teachingStart = performance.now();
       teachingLastSample = 0;
@@ -1628,7 +1938,7 @@
   }
 
   function recordTeachingWaypoint(force) {
-    if (!teachingRecording || !robot) return;
+    if (!teachingRecording || teachingSource === 'hardware' || !robot) return;
     const now = performance.now();
     if (!force && now - teachingLastSample < TEACH_SAMPLE_INTERVAL_MS) return;
 
@@ -1644,13 +1954,15 @@
 
     teachingLastSample = now;
     const ros = threeToRos(tcp);
-    teachingWaypoints.push({
-      t: Math.max(0, now - teachingStart),
+    const point = {
+      t: teachingMode === 'endpoint' ? 0 : Math.max(0, now - teachingStart),
       joints: { ...currentAngles },
       source: 'web',
       tcp: { x: tcp.x, y: tcp.y, z: tcp.z },
       tcp_ros: { x: ros.x, y: ros.y, z: ros.z }
-    });
+    };
+    if (teachingMode === 'endpoint') teachingWaypoints[0] = point;
+    else teachingWaypoints.push(point);
     updateTeachingStatus();
   }
 
@@ -1667,33 +1979,51 @@
       updateTeachingStatus('没有可回放的 waypoint');
       return;
     }
+    const endpointOnly = teachingMode === 'endpoint';
+    if (!endpointOnly && teachingWaypoints.length < 2) return updateTeachingStatus(t('teach.onlyEndpoint'));
+    const measured = endpointOnly ? readTeachingPose() : currentAngles;
+    if (!measured) return updateTeachingStatus(t('adv.planFeedback'));
+    const startAngles = { ...currentAngles, ...measured };
     cancelTcpDrag();
     teachingRecording = false;
     stopPath();
     moveStart = 0;
     gripperMotion = null;
-    const replayPoints = prepareTeachingReplay(teachingWaypoints);
+    const replayPoints = prepareTeachingReplay(teachingWaypoints, startAngles);
+    // A web TCP recording often starts playback at its own endpoint. Keep
+    // the layer preference, but don't overlay that endpoint on a moving arm.
+    const showTarget = teachingSource !== 'web';
+    if (!showTarget) setGhostDisplay(false);
     const playback = {
       points: replayPoints,
+      showTarget,
       index: 0,
       startedAt: performance.now(),
-      startAngles: { ...currentAngles },
+      startAngles,
       rosControlled: false,
       feedbackDriven: false,
-      smoothed: true
+      endpointOnly,
+      returning: endpointOnly && replayPoints.length > 1
     };
     teachingPlayback = playback;
     emitCommand({
       type: 'teaching-replay',
       mode: teachingMode,
+      startAngles,
+      showTarget,
       waypoints: replayPoints,
       claim(options) {
         playback.rosControlled = true;
         playback.progressMs = 0;
         playback.feedbackDriven = Boolean(options && options.feedbackDriven);
       },
-      progress(ms) {
-        if (teachingPlayback === playback) playback.progressMs = ms;
+      isActive() {
+        return teachingPlayback === playback;
+      },
+      progress(ms, approaching) {
+        if (teachingPlayback !== playback) return;
+        playback.progressMs = ms;
+        if (!approaching) updateTeachingPhase(playback, ms);
       },
       complete(success, message) {
         if (teachingPlayback !== playback) return;
@@ -1705,8 +2035,22 @@
       },
       stamp: performance.now()
     });
-    if (!playback.rosControlled && !hardwareFeedbackDriven && replayPoints.length) {
-      window.reBotSim.setFeedbackTarget(replayPoints[replayPoints.length - 1].joints);
+    if (teachingPlayback !== playback) return;
+    if (endpointOnly && hardwareFeedbackDriven && !playback.rosControlled) {
+      teachingPlayback = null;
+      return updateTeachingStatus(t('adv.planBusy'));
+    }
+    if (showTarget && !playback.rosControlled && !hardwareFeedbackDriven && replayPoints.length) {
+      window.reBotSim.setFeedbackTarget((playback.returning ? replayPoints[0] : replayPoints.at(-1)).joints);
+    }
+    updateTeachingStatus();
+  }
+
+  function updateTeachingPhase(playback, elapsed) {
+    if (!playback.returning || elapsed < playback.points[0].t) return;
+    playback.returning = false;
+    if (!playback.rosControlled && playback.showTarget) {
+      window.reBotSim.setFeedbackTarget(playback.points.at(-1).joints);
     }
     updateTeachingStatus();
   }
@@ -1718,7 +2062,20 @@
     updateTeachingStatus('示教回放已停止');
   }
 
-  function prepareTeachingReplay(sourcePoints) {
+  function prepareTeachingReplay(sourcePoints, startAngles = currentAngles) {
+    if (teachingMode === 'endpoint') {
+      const endpoint = sourcePoints.at(-1);
+      if (!endpoint?.joints) return [];
+      // The approach belongs to this replay only. Keep one recorded endpoint
+      // and leave J7 untouched while positioning the six arm joints.
+      const points = [];
+      if (maxArmJointDelta(startAngles, teachingInitialJoints) > 0.0025 &&
+          maxArmJointDelta(teachingInitialJoints, endpoint.joints) > 1e-6) {
+        points.push({ t: TEACH_ENDPOINT_DURATION_MS, joints: { ...teachingInitialJoints } });
+      }
+      points.push({ t: (points.length + 1) * TEACH_ENDPOINT_DURATION_MS, joints: { ...endpoint.joints } });
+      return points;
+    }
     const source = sourcePoints
       .filter((point) => point && point.joints)
       .map((point) => ({
@@ -1731,16 +2088,6 @@
         stamp: point.stamp ? { ...point.stamp } : null,
         time_from_start: point.time_from_start ? { ...point.time_from_start } : null
       }));
-    if (teachingMode === 'endpoint') {
-      if (!source.length) return source;
-      const endpoint = source[source.length - 1];
-      return [{
-        ...endpoint,
-        t: TEACH_ENDPOINT_DURATION_MS,
-        stamp: null,
-        time_from_start: null
-      }];
-    }
     if (source.length < 2) return source;
 
     const hasRecordedGripper = source.some((point) =>
@@ -1895,7 +2242,13 @@
     }
 
     // For a ROS action follow the recording time returned by the controller.
-    const elapsed = playback.rosControlled ? playback.progressMs : Math.max(0, now - playback.startedAt);
+    let elapsed = playback.rosControlled ? playback.progressMs : Math.max(0, now - playback.startedAt);
+    if (!playback.rosControlled && playback.returning && elapsed >= points[0].t) {
+      // Even a slow render must show the exact start pose once before moving on.
+      elapsed = points[0].t;
+      playback.startedAt = now - elapsed;
+      updateTeachingPhase(playback, elapsed);
+    }
     while (playback.index < points.length && elapsed >= Number(points[playback.index].t || 0)) {
       playback.index += 1;
     }
@@ -1923,13 +2276,9 @@
     const leftTime = Math.max(0, Number(left.t) || 0);
     const rightTime = Math.max(leftTime + 1, Number(right.t) || leftTime + 1);
     const ratio = clamp((elapsed - leftTime) / (rightTime - leftTime), 0, 1);
-    const eased = playback.smoothed
-      ? ratio
-      : ratio < 0.5
-        ? 2 * ratio * ratio
-        : 1 - Math.pow(-2 * ratio + 2, 2) / 2;
+    const eased = playback.endpointOnly ? ratio * ratio * (3 - 2 * ratio) : ratio;
     jointDefs.forEach((joint) => {
-      const start = left.joints[joint.name] ?? currentAngles[joint.name] ?? 0;
+      const start = left.joints[joint.name] ?? playback.startAngles[joint.name] ?? 0;
       const end = right.joints[joint.name] ?? start;
       setJoint(joint.name, start + (end - start) * eased, false, {
         source: 'teach-replay',
@@ -1947,27 +2296,31 @@
       updateTeachingStatus('没有可导出的 waypoint');
       return;
     }
-    const raw = teachingWaypoints.every((point) => point.raw || point.source === 'hardware');
-    const jointNames = raw ? armNames : jointDefs.map((joint) => joint.name);
-    const firstStampNs = raw && teachingWaypoints[0].stamp
-      ? rosStampToNs(teachingWaypoints[0].stamp)
+    const endpointOnly = teachingMode === 'endpoint';
+    if (!endpointOnly && teachingWaypoints.length < 2) return updateTeachingStatus(t('teach.onlyEndpoint'));
+    // Switching a recorded path to endpoint mode must not discard the path in memory.
+    const points = endpointOnly ? teachingWaypoints.slice(-1) : teachingWaypoints;
+    const raw = points.every((point) => point.raw || point.source === 'hardware');
+    const firstStampNs = raw && points[0].stamp
+      ? rosStampToNs(points[0].stamp)
       : null;
-    const gripperRecorded = teachingWaypoints.some((point) =>
+    const gripperRecorded = points.some((point) =>
       Number.isFinite(Number(point.joints && point.joints.gripper))
     );
+    const jointNames = raw || !gripperRecorded ? armNames : jointDefs.map((joint) => joint.name);
 
     const payload = {
       format: 'rebotarm_rs_teach_v1',
       frame_id: 'base_link',
       joint_names: jointNames,
-      count: teachingWaypoints.length,
+      count: points.length,
       source: raw ? 'hardware' : 'web',
       sample: raw ? 'raw' : 'web',
       mode: teachingMode,
       ...(raw ? { gripper_recorded: gripperRecorded } : {}),
-      ...(teachingMode === 'endpoint' ? { duration_sec: TEACH_ENDPOINT_DURATION_MS / 1000 } : {}),
-      waypoints: teachingWaypoints.map((point) => ({
-        time_from_start: waypointRosTime(point, firstStampNs),
+      ...(endpointOnly ? { duration_sec: TEACH_ENDPOINT_DURATION_MS / 1000, initial_joints: teachingInitialJoints } : {}),
+      waypoints: points.map((point) => ({
+        time_from_start: endpointOnly ? { sec: 0, nanosec: 0 } : waypointRosTime(point, firstStampNs),
         positions: jointNames.map((name) => point.joints[name] ?? 0),
         ...(Number.isFinite(Number(point.joints.gripper))
           ? { gripper_position: Number(point.joints.gripper) }
@@ -1986,7 +2339,7 @@
       navigator.clipboard.writeText(text).catch(() => {});
     }
     downloadTeachJson(text);
-    updateTeachingStatus(t('sim.exported', { n: teachingWaypoints.length }));
+    updateTeachingStatus(t('sim.exported', { n: points.length }));
   }
 
   function waypointRosTime(point, firstStampNs) {
@@ -2063,6 +2416,13 @@
 
     const sourcePoints = Array.isArray(payload.waypoints) ? payload.waypoints : [];
     const importedMode = payload.mode === 'endpoint' ? 'endpoint' : 'path';
+    let initialJoints = teachingZero;
+    if (importedMode === 'endpoint' && Object.hasOwn(payload, 'initial_joints')) {
+      if (!validTeachingStart(payload.initial_joints) || Object.keys(payload.initial_joints).length !== armNames.length) {
+        throw new Error('initial_joints 必须包含限位内的 J1–J6 关节角');
+      }
+      initialJoints = payload.initial_joints;
+    }
     const minimumPoints = importedMode === 'endpoint' ? 1 : 2;
     if (
       (Number.isInteger(payload.count) && payload.count !== sourcePoints.length) ||
@@ -2142,13 +2502,15 @@
 
     teachingRecording = false;
     teachingPlayback = null;
-    teachingWaypoints = points;
-    teachingSource = raw ? 'hardware' : 'import';
+    teachingWaypoints = importedMode === 'endpoint' ? points.slice(-1) : points;
+    teachingSource = raw ? 'hardware' : payload.source === 'web' ? 'web' : 'import';
     teachingMode = importedMode;
+    teachingInitialJoints = initialJoints;
+    renderTeachingStart();
     if (els.teachHardwareMode) els.teachHardwareMode.value = teachingMode;
     hardwareTeachOriginNs = null;
     if (els.teachExportText) els.teachExportText.value = text;
-    updateTeachingStatus(t('sim.imported', { n: points.length }));
+    updateTeachingStatus(t('sim.imported', { n: teachingWaypoints.length }));
   }
 
   function validRosStamp(stamp) {
@@ -2170,7 +2532,9 @@
     teachingPlayback = null;
     teachingWaypoints = [];
     teachingSource = 'web';
-    teachingMode = 'path';
+    teachingMode = selectedTeachingMode();
+    teachingInitialJoints = teachingZero;
+    renderTeachingStart();
     hardwareTeachOriginNs = null;
     if (els.teachExportText) els.teachExportText.value = '';
     updateTeachingStatus();
@@ -2187,13 +2551,18 @@
         : t('teach.hardwareRecord');
       els.teachHardwareRecord.classList.toggle('active', teachingRecording && teachingSource === 'hardware');
     }
-    if (els.teachHardwareMode) els.teachHardwareMode.disabled = teachingRecording;
+    const playing = Boolean(teachingPlayback);
+    if (els.teachHardwareMode) els.teachHardwareMode.disabled = teachingRecording || playing;
+    if (els.teachReplay) els.teachReplay.disabled = teachingRecording || playing;
+    if (els.teachStartRow) els.teachStartRow.hidden = teachingMode !== 'endpoint';
+    if (els.teachStartPose) els.teachStartPose.disabled = playing;
+    if (els.teachStartCapture) els.teachStartCapture.disabled = playing;
     if (!els.teachStatus) return;
     if (message) {
       els.teachStatus.textContent = message;
     } else if (teachingRecording) {
-      els.teachStatus.textContent = teachingSource === 'hardware' && teachingMode === 'endpoint'
-        ? t('sim.hardwareEndpointRecording')
+      els.teachStatus.textContent = teachingMode === 'endpoint'
+        ? t('sim.endpointRecording')
         : teachingSource === 'hardware'
         ? t('sim.hardwareRecording', {
           n: teachingWaypoints.length,
@@ -2201,13 +2570,17 @@
         })
         : t('sim.recording', { n: teachingWaypoints.length });
     } else if (teachingPlayback) {
-      els.teachStatus.textContent = t('sim.replaying');
+      els.teachStatus.textContent = teachingPlayback.endpointOnly
+        ? t(teachingPlayback.returning ? 'teach.toStart' : 'teach.toEndpoint')
+        : t('sim.replaying');
     } else if (teachingWaypoints.length) {
+      if (teachingMode === 'endpoint' || teachingWaypoints.length < 2) {
+        els.teachStatus.textContent = t(teachingMode === 'endpoint' ? 'sim.endpointRecorded' : 'teach.onlyEndpoint');
+        return;
+      }
       const duration = teachingWaypoints[teachingWaypoints.length - 1].t / 1000;
       const raw = teachingWaypoints.every((point) => point.raw || point.source === 'hardware');
-      els.teachStatus.textContent = raw && teachingMode === 'endpoint'
-        ? t('sim.hardwareEndpointRecorded')
-        : raw
+      els.teachStatus.textContent = raw
         ? t('sim.hardwareRecorded', { n: teachingWaypoints.length, sec: duration.toFixed(3) })
         : t('sim.recorded', { n: teachingWaypoints.length, sec: duration.toFixed(1) });
     } else {
@@ -2247,12 +2620,22 @@
   }
 
   function playPath() {
-    const sequence = ['ready', 'left', 'inspect', 'forward', 'right', 'ready'];
-    animation = { sequence, index: 0, nextAt: 0 };
+    if (hasActiveMotion() || teachingRecording || window.reBotLeaderActive) return;
+    cancelTcpDrag();
+    // Choose the owner once. Connecting ROS during an offline preview must
+    // never turn the next local segment into a robot command.
+    const path = { sequence: ['ready', 'left', 'inspect', 'forward', 'right'], index: 0 };
+    emitCommand({ type: 'preset-path', claim(runStep) { path.runStep = runStep; } });
+    if (!path.runStep && (hardwareFeedbackDriven || simulationFeedbackDriven)) return;
+    animation = path;
+    updateStopButton();
   }
 
   function stopPath() {
+    if (!animation) return;
     animation = null;
+    moveStart = 0;
+    setGhostDisplay(false);
   }
 
   function isTaskSource(source) {
@@ -2268,6 +2651,7 @@
 
   function updateStopButton() {
     const active = hasActiveMotion();
+    if (els.playPath && els.playPath.disabled !== active) els.playPath.disabled = active;
     if (els.planTrajectory && els.planTrajectory.disabled !== active) els.planTrajectory.disabled = active;
     // Keep the Stop control reachable while a task runs.
     if (els.customPoses && els.customPoses.disabled !== active) els.customPoses.disabled = active;
@@ -2291,12 +2675,39 @@
     updateStopButton();
   }
 
-  function updatePath(now) {
-    if (!animation || moveStart) return;
-    if (now < animation.nextAt) return;
-    applyPreset(animation.sequence[animation.index]);
-    animation.index = (animation.index + 1) % animation.sequence.length;
-    animation.nextAt = now + 1350;
+  function updatePath() {
+    const path = animation;
+    if (!path || path.waiting || moveStart || rosMotionActive) return;
+    const preset = presets[path.sequence[path.index]];
+    const joints = presetAngles(preset);
+    const duration = presetTransitionDurationMs(joints);
+    if (path.runStep) {
+      path.waiting = true;
+      void runPathStep(path, { joints, label: t(preset.label), duration_ms: duration });
+    } else {
+      moveToAngles(joints, duration, { source: 'preset' });
+      path.index = (path.index + 1) % path.sequence.length;
+    }
+  }
+
+  async function runPathStep(path, command) {
+    let success = false;
+    try {
+      const result = path.runStep(command);
+      // With simulation mirroring off, preview the accepted step locally.
+      // The ROS result and measured arrival still own the sequence.
+      if (result && !hardwareFeedbackDriven && !simulationFeedbackDriven) {
+        moveToAngles(command.joints, command.duration_ms, { source: 'preset' });
+      }
+      success = await result;
+    } catch (error) {
+      console.warn('Preset path stopped:', error);
+    }
+    // Stop, a new run or a different input may have superseded this result.
+    if (animation !== path) return;
+    if (!success) return stopPath();
+    path.index = (path.index + 1) % path.sequence.length;
+    path.waiting = false;
   }
 
   function updateTcpHud() {
@@ -2438,7 +2849,7 @@
     if ((tableContactMarker?.visible || objectContact) && frameNow - contactAt > contactLifetime) updateContacts(null);
     updateMotion(frameNow);
     updateGripperMotion(frameNow);
-    updatePath(frameNow);
+    updatePath();
     updateTeachingPlayback(frameNow);
     updateDragSettling(frameNow);
     updateStopButton();
@@ -2532,7 +2943,8 @@
 
   function localMotionOwnsPose() {
     return (teachingPlayback && !teachingPlayback.feedbackDriven) ||
-      moveStart || animation || (!simulationFeedbackDriven && (draggingTcp || dragSettling)) || gripperMotion;
+      moveStart || (animation && !animation.runStep) ||
+      (!simulationFeedbackDriven && (draggingTcp || dragSettling)) || gripperMotion;
   }
 
   window.reBotSim = {
@@ -2541,6 +2953,20 @@
     },
     getJointDefs() {
       return jointDefs.map((joint) => ({ ...joint }));
+    },
+    // The assistant plans on the same loaded URDF as the TCP gizmo. Trial
+    // poses never go through setAngles, slider events or the command stream.
+    getAssistantModel() {
+      if (!kinematics || !ghostRobot) return null;
+      return {
+        kinematics, base: ROS_TO_THREE_FRAME.clone(), joints: this.getJointDefs(),
+        presets: Object.fromEntries(Object.entries(presets).map(([key, preset]) => [key, presetAngles(preset)])),
+        library: poseLibrary
+      };
+    },
+    assistantBusy() {
+      return Boolean(teachingRecording || draggingTcp || dragSettling || hasActiveMotion() ||
+        wristSnapshot?.userData.plan);
     },
     getTeachingWaypoints() {
       return teachingWaypoints.map((point) => ({
@@ -2551,6 +2977,9 @@
         tcp_ros: point.tcp_ros ? { ...point.tcp_ros } : null
       }));
     },
+    setTeachingFeedbackReader(read) {
+      readTeachingPose = read;
+    },
     beginHardwareTeaching,
     appendHardwareTeachingSample,
     endHardwareTeaching,
@@ -2558,6 +2987,7 @@
       return Boolean(teachingPlayback);
     },
     stopTeachingReplay,
+    stopPresetPath: stopPath,
     importTeachingText,
     setAngles(angles, options) {
       if (!angles || typeof angles !== 'object') return;
@@ -2566,7 +2996,6 @@
       if (options && options.animate) {
         if (source !== 'ros') {
           stopPath();
-          teachingPlayback = null;
         }
         // Keep targets already in flight so feedback arriving joint-by-joint
         // converges as one transition instead of cancelling earlier joints.
@@ -2582,7 +3011,7 @@
       }
       if (source !== 'ros') {
         stopPath();
-        teachingPlayback = null;
+        stopTeachingReplay();
         moveStart = 0;
       }
       Object.entries(angles).forEach(([name, value]) => {
@@ -2595,7 +3024,7 @@
       if (source === 'ros' && !options?.forceFeedback && localMotionOwnsPose()) return;
       if (source !== 'ros') {
         stopPath();
-        teachingPlayback = null;
+        stopTeachingReplay();
         moveStart = 0;
       }
       if (options && options.animate) {
@@ -2610,7 +3039,17 @@
         if (!(options && options.preserveGhost)) syncGhostToRobot();
       }
     },
+    previewWristObservation,
+    setDepthPoints,
+    previewWristStorage,
+    setAssistantTarget(angles) {
+      if (!angles && !assistantPreview) return;
+      assistantPreview = Boolean(angles);
+      if (angles) updateGhostTarget(angles);
+      setGhostDisplay(assistantPreview);
+    },
     setFeedbackTarget(angles) {
+      if (assistantPreview || wristSnapshot?.userData.plan || teachingPlayback?.showTarget === false) return;
       if (!angles || typeof angles !== 'object') return;
       const target = { ...currentAngles };
       Object.entries(angles).forEach(([name, value]) => {
@@ -2620,14 +3059,23 @@
       setGhostDisplay(true);
     },
     setGhostVisible(visible) {
-      setGhostDisplay(visible);
+      if (!assistantPreview && !wristSnapshot?.userData.plan) setGhostDisplay(visible);
     },
     setHardwareFeedbackDriven(enabled) {
+      if (!enabled && hardwareFeedbackDriven) previewWristObservation(null);
       hardwareFeedbackDriven = Boolean(enabled);
-      if (hardwareFeedbackDriven) setGhostDisplay(false);
+      if (hardwareFeedbackDriven) {
+        setGhostDisplay(false);
+        // The simulation table and bins have no measured hardware location.
+        const toggle = document.getElementById('toggle-mujoco-scene');
+        if (toggle) toggle.checked = false;
+        if (mujocoSceneGroup) mujocoSceneGroup.visible = false;
+        invalidateScene(true);
+      }
     },
     setSimulationPresetFeedbackDriven(enabled) {
       simulationFeedbackDriven = Boolean(enabled);
+      if (simulationFeedbackDriven && animation?.runStep && moveSource === 'preset') moveStart = 0;
       if (!simulationFeedbackDriven) updateContacts(null);
       if (!hardwareFeedbackDriven && teachingPlayback?.rosControlled && !teachingPlayback.complete) {
         teachingPlayback.feedbackDriven = simulationFeedbackDriven;
@@ -2649,6 +3097,10 @@
       return {
         wristCamera: wristCamera.getDiagnostics(),
         mujocoSceneVisible: Boolean(mujocoSceneGroup && mujocoSceneGroup.visible),
+        wristStorage: wristSnapshot?.userData.storage || null,
+        depthScene: depthSnapshot?.userData || null,
+        wristObservation: wristSnapshot && !wristSnapshot.userData.storage ? { x: wristSnapshot.position.x, y: -wristSnapshot.position.z,
+          z: wristSnapshot.position.y, yaw: wristSnapshot.rotation.y, plan: wristSnapshot.userData.plan } : null,
         table: {
           centerX: TABLE_CENTER_X,
           width: TABLE_WIDTH,
@@ -2721,6 +3173,7 @@
   window.dispatchEvent(new Event('rebot-sim-api'));
   if (window.rebotI18n) {
     window.rebotI18n.onLangChange(() => {
+      renderTeachingStart();
       Object.entries(presets).forEach(([key, preset], index) => {
         const btn = els.presets && els.presets.children[index];
         if (btn) btn.textContent = t(preset.label);

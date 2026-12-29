@@ -13,10 +13,12 @@ import time
 
 import cv2
 import rclpy
-from rclpy.executors import ExternalShutdownException
+from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
 from rclpy.node import Node
 from sensor_msgs.msg import CompressedImage, Image
 from std_msgs.msg import String
+
+from .realsense import DepthError, RealSense
 
 
 @lru_cache(maxsize=128)
@@ -44,6 +46,8 @@ class Device:
     name: str
     key: str
     internal: bool
+    rgbd: bool = False
+    serial: str = ''
 
 
 def discover_devices(root=Path("/sys/class/video4linux")):
@@ -66,6 +70,12 @@ def discover_devices(root=Path("/sys/class/video4linux")):
                 continue
             name = (usb / "product" if (usb / "product").exists() else entry / "name").read_text().strip()
             name = name.replace("Intel(R) RealSense(TM) Depth Camera ", "RealSense D")
+            pid = (usb / "idProduct").read_text().strip().lower() if (usb / "idProduct").exists() else ""
+            rgbd = ((usb / "idVendor").read_text().strip().lower() == "8086" and pid in ("0b07", "0b3a")
+                    or ("realsense" in name.lower() and "435" in name))
+            serial = (usb / "serial").read_text().strip() if rgbd and (usb / "serial").exists() else ""
+            if rgbd and any(d.rgbd and d.serial == serial for d in devices):
+                continue  # The SDK owns all streams from this physical D435(i).
             location = usb / "removable"
             internal = (location.exists() and location.read_text().strip() == "fixed") or any(
                 tag in name.lower() for tag in ("integrated", "built-in", "facetime")
@@ -76,8 +86,10 @@ def discover_devices(root=Path("/sys/class/video4linux")):
             for attr in ("idVendor", "idProduct", "serial"):
                 if (usb / attr).exists():
                     identity.append((usb / attr).read_text())
+            if rgbd:
+                identity.append("aligned-rgbd")  # Never reuse a V4L2-only calibration.
             key = hashlib.sha256("\n".join(identity).encode()).hexdigest()[:16]
-            devices.append(Device(path, name, key, internal))
+            devices.append(Device(path, name, key, internal, rgbd, serial))
         except OSError:  # Permissions, device busy, or removed during enumeration.
             continue
     return devices
@@ -139,6 +151,9 @@ class UsbCamera:
     def __init__(self, node, device):
         self.node = node
         self.device = device
+        self.instance_id = time.monotonic_ns()
+        self.latest_frame = None
+        self.depth_error = ''
         self.base = f"{node.prefix}/cameras/usb_{device.key}"
         self.topics = ImageTopics(node, self.base)
         self.capture = None
@@ -146,6 +161,7 @@ class UsbCamera:
         self.pending = None
 
     def release(self):
+        self.latest_frame = None
         if self.capture is not None:
             self.capture.release()
             self.capture = None
@@ -159,8 +175,10 @@ class UsbCamera:
             return
         try:
             self.publish_frame(raw, jpeg, preview, frame_id)
-        except cv2.error as exc:
+        except (cv2.error, RuntimeError, OSError, ValueError) as exc:
             self.release()
+            if self.device.rgbd:
+                self.depth_error = str(exc) if isinstance(exc, DepthError) else 'depth_open'
             self.next_scan = time.monotonic() + 2
             self.node.get_logger().warning(f"Camera unavailable, retrying: {exc}", throttle_duration_sec=10)
 
@@ -169,18 +187,35 @@ class UsbCamera:
             if time.monotonic() < self.next_scan:
                 return
             self.next_scan = time.monotonic() + 2
-            self.capture = cv2.VideoCapture(self.device.path, cv2.CAP_V4L2)
-            if not self.capture.isOpened():
+            if self.device.rgbd:
+                self.capture = RealSense(self.device.serial)
+            else:
+                self.capture = cv2.VideoCapture(self.device.path, cv2.CAP_V4L2)
+                if not self.capture.isOpened():
+                    self.release()
+                    return
+                self.capture.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+                self.capture.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+                self.capture.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        depth = None
+        if self.device.rgbd:
+            frame, depth, acquired = self.capture.read_pair()
+            self.depth_error = ''
+        else:
+            ok, frame = self.capture.read()
+            acquired = time.monotonic()
+            if not ok or frame is None or frame.ndim != 3 or frame.shape[2] != 3:
                 self.release()
                 return
-            self.capture.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
-            self.capture.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
-            self.capture.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-        ok, frame = self.capture.read()
-        if not ok or frame is None or frame.ndim != 3 or frame.shape[2] != 3:
-            self.release()
-            return
         stamp = self.node.get_clock().now().to_msg()
+        if depth is not None:
+            lag = max(0, round((time.monotonic()-acquired)*1e9))
+            stamp.sec, stamp.nanosec = divmod(stamp.sec*10**9 + stamp.nanosec - lag, 10**9)
+        # The service uses this same full frame even for a scaled preview.
+        # Never open a second device, or keep an image after release.
+        if not self.device.internal:
+            # One atomic reference ensures the service never pairs frames across ticks.
+            self.latest_frame = (stamp.sec + stamp.nanosec * 1e-9, acquired, frame, depth)
         if raw_publishers:
             raw = Image()
             raw.header.stamp = stamp
@@ -209,6 +244,11 @@ class CameraHub(Node):
         self.scan()
         self.create_timer(2.0, self.scan)
         self.create_timer(0.125, self.tick)
+        try:
+            from .wrist.service import WristService
+            self.wrist = WristService(self)
+        except ImportError as exc:
+            self.get_logger().warning(f'Wrist calibration unavailable. Rebuild rebotarm_msgs: {exc}')
 
     def scan(self):
         self.devices = discover_devices()
@@ -232,7 +272,8 @@ class CameraHub(Node):
         entries = [
             dict(name=d.name, device=d.path, internal=d.internal, preview=True,
                  topic=f"{self.cameras[d.key].base}/image_raw/compressed",
-                 slot=next((s for s, dev in self.defaults.items() if dev == d), ""))
+                 slot=next((s for s, dev in self.defaults.items() if dev == d), ""),
+                 **(dict(rgbd=True, depth_error=self.cameras[d.key].depth_error) if d.rgbd else {}))
             for d in self.devices
         ]
         self.catalog.publish(String(data=json.dumps(entries, ensure_ascii=False)))
@@ -268,10 +309,14 @@ class CameraHub(Node):
 def main():
     rclpy.init()
     hub = CameraHub()
+    # Keep joint timestamps and video acquisition current during calibration.
+    executor = MultiThreadedExecutor(num_threads=2)
+    executor.add_node(hub)
     try:
-        rclpy.spin(hub)
+        executor.spin()
     except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
+        executor.shutdown()
         hub.close()
         rclpy.try_shutdown()

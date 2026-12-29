@@ -1,7 +1,9 @@
-# scan/connect/unlock/calibrate/disconnect/start/pause/resume/stop/heartbeat
+# scan/connect/unlock/calibrate/disconnect/start/start_direct/start_direct_enhanced/pause/resume/stop/heartbeat
 string operation
 string port
 string session_id
+# start: J1-J6 rad/s. Both direct operations use 0, no extra J1-J6 rate ramp.
+# start_direct_enhanced: optional bounded velocity feedforward on the RS follower.
 float64 speed
 bool follow_gripper
 bool absolute

@@ -53,6 +53,7 @@ const MIME_TYPES = {
   '.json': 'application/json; charset=utf-8',
   '.webmanifest': 'application/manifest+json; charset=utf-8',
   '.png': 'image/png',
+  '.pdf': 'application/pdf',
   '.dae': 'model/vnd.collada+xml',
   '.stl': 'model/stl',
   '.STL': 'model/stl',
@@ -161,6 +162,12 @@ function getLanAddresses() {
 
 function requestHandler(req, res) {
   const urlPath = req.url.split('?')[0];
+
+  if ((urlPath === '/api/llm/hardware-intent' && ['GET', 'POST'].includes(req.method)) ||
+      (urlPath === '/api/llm/hardware-chat' && req.method === 'POST')) {
+    handleHardwareAssistant(req, res, urlPath === '/api/llm/hardware-chat');
+    return;
+  }
 
   // MCP 配置端点
   if (urlPath === '/api/mcp/config') {
@@ -297,7 +304,7 @@ function proxyRequest(targetUrl, options, body, timeoutMs = 15000, streamTo = nu
     }
     const lib = url.protocol === 'https:' ? https : http;
     const reqOptions = {
-      hostname: url.hostname,
+      hostname: url.hostname === '[::1]' ? '::1' : url.hostname,
       port: url.port || (url.protocol === 'https:' ? 443 : 80),
       path: url.pathname + url.search,
       method: options.method || 'POST',
@@ -383,6 +390,43 @@ function proxyRequest(targetUrl, options, body, timeoutMs = 15000, streamTo = nu
     }
     proxyReq.end();
   });
+}
+
+// A hardware request must never use /chat, a remote agent or an MCP tool.
+// Absence of a local Qwen service leaves deterministic controls available.
+async function handleHardwareAssistant(req, res, conversation) {
+  try {
+    const url = new URL(DEFAULT_TEXT_AGENT_URL);
+    if (!['http:', 'https:'].includes(url.protocol) ||
+        !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) throw new Error('local only');
+    if (url.hostname === 'localhost') url.hostname = '127.0.0.1';
+    let body = '';
+    if (req.method === 'POST') {
+      const { text, history } = JSON.parse(await readBody(req));
+      if (typeof text !== 'string' || !text.trim() || text.length > (conversation ? 1000 : 120)) {
+        return sendJson(res, 400, { ok: false });
+      }
+      body = JSON.stringify(conversation ? { text, history } : { text });
+    }
+    const target = new URL(conversation ? '/hardware-chat' : '/hardware-intent', url);
+    const response = await proxyRequest(target.href, { method: req.method }, body,
+      conversation ? 65000 : body ? 10000 : 1500);
+    if (conversation && response.status === 404) {
+      return sendJson(res, 200, { ok: false, code: 'agent_outdated' });
+    }
+    if (response.status !== 200) throw new Error('unavailable');
+    const data = JSON.parse(response.body);
+    if (conversation) {
+      // Do not pass through events, tools, goals or any other model fields.
+      const reply = data.ok === true && typeof data.text === 'string' && data.text.trim();
+      return sendJson(res, 200, reply ? { ok: true, text: reply } :
+        { ok: false, local_qwen: data.local_qwen !== false });
+    }
+    sendJson(res, 200, body ? { ok: data.ok === true, category: data.category } :
+      { local_qwen: data.local_qwen === true });
+  } catch {
+    sendJson(res, 200, { ok: false, local_qwen: false });
+  }
 }
 
 // 代理到虚拟机的 text-agent HTTP 服务

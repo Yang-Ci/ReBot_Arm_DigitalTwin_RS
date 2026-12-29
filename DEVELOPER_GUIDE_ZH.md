@@ -275,6 +275,8 @@ ros2 service call /rebot_arm_rs/safe_home std_srvs/srv/Trigger '{}'
 分别以 100 Hz 和 60 Hz 取样。真机动作结束时检查位置和速度，超时返回
 `GOAL_TOLERANCE_VIOLATED`。测试取消与超时可从 [动作回调测试](rebotarm_ros2_RS/src/rebotarmcontroller/test/test_trajectory_action.py) 入手。
 
+[真机助手](DATA_FLOW_RS_ZH.md#24-本地助手的单次真机动作)单独使用 `/rebot_arm_rs/assistant/follow_joint_trajectory` 和 `/rebot_arm_rs/assistant/heartbeat`。只在真机控制器上注册，不能用普通轨迹接口替代。网页开关约束当前助手会话，不限制其他 ROS 客户端。
+
 ## 10. MuJoCo 与 Agent 接口
 
 ```text
@@ -343,6 +345,15 @@ REBOTARM_TEST_LOCAL_QWEN=1 python -m pytest -q rebotarm_ros2_RS/src/rebotarm_age
 ```
 
 安装了 Python Playwright 和 Chromium 的开发环境也可以运行 `python3 reBotArm_simulator-RS/scripts/check-chat-ui.py`。脚本加载本地网页文件，使用模拟响应检查模型切换、中文输入、重复提交、历史滚动和窄屏布局。它不启动 ROS、模型或机器人。
+
+真机助手可在没有 CAN 和实体设备的环境中复测。网页测试加载仓库中的 URDF，拦截 HTTP 请求，用内存 WebSocket 模拟回传。传输测试只在独立的测试命名空间中使用进程内 rosbridge 和虚拟执行器。
+
+```bash
+source scripts/rs_env.sh
+node --test reBotArm_simulator-RS/scripts/{arm-commands,tcp-kinematics}.test.js
+python3 -m pytest -q rebotarm_ros2_RS/src/rebotarmcontroller/test/test_assistant_{motion,transport}.py
+python3 reBotArm_simulator-RS/scripts/check-arm-chat-ui.py
+```
 
 ## 11. 关键参数与修改位置
 

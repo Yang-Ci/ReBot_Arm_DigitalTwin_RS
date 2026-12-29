@@ -34,8 +34,9 @@ models:
         # original high-stiffness baseline.
         mit_kp: [80.0, 150.0, 150.0, 50.0, 50.0, 50.0]
         mit_kd: [5.0, 10.0, 10.0, 5.0, 4.0, 4.0]
-        # Seeed's RS follower gains with gravity_compensation=True. Leader
-        # mode already uses cached gravity feedforward and sends v_des=0.
+        # Seeed's RS follower gains with gravity_compensation=True. Both
+        # modes use cached gravity feedforward. Standard follow uses v_des=0,
+        # enhanced follow adds bounded velocity without changing these gains.
         # Source: Seeed-Projects/lerobot-robot-seeed-b601 @ 0da1a1a
         leader_mit_kp: [50.0, 50.0, 50.0, 30.0, 50.0, 50.0]
         leader_mit_kd: [3.0, 5.0, 5.0, 3.0, 4.0, 4.0]

@@ -829,13 +829,13 @@ class ReBotArmToolBridge(Node):
         finally:
             self._pick_lock.release()
 
-    def store_color(self, color: str) -> dict[str, Any]:
-        return self._run_storage("store_color", color=color)
+    def store_color(self, color: str, held_only: bool = False) -> dict[str, Any]:
+        return self._run_storage("store_color", color=color, held_only=held_only)
 
     def store_all(self, progress=None) -> dict[str, Any]:
         return self._run_storage("store_all", progress=progress)
 
-    def _run_storage(self, tool, *, color=None, progress=None):
+    def _run_storage(self, tool, *, color=None, held_only=False, progress=None):
         blocked = self._motion_blocked(tool)
         if blocked is not None:
             return blocked
@@ -848,7 +848,7 @@ class ReBotArmToolBridge(Node):
         try:
             if tool == "store_all":
                 return BatchStorage(self, progress).run()
-            return StorageJob(self, color).run()
+            return StorageJob(self, color, held_only=held_only).run()
         finally:
             self._pick_lock.release()
 
@@ -1717,9 +1717,9 @@ def pick_color(
 
 
 @mcp.tool()
-def store_color(color: str) -> dict[str, Any]:
-    """Store one red, blue or yellow object in its matching RS physics bin. Requires motion_mode=allow."""
-    return _require_bridge().store_color(color)
+def store_color(color: str, held_only: bool = False) -> dict[str, Any]:
+    """Store a red, blue or yellow object in its matching RS physics bin. Set held_only to place a verified hold without picking. Requires motion_mode=allow."""
+    return _require_bridge().store_color(color, held_only=held_only)
 
 
 @mcp.tool()

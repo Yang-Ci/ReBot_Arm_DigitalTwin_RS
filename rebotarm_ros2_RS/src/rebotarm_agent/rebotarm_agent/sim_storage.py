@@ -92,13 +92,14 @@ class Measurement:
 class StorageJob:
     """Called only under the bridge's pick lock. Never plan a pick from body positions."""
 
-    def __init__(self, bridge, color, *, on_lift=None):
+    def __init__(self, bridge, color, *, on_lift=None, held_only=False):
         self.arm = bridge
         self.color = color
         self.zone = STORAGE_ZONES[color]
         self.steps = []
         self.pick = {}
         self.on_lift = on_lift
+        self.held_only = held_only
 
     def sample(self):
         arm = self.arm
@@ -227,6 +228,10 @@ class StorageJob:
             held = self.arm._held_sim_color
             prior = self.arm._held_sim_pick
             occupied = any(obj.get("grasped") for obj in self.arm._object_feedback.values())
+        # The grip can change between the status query and the motion lock.
+        # A follow-up placement must never fall through to detect-and-pick.
+        if self.held_only and not held:
+            raise StorageError("not_holding", "当前没有确认夹持的物体，未执行放置。")
         if held or occupied:
             if held != self.color or not prior or not frame.grasped or frame.supported:
                 raise StorageError("already_holding", "夹爪正占用或夹持状态不明，未自动松开。")

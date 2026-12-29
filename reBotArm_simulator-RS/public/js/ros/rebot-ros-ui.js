@@ -39,7 +39,6 @@
   const GRIPPER_VLIM_RAD_S = 5.0;
   const SAFE_HOME_GRIPPER_VLIM_RAD_S = 3.0;
   const SAFE_HOME_GRIPPER_TOLERANCE_RAD = 0.12;
-  const TEACH_ENDPOINT_DURATION_S = 3;
   const MUJOCO_OBJECT_NAMES = { red: 'red_cube', blue: 'blue_block', yellow: 'yellow_cylinder' };
   const STORAGE_ZONES = {
     red: { x: 0.49, y: -0.16, z: 0.1225 },
@@ -142,7 +141,6 @@
    checkIk: document.getElementById('ros-check-ik'),
    stopPath: document.getElementById('stop-path'),
    teachHardwareRecord: document.getElementById('teach-hardware-record'),
-   teachHardwareModeRow: document.getElementById('teach-hardware-mode-row'),
    teachHomeGripperRow: document.getElementById('teach-home-gripper-row'),
    teachHomeGripperMode: document.getElementById('teach-home-gripper-mode')
   };
@@ -189,7 +187,6 @@
   if (els.safeHomeCloseFirstRow) els.safeHomeCloseFirstRow.hidden = TARGET_KEY !== 'hardware';
   if (els.safetySection) els.safetySection.hidden = TARGET_KEY !== 'hardware';
   if (els.teachHardwareRecord) els.teachHardwareRecord.hidden = TARGET_KEY !== 'hardware';
-  if (els.teachHardwareModeRow) els.teachHardwareModeRow.hidden = TARGET_KEY !== 'hardware';
   if (els.teachHomeGripperRow) els.teachHomeGripperRow.hidden = TARGET_KEY !== 'hardware';
   setTranslatedLabel(els.mirrorLabel, TARGET_KEY === 'simulation' ? 'ros.mirrorSim' : 'ros.mirrorHardware');
   if (TARGET_KEY === 'simulation' && els.mirror) els.mirror.checked = true;
@@ -234,12 +231,23 @@
  let latestRosFingerState = null;
  let rosBackend = 'unknown';
  let latestArmEnabled = false;
+  let wristStatusOK = false;
+  let wristArmState = '';
+  let wristArmHealthy = false;
+  let wristStatusSequence = 0;
+  let wristArmMoving = false;
+  let wristJointTime = -Infinity;
+  let assistantMotion = null;
+  let hardwareJointSample = null;
+  let assistantGripperOK = false;
+  let assistantStatusOK = false;
  let armStatusSeen = false;
  let armStatusRequested = false;
  let rosTargetReady = false;
  let rosConnectionState = 'closed';
  let rosStatusMessage = '';
   let latestJointStateAt = 0;
+  let completeJointStateAt = -Infinity;
   let latestMujocoStateAt = 0;
   let latestGripperPosition = null;
   let latestGripperVelocity = null;
@@ -310,6 +318,7 @@
   let sliderFeedbackFrame = 0;
   let gripperRepublishTimer = 0;
 
+  const isHardware = TARGET_KEY === 'hardware';
   // Hardware teaching needs the full driver publication rate; throttling here
   // would silently discard encoder samples.
   client.subscribe(REQUIRED_TOPICS.jointStates, 'sensor_msgs/msg/JointState', handleJointStates, { throttleRate: 0 });
@@ -317,7 +326,9 @@
     client.subscribe(REQUIRED_TOPICS.mujocoJointStates, 'sensor_msgs/msg/JointState', handleMujocoJointStates, { throttleRate: 16, queueLength: 1 });
   }
   client.subscribe(REQUIRED_TOPICS.gripper, 'rebotarm_msgs/msg/JointMotorState', handleGripperState, { throttleRate: 80 });
-  client.subscribe(REQUIRED_TOPICS.armStatus, 'rebotarm_msgs/msg/ArmStatus', handleArmStatus, { throttleRate: 200 });
+  // Hardware status is event-driven. Never drop a brief change of ownership,
+  // a disable, or the final transition from TRAJ_RUNNING back to IDLE.
+  client.subscribe(REQUIRED_TOPICS.armStatus, 'rebotarm_msgs/msg/ArmStatus', handleArmStatus, { throttleRate: isHardware ? 0 : 200 });
   client.subscribe(REQUIRED_TOPICS.visionDetections, 'std_msgs/msg/String', handleVisionDetections, { throttleRate: 0, queueLength: 1 });
   client.subscribe(REQUIRED_TOPICS.simAnimation, 'std_msgs/msg/String', handleSimAnimationEvent, { throttleRate: 0 });
   client.subscribe(REQUIRED_TOPICS.objectStates, 'std_msgs/msg/String', handleMujocoObjectStates, { throttleRate: 0, queueLength: 1 });
@@ -339,7 +350,6 @@
 
   const cameraGrid = document.getElementById('camera-grid');
   const secondaryFeed = document.getElementById('camera-secondary');
-  const isHardware = TARGET_KEY === 'hardware';
   document.getElementById('ros-hardware-flag').hidden = !isHardware;
   if (isHardware && cameraTitle) {
     cameraTitle.dataset.i18n = 'camera.hardware';
@@ -378,6 +388,15 @@
   let rosImages = new Map();
   const primaryPreview = createCameraPreview('ros-camera', REQUIRED_TOPICS.cameraImage);
   const previews = [primaryPreview];
+  const wristVision = isHardware ? window.createWristVision?.({
+    client, canMove: canStartWristPick, move: runWristPick, store: runWristStorage,
+    gravity: { state: wristGravityState, change: changeWristGravity },
+    stop: stopWebPlayback, syncFeed: primaryPreview.sync
+  }) : null;
+  if (isHardware) {
+    document.getElementById('ros-legacy-vision').hidden = true;
+    window.reBotWristStorage = wristVision?.storage;
+  }
   const refreshCameras = document.getElementById('camera-refresh');
   if (!isHardware) {
     document.getElementById('ros-wrist-row').hidden = false;
@@ -453,6 +472,11 @@
     const cameras = new Set([...rosImages.keys()].map(topic => topic.replace(/\/compressed$/, '')));
     const multiple = cameras.size > 1 || cameraDevices?.length > 1;
     previews.forEach(preview => preview.setSources(rosImages, multiple));
+    if (wristVision) {
+      const device = primaryPreview.usbDevice();
+      wristVision.source(device?.internal === false ? device.topic : '', device?.rgbd === true,
+        typeof device?.depth_error === 'string' ? device.depth_error : '');
+    }
   }
 
   function syncCameraPreview() {
@@ -513,6 +537,7 @@
     const normalThrottleMs = wrist ? 70 : 120;
     let throttleMs = normalThrottleMs;
     let hasFrame = false;
+    let decodedAt = 0;
     if (optionalFeed) optionalFeed.hidden = !wrist || !showWrist.checked;
     if (enabled) {
       enabled.checked = true;
@@ -539,7 +564,9 @@
       const label = selectedDevice()?.name || (ownDevice && (cameraDevices ? defaultDevice()?.name : deviceName));
       if (label) {
         delete name.dataset.i18n;
-        name.textContent = name.title = usbWrist ? `${t('camera.wrist')} · ${label}` : label;
+        const rgbd = selectedDevice()?.rgbd || (ownDevice && defaultDevice()?.rgbd);
+        name.textContent = name.title = rgbd ? 'RGB-D · ' + label :
+          usbWrist ? `${t('camera.wrist')} · ${label}` : label;
       } else {
         name.dataset.i18n = fallback;
         name.textContent = t(fallback);
@@ -565,7 +592,7 @@
         labels.set(defaultTopic, assigned ? `${t('camera.default')} · ${assigned.name}` : t('camera.choose'));
         for (const device of cameraDevices) {
           choices.set(device.topic, compressedType);
-          labels.set(device.topic, `${device.name} · ${device.device}`);
+          labels.set(device.topic, `${device.name}${device.rgbd ? ' · RGB-D' : ''} · ${device.device}`);
         }
         if (missingDevice()) labels.set(topic, t('camera.removed'));
       }
@@ -628,6 +655,8 @@
 
     function clearFrame() {
       decoding = null;
+      decodedAt = 0;
+      if (usbWrist) wristVision?.drawFeed(null);
       if (hasFrame) canvas.getContext('2d').clearRect(0, 0, canvas.width, canvas.height);
       hasFrame = false;
     }
@@ -653,6 +682,7 @@
     }
 
     function lastFrame() {
+      if (usbWrist && wristVision) return decodedAt;
       return stream?.getLastMessageAt(streamTopic) || 0;
     }
 
@@ -684,6 +714,8 @@
         if (canvas.height !== image.naturalHeight) canvas.height = image.naturalHeight;
         canvas.getContext('2d').drawImage(image, 0, 0);
         hasFrame = true;
+        decodedAt = Date.now();
+        if (usbWrist) wristVision?.drawFeed(canvas);
         setStatus(`${canvas.width}x${canvas.height}`, 'online');
       } catch (_) {
         if (decoding !== image) return;
@@ -721,7 +753,8 @@
         streamTopic = desired;
         throttleMs = normalThrottleMs;
       }
-      if (!client.connected || !canvas || !visible || document.hidden || optionalFeed?.hidden ||
+      const wristInUse = usbWrist && wristVision?.needsFeed();
+      if (!client.connected || !canvas || (!visible && !wristInUse) || document.hidden || optionalFeed?.hidden ||
           (cameraWindow.hidden && !cameraDialog.open) ||
           missingDevice() || needsChoice() || (enabled && !enabled.checked)) {
         stop();
@@ -792,7 +825,8 @@
       update();
     }
 
-    return { announce, sync, reset, update, lastFrame, setSources, restoreUsbWrist, selectedTopic: () => topic };
+    return { announce, sync, reset, update, lastFrame, setSources, restoreUsbWrist, selectedTopic: () => topic,
+      usbDevice: () => topic === defaultTopic ? defaultDevice() : selectedDevice() };
   }
 
   function updateConnectionControls(state) {
@@ -882,6 +916,7 @@
     if (event.detail <= 1) return disconnectRos();
   });
  window.addEventListener('pagehide', () => {
+   stopAssistant();
    stopCameraPreview();
    client.autoReconnect = false;
    if (client.socket) client.socket.close();
@@ -962,10 +997,10 @@
     if (els.visionColor.value === 'auto') autoVisionTargetColor = '';
     updateSelectedVisionTarget();
   });
-  if (els.visionFillPose) els.visionFillPose.addEventListener('click', fillPoseFromVisionTarget);
-  if (els.visionMoveAbove) els.visionMoveAbove.addEventListener('click', moveAboveVisionTarget);
-  if (els.visionPickDemo) els.visionPickDemo.addEventListener('click', requestVisionPick);
-  if (els.visionPlaceDemo) els.visionPlaceDemo.addEventListener('click', requestVisionPlace);
+  if (!isHardware && els.visionFillPose) els.visionFillPose.addEventListener('click', fillPoseFromVisionTarget);
+  if (!isHardware && els.visionMoveAbove) els.visionMoveAbove.addEventListener('click', moveAboveVisionTarget);
+  if (!isHardware && els.visionPickDemo) els.visionPickDemo.addEventListener('click', requestVisionPick);
+  if (!isHardware && els.visionPlaceDemo) els.visionPlaceDemo.addEventListener('click', requestVisionPlace);
   if (els.stopPath) {
     els.stopPath.addEventListener('click', () => {
       stopWebPlayback();
@@ -988,6 +1023,7 @@
       stopWebPlayback();
       if (hardwareTeachActive) void stopHardwareTeaching(true);
     }
+    wristVision?.refreshGravity?.();
   });
   els.mirror.addEventListener('change', () => {
     resetFeedbackRenderer();
@@ -1009,6 +1045,13 @@
     if (typeof sim.setHardwareFeedbackDriven === 'function') {
       sim.setHardwareFeedbackDriven(TARGET_KEY === 'hardware');
     }
+    // Capturing a start pose is read-only. Never use a filtered display,
+    // a pending slider target, or joints assembled from different frames.
+    sim.setTeachingFeedbackReader?.(() => {
+      if (!isHardware && !client.connected && rosConnectionState === 'closed') return sim.getAngles();
+      if (!client.connected || performance.now() - completeJointStateAt >= 500) return null;
+      return isHardware ? hardwareJointSample : latestJointPositions;
+    });
     updateSimulationPresetFeedbackMode();
     sim.onCommand((command) => forwardSimCommand(command));
     bindJointSliderFallback();
@@ -1034,8 +1077,21 @@
   }
 
   function handleJointStates(msg) {
-    if (!window.reBotSim || !Array.isArray(msg.name) || !Array.isArray(msg.position)) return;
+    if (isHardware) hardwareJointSample = null;
+    if (!window.reBotSim || !Array.isArray(msg.name) || !Array.isArray(msg.position)) {
+      if (isHardware) window.llmUI?.revokeHardware?.();
+      return;
+    }
     const next = jointAnglesFromState(msg);
+    if (isHardware) {
+      // Never retain the previous good timestamp for incomplete or invalid feedback.
+      const complete = JOINT_NAMES.every(name => Number.isFinite(msg.position[msg.name.indexOf(name)]));
+      wristJointTime = complete ? performance.now() : -Infinity;
+      if (complete && JOINT_NAMES.every(name => msg.name.indexOf(name) === msg.name.lastIndexOf(name))) {
+        hardwareJointSample = Object.fromEntries(JOINT_NAMES.map(name => [name, msg.position[msg.name.indexOf(name)]]));
+      }
+      if (!hardwareJointSample) window.llmUI?.revokeHardware?.();
+    }
     const useDriverState = TARGET_KEY !== 'simulation' || !mujocoStateIsFresh();
     if (useDriverState) {
       const finger = msg.name.findIndex((name) => String(name).toLowerCase().endsWith('gripper_joint1'));
@@ -1053,13 +1109,14 @@
       );
     }
 
-    if (useDriverState && Object.keys(next).length) {
-      latestJointPositions = { ...(latestJointPositions || {}), ...next };
-      latestJointStateAt = performance.now();
-    }
-    if (useDriverState) updateFeedbackError(next);
-
     if (useDriverState) {
+      if (Object.keys(next).length) {
+        latestJointPositions = { ...(latestJointPositions || {}), ...next };
+        latestJointStateAt = performance.now();
+      }
+      completeJointStateAt = JOINT_NAMES.every(name => Number.isFinite(next[name]))
+        ? latestJointStateAt : -Infinity;
+      updateFeedbackError(next);
       const displayAngles = TARGET_KEY === 'hardware'
         ? filterHardwareJointAngles(next, performance.now())
         : next;
@@ -1109,6 +1166,8 @@
     if (!window.reBotSim || !Array.isArray(msg.name) || !Array.isArray(msg.position)) return;
     const next = jointAnglesFromState(msg);
     latestMujocoStateAt = performance.now();
+    completeJointStateAt = JOINT_NAMES.every(name => Number.isFinite(next[name]))
+      ? latestMujocoStateAt : -Infinity;
     if (Object.keys(next).length) {
       latestJointPositions = { ...(latestJointPositions || {}), ...next };
       latestJointStateAt = latestMujocoStateAt;
@@ -1117,7 +1176,7 @@
     }
 
     const gripperIndex = msg.name.findIndex((name) => String(name).toLowerCase().endsWith('gripper_joint1'));
-    const fingerPosition = gripperIndex >= 0 ? Number(msg.position[gripperIndex]) : NaN;
+    const fingerPosition = gripperIndex >= 0 ? msg.position[gripperIndex] : NaN;
     if (Number.isFinite(fingerPosition)) {
       const width = mujocoFingerToWidth(fingerPosition);
       const fingerVelocity = Array.isArray(msg.velocity)
@@ -1152,7 +1211,7 @@
         });
         hideGhostWhenTargetsRetired();
       }
-    }
+    } else latestGripperAt = -Infinity;
     updateDiagnostics();
   }
 
@@ -1160,7 +1219,7 @@
     const next = {};
     msg.name.forEach((name, index) => {
       const simName = normalizeJointName(name);
-      const value = Number(msg.position[index]);
+      const value = msg.position[index];
       if (!simName || !Number.isFinite(value)) return;
       next[simName] = value;
     });
@@ -1412,11 +1471,13 @@
   }
 
   function scheduleHardwareBatchFeedbackFinish() {
-    if (simTargetAngles.size > 0 || !hardwareBatchFeedbackActive) return;
-    if (hardwareBatchFinishTimer) window.clearTimeout(hardwareBatchFinishTimer);
+    // TCP replay has no display target. Keep all axes on the same feedback
+    // clock until the action completes, even when the target map is empty.
+    if (activeTeachingReplay || activePresetTransition || simTargetAngles.size > 0 ||
+        !hardwareBatchFeedbackActive || hardwareBatchFinishTimer) return;
     hardwareBatchFinishTimer = window.setTimeout(() => {
       hardwareBatchFinishTimer = 0;
-      if (simTargetAngles.size > 0) return;
+      if (activeTeachingReplay || activePresetTransition || simTargetAngles.size > 0) return;
       hardwareBatchFeedbackActive = false;
       resetFeedbackRenderer();
       if (window.reBotSim && typeof window.reBotSim.setGhostVisible === 'function') {
@@ -1535,8 +1596,12 @@
   }
 
   function handleGripperState(msg) {
+    if (isHardware) assistantGripperOK = Number.isFinite(msg.position) && msg.position >= -.075 &&
+      msg.position <= OPEN_GRIPPER_MOTOR_RAD + .075 && !msg.status_code;
+    if (isHardware && !assistantGripperOK) window.llmUI?.revokeHardware?.();
     const useDriverState = TARGET_KEY !== 'simulation' || !mujocoStateIsFresh();
-    if (useDriverState && typeof msg.position === 'number') {
+    if (useDriverState && !Number.isFinite(msg.position)) latestGripperAt = -Infinity;
+    if (useDriverState && Number.isFinite(msg.position)) {
       latestGripperPosition = gripperMotorToWidth(msg.position);
       latestGripperAt = performance.now();
     }
@@ -1626,6 +1691,7 @@
     clearSimulationGoal();
     simTargetAngles.clear();
     mirrorHoldUntil.clear();
+    if (motion.showTarget === false) return;
     simulationGoal = { motion, joints, visible: false };
     updateSimulationGoal();
   }
@@ -1673,6 +1739,17 @@
     }
   }
 
+  function healthyJointCodes(codes) {
+    // rosbridge JSON encodes uint8[] as base64. Accept a numeric array too
+    // for transports that preserve the original ROS representation.
+    if (typeof codes === 'string') {
+      try { return atob(codes) === '\0'.repeat(JOINT_NAMES.length); }
+      catch { return false; }
+    }
+    return Array.isArray(codes) && codes.length === JOINT_NAMES.length &&
+      codes.every(code => code === 0);
+  }
+
   function handleArmStatus(msg) {
     armStatusSeen = true;
     latestArmEnabled = Boolean(msg.enabled);
@@ -1680,6 +1757,18 @@
     const mode = msg.mode || 'unknown';
     updateRosBackend(mode);
     const machine = msg.state_machine || 'unknown';
+    wristArmMoving = machine === 'TRAJ_RUNNING';
+    wristStatusOK = ['LOWLEVEL_STREAMING', 'IDLE', 'TRAJ_RUNNING'].includes(machine) &&
+      ['mit', 'pos_vel'].includes(mode) && !msg.error_codes?.length;
+    if (isHardware) {
+      wristStatusSequence++;
+      wristArmState = machine;
+      wristArmHealthy = msg.enabled === true && msg.control_loop_active === true &&
+        ['mit', 'pos_vel'].includes(mode) && Array.isArray(msg.error_codes) &&
+        !msg.error_codes.length && healthyJointCodes(msg.per_joint_status_code);
+      assistantStatusOK = wristStatusOK && wristArmHealthy;
+      if (!assistantStatusOK) window.llmUI?.revokeHardware?.();
+    }
     const errors = Array.isArray(msg.error_codes) && msg.error_codes.length ? t('fb.errors', { codes: msg.error_codes.join(', ') }) : '';
     setMessage(`${enabled}，模式 ${mode}，状态 ${machine}${errors}`, false);
     updateGravityStatus(machine === 'GRAVITY_COMP', machine, 'arm');
@@ -1832,6 +1921,27 @@
   }
 
  function forwardSimCommand(command) {
+   if (assistantMotion) return;
+   if (isHardware) window.llmUI?.cancelPreview?.('changed');
+   if (command?.type === 'preset-path') {
+     if (!isHardware && !client.connected && rosConnectionState === 'closed') return;
+     const generation = playbackGeneration;
+     const socket = client.socket;
+     command.claim(step => {
+       if (generation !== playbackGeneration || socket !== client.socket || !controlAllowed(true) ||
+           hardwareTeachActive || hardwareTeachBusy || visionSequenceBusy || pendingWebMotions.size ||
+           window.reBotControlMode?.is('motorbridge')) return false;
+       const now = performance.now();
+       if (now - completeJointStateAt >= 1000 || !latestGripperAt || now - latestGripperAt >= 1000) {
+         setMessage(t('adv.pathFeedback'));
+         writeLog(t('adv.pathFeedback'), 'warn');
+         return false;
+       }
+       return forwardJointBatch({ ...step, source: 'preset', loop: true });
+     });
+     return;
+   }
+   if (isHardware && (visionSequenceBusy || wristVision?.active())) return;
    if (command?.type === 'execute-current-pose') {
      void executeCurrentPoseCommand(command);
      return;
@@ -2098,20 +2208,23 @@
       ? command.waypoints.filter((point) => point && point.joints)
       : [];
     const endpointOnly = command && command.mode === 'endpoint';
-    if ((!endpointOnly && waypoints.length < 2) || (endpointOnly && !waypoints.length) || !controlAllowed(false)) return;
-    const finalJoints = waypoints[waypoints.length - 1].joints;
-    if (TARGET_KEY === 'hardware') {
-      Object.entries(finalJoints).forEach(([name, value]) => {
-        if (JOINT_NAMES.includes(name) && Number.isFinite(Number(value))) {
-          simTargetAngles.set(name, Number(value));
-        }
-      });
+    if (waypoints.length < (endpointOnly ? 1 : 2)) return;
+    if (endpointOnly && (hardwareTeachBusy || pendingWebMotions.size || window.reBotLeaderActive ||
+        window.reBotControlMode?.is('motorbridge'))) {
+      return command.complete?.(false, t('adv.planBusy'));
     }
-    setHardwareTargetGhost(finalJoints);
+    if (!controlAllowed(false)) {
+      // Only a disconnected simulation can own a local endpoint preview.
+      if (endpointOnly && (isHardware || client.connected)) {
+        command.complete?.(false, t(!client.connected ? 'msg.rosNotConnected' :
+          !rosTargetReady ? 'msg.targetNotReady' : 'msg.controlLockClosed'));
+      }
+      return;
+    }
     if (hardwareBatchFinishTimer) window.clearTimeout(hardwareBatchFinishTimer);
     hardwareBatchFinishTimer = 0;
     hardwareBatchFeedbackActive = TARGET_KEY === 'hardware' && els.mirror.checked;
-    if (!hardwareBatchFeedbackActive) resetFeedbackRenderer();
+    if (endpointOnly || !hardwareBatchFeedbackActive || command.showTarget === false) resetFeedbackRenderer();
     if (typeof command.claim === 'function') {
       // The simulation already falls back to driver feedback when MuJoCo
       // samples are late. A single delayed sample must not change renderers.
@@ -2120,13 +2233,39 @@
     void runTeachingReplayOnRos(command, waypoints);
   }
 
-  function setHardwareTargetGhost(joints) {
-    if (
-      TARGET_KEY !== 'hardware' ||
-      !window.reBotSim ||
-      typeof window.reBotSim.setFeedbackTarget !== 'function'
-    ) return;
-    window.reBotSim.setFeedbackTarget(joints);
+  function showTeachingTarget(replay, joints) {
+    if (!isHardware) return beginSimulationGoal(replay, joints);
+    simTargetAngles.clear();
+    mirrorHoldUntil.clear();
+    if (replay.showTarget === false) return;
+    for (const name of JOINT_NAMES) {
+      if (Number.isFinite(joints[name])) simTargetAngles.set(name, joints[name]);
+    }
+    window.reBotSim?.setFeedbackTarget?.(joints);
+  }
+
+  async function playEndpointMoves(command, waypoints, replay, onProgress) {
+    let start = JOINT_NAMES.map(name => command.startAngles[name]);
+    // Each move has its own action result. A failed or cancelled approach
+    // must not start the taught move. Progress stays on one replay clock.
+    for (const [index, point] of waypoints.entries()) {
+      const goal = JOINT_NAMES.map(name => point.joints[name]);
+      const offset = index ? waypoints[index - 1].t : 0;
+      const approaching = index < waypoints.length - 1;
+      showTeachingTarget(replay, point.joints);
+      const result = await sendTrajectory(
+        buildSmoothJointMovePoints(start, goal, (point.t - offset) / 1000),
+        t(approaching ? 'teach.toStart' : 'teach.toEndpoint'),
+        {
+          noRetry: true,
+          onProgress(ms) { onProgress(Math.min(point.t, offset + ms), approaching); }
+        }
+      );
+      if (!movementSucceeded(result) || replay.cancelled || command.isActive?.() === false || !controlAllowed(false)) return false;
+      if (approaching) onProgress(point.t);
+      start = goal;
+    }
+    return true;
   }
 
   async function runTeachingReplayOnRos(command, waypoints) {
@@ -2134,45 +2273,35 @@
     cancelPendingWebMotionCommands();
     const endpointOnly = command && command.mode === 'endpoint';
     const lastTime = Number(waypoints[waypoints.length - 1].t) || 0;
-    const recordedDuration = endpointOnly ? TEACH_ENDPOINT_DURATION_S : Math.max(0.4, lastTime / 1000);
-    let points;
-    if (endpointOnly) {
-      const start = getCurrentRosPositions();
-      const finalJoints = waypoints[waypoints.length - 1].joints;
-      const goal = JOINT_NAMES.map((name, index) => {
-        const value = Number(finalJoints[name]);
-        return Number.isFinite(value) ? value : start[index];
-      });
-      points = buildSmoothJointMovePoints(start, goal, TEACH_ENDPOINT_DURATION_S);
-    } else {
-      points = buildTeachingTrajectoryPoints(waypoints);
-    }
-    const label = endpointOnly
-      ? '示教最终位置（3.0 秒）'
-      : `机械臂示教回放（${waypoints.length} 点 / ${recordedDuration.toFixed(1)} 秒）`;
     let success = false;
     let message = '示教回放失败，请查看 ROS 日志';
     if (activeTeachingReplay) activeTeachingReplay.cancelled = true;
-    const replay = { cancelled: false };
+    const replay = { cancelled: false, showTarget: command.showTarget };
     activeTeachingReplay = replay;
-    beginSimulationGoal(replay, waypoints[waypoints.length - 1].joints);
     const events = buildTeachingGripperEvents(waypoints, endpointOnly);
     let next = 0;
-    function onProgress(ms) {
-      if (replay.cancelled) return;
-      command.progress?.(ms);
-      if (next >= events.length || events[next].t > ms) return;
+    function onProgress(ms, approaching = false) {
+      if (replay.cancelled || command.isActive?.() === false) return;
+      command.progress?.(ms, approaching);
+      if (approaching || next >= events.length || events[next].t > ms) return;
       // One late feedback message must not replay every obsolete finger pose.
       while (next + 1 < events.length && events[next + 1].t <= ms) next += 1;
       publishTeachingReplayGripper(events[next++].position);
     }
     try {
-      const result = await sendTrajectory(points, label, {
-        profile: endpointOnly ? undefined : 'teaching-replay', onProgress
-      });
-      success = movementSucceeded(result) && !replay.cancelled;
+      if (endpointOnly) {
+        success = await playEndpointMoves(command, waypoints, replay, onProgress);
+      } else {
+        showTeachingTarget(replay, waypoints.at(-1).joints);
+        const duration = Math.max(0.4, lastTime / 1000);
+        const label = `机械臂示教回放（${waypoints.length} 点 / ${duration.toFixed(1)} 秒）`;
+        const result = await sendTrajectory(buildTeachingTrajectoryPoints(waypoints), label, {
+          profile: 'teaching-replay', onProgress
+        });
+        success = movementSucceeded(result) && !replay.cancelled;
+      }
       if (success) onProgress(lastTime);
-      if (success) message = endpointOnly ? '示教最终位置回放完成' : '示教轨迹回放完成';
+      if (success) message = t('sim.replayDone');
     } catch (error) {
       writeLog(`示教回放失败：${error && error.message ? error.message : error}`, 'error');
     } finally {
@@ -2222,13 +2351,13 @@
   function simulationRendersTrajectory() {
     // Teaching renders from feedback or the controller clock. An extra
     // waypoint write would cancel it, even during a brief gap in feedback.
-    return TARGET_KEY === 'simulation' && (activeTeachingReplay ||
+    return TARGET_KEY === 'simulation' && (activeTeachingReplay || activePresetTransition?.loop ||
       (els.mirror.checked && (activePresetTransition || mujocoStateIsFresh())));
   }
 
   function publishTeachingReplayGripper(position) {
     publishGripperWidthCommand(position);
-    if (simulationRendersTrajectory()) return;
+    if (simulationRendersTrajectory() || activeTeachingReplay?.showTarget === false || activePresetTransition?.loop) return;
     simTargetAngles.set('gripper', position);
     mirrorHoldUntil.set('gripper', performance.now() + 500);
     syncSimGripper(position);
@@ -2333,7 +2462,7 @@
 
   function resetWebControlState() {
     cancelPendingWebMotionCommands();
-    cancelHardwareSliderFeedback();
+    resetFeedbackRenderer();
     simTargetAngles.clear();
     mirrorHoldUntil.clear();
     lastPublishedCommandValues.clear();
@@ -2403,6 +2532,12 @@
   }
 
   function forwardJointBatch(command) {
+    if (command?.source === 'preset' && activePresetTransition) {
+      const message = '姿态预设正在平滑切换，请等待当前动作完成';
+      setMessage(message);
+      writeLog(message, 'warn');
+      return false;
+    }
     cancelDampedSliderCommands();
     const joints = command && command.joints && typeof command.joints === 'object' ? command.joints : {};
     const names = [...JOINT_NAMES, 'gripper'].filter((name) => typeof joints[name] === 'number' && Number.isFinite(joints[name]));
@@ -2421,13 +2556,11 @@
       });
     }
 
-    if (!controlAllowed(false)) return;
-
-    if (
-      TARGET_KEY === 'hardware' &&
-      els.mirror.checked &&
-      command.source === 'preset'
-    ) {
+    if (!controlAllowed(false)) return false;
+    if (command.source === 'preset' && isHardware) {
+      window.reBotSim?.setFeedbackTarget?.(joints);
+    }
+    if (isHardware && els.mirror.checked && command.source === 'preset') {
       if (hardwareBatchFinishTimer) window.clearTimeout(hardwareBatchFinishTimer);
       hardwareBatchFinishTimer = 0;
       resetFeedbackRenderer();
@@ -2436,8 +2569,7 @@
     }
 
     if (command.source === 'preset') {
-      void runSmoothPresetTransition(command, joints);
-      return;
+      return runSmoothPresetTransition(command, joints);
     }
 
     names.forEach((name) => {
@@ -2466,16 +2598,6 @@
   }
 
   async function runSmoothPresetTransition(command, joints) {
-    if (activePresetTransition) {
-      const message = '姿态预设正在平滑切换，请等待当前动作完成';
-      setMessage(message);
-      writeLog(message, 'warn');
-      if (!simulationGoal && window.reBotSim && typeof window.reBotSim.setGhostVisible === 'function') {
-        window.reBotSim.setGhostVisible(false);
-      }
-      return;
-    }
-
     const start = getCurrentRosPositions();
     const goal = JOINT_NAMES.map((name, index) => {
       const value = Number(joints[name]);
@@ -2494,7 +2616,7 @@
       1,
       30
     );
-    const playback = { cancelled: false };
+    const playback = { cancelled: false, loop: command.loop };
     activePresetTransition = playback;
     beginSimulationGoal(playback, joints);
     let success = false;
@@ -2513,11 +2635,11 @@
         const eased = ratio * ratio * (3 - 2 * ratio);
         publishTeachingReplayGripper(gripperStart + (gripperGoal - gripperStart) * eased);
       }
-      const result = await sendTrajectory(points, label, { onProgress });
-      success = movementSucceeded(result) && !playback.cancelled;
-      if (success) {
+      const result = await sendTrajectory(points, label, { onProgress, noRetry: command.loop });
+      if (movementSucceeded(result) && !playback.cancelled && controlAllowed(false)) {
         onProgress(duration * 1000);
-        writeLog(`${command.label || '姿态预设'}平滑切换完成`, 'ok');
+        success = !command.loop || await waitForPresetFeedback(playback, joints);
+        if (success) writeLog(`${command.label || '姿态预设'}平滑切换完成`, 'ok');
       }
     } catch (error) {
       const message = `${command.label || '姿态预设'}切换失败：${error && error.message ? error.message : error}`;
@@ -2526,8 +2648,32 @@
     } finally {
       playback.cancelled = true;
       finishSimulationGoal(playback, success);
-      if (activePresetTransition === playback) activePresetTransition = null;
+      if (activePresetTransition === playback) {
+        activePresetTransition = null;
+        if (!success || command.loop) resetWebControlState();
+        else scheduleHardwareBatchFeedbackFinish();
+      }
     }
+    return success;
+  }
+
+  async function waitForPresetFeedback(playback, joints) {
+    // A low-level stream can finish before the robot arrives. Even a
+    // successful arm action does not include the separately commanded J7.
+    const started = performance.now();
+    while (performance.now() - started < 2000) {
+      await sleep(40);
+      if (playback.cancelled || !controlAllowed(false)) return false;
+      const now = performance.now();
+      if (now - started >= 2000) break;
+      if (completeJointStateAt > started && latestGripperAt > started &&
+          now - completeJointStateAt < 350 && now - latestGripperAt < 350 &&
+          JOINT_NAMES.every(name => Math.abs(latestJointPositions[name] - joints[name]) <= 0.025) &&
+          Math.abs(latestGripperPosition - joints.gripper) <= 0.003) return true;
+    }
+    setMessage(t('adv.pathTimeout'));
+    writeLog(t('adv.pathTimeout'), 'warn');
+    return false;
   }
 
  async function checkIk() {
@@ -2704,7 +2850,7 @@
     }
   }
 
-  async function sendTrajectory(points, optimisticMessage, { profile, onProgress } = {}) {
+  async function sendTrajectory(points, optimisticMessage, { profile, onProgress, noRetry } = {}) {
     if (!points.length) return;
     if (shouldUseLowLevelTrajectory()) {
       setMessage(t('msg.simLowLevelSuffix', { label: optimisticMessage }));
@@ -2729,7 +2875,7 @@
       }
     }
     return trackWebMotion(guardedCall(
-      () => client.followJointTrajectory(JOINT_NAMES, points, { profile, onFeedback }),
+      () => client.followJointTrajectory(JOINT_NAMES, points, { profile, onFeedback, noRetry }),
       optimisticMessage
     ));
   }
@@ -2802,9 +2948,13 @@
   }
 
   function stopWebPlayback() {
+    stopAssistant();
+    window.llmUI?.revokeHardware?.();
+    if (wristVision) wristVision.cancel(false);
     playbackGeneration += 1;
     queuedVisionOperation = null;
     clearSimulationGoal();
+    window.reBotSim?.stopPresetPath?.();
     if (activePosePlan) {
       activePosePlan = null;
       if (lowLevelPlayback?.previewOnly) showPlanStatus('adv.planStopped');
@@ -2812,10 +2962,11 @@
     }
     pendingWebMotions.clear();
     window.reBotSim?.setRosMotionActive?.(false);
-    cancelPendingWebMotionCommands();
+    resetWebControlState();
     cancelLowLevelPlayback();
     if (activeTeachingReplay) activeTeachingReplay.cancelled = true;
     if (activePresetTransition) activePresetTransition.cancelled = true;
+    activePresetTransition = null;
     client.cancelTrajectories();
   }
 
@@ -2892,6 +3043,8 @@
   }
 
  function controlAllowed(interactive) {
+   if (assistantMotion) return false;
+   if (isHardware && (visionSequenceBusy || wristVision?.active())) return false;
    if (window.reBotLeaderActive) {
      if (interactive) setMessage('主臂正在占用控制，请先停止 Leader 遥操作');
      return false;
@@ -2976,8 +3129,12 @@
   }
 
   function resetRosTargetState() {
+    hardwareJointSample = null;
+    assistantGripperOK = false;
+    assistantStatusOK = false;
     latestJointPositions = null;
     latestJointStateAt = latestMujocoStateAt = 0;
+    completeJointStateAt = -Infinity;
     latestGripperPosition = latestGripperVelocity = null;
     latestMujocoGripperPosition = latestMujocoGripperVelocity = null;
     latestGripperAt = latestMujocoGripperAt = 0;
@@ -3002,6 +3159,10 @@
     rosBackend = 'unknown';
     if (!isHardware) setTranslatedLabel(els.controlLabel, 'ros.waitDriver');
     latestArmEnabled = false;
+    wristStatusOK = false;
+    wristArmState = '';
+    wristArmHealthy = false;
+    wristJointTime = -Infinity;
     listedTopics.clear();
     listedServices.clear();
   }
@@ -3085,6 +3246,7 @@
 
   function updateDiagnostics() {
     updateRosTargetReady();
+    wristVision?.refreshGravity?.();
     if (latestVisionPayload && !visionIsFresh()) updateSelectedVisionTarget();
     previews.forEach(preview => preview.update());
   }
@@ -3190,6 +3352,373 @@
     }
     if (data.buffer instanceof ArrayBuffer) return new Uint8Array(data.buffer);
     return null;
+  }
+
+  // Hardware chat uses raw, complete feedback even when the user has turned
+  // mirroring off. Never plan relative moves from a rendered/interpolated pose.
+  function assistantState() {
+    const now = performance.now();
+    const online = isHardware && client.namespace === NS && client.connected && rosTargetReady &&
+      rosBackend === 'real-or-unknown';
+    const fresh = online && hardwareJointSample && now - wristJointTime < 350 &&
+      assistantGripperOK && latestGripperAt > 0 && now - latestGripperAt < 350;
+    const feedback = fresh ? { ...hardwareJointSample, gripper: latestGripperPosition } : null;
+    const busy = window.reBotLeaderActive || window.reBotControlMode?.is('motorbridge') ||
+      hardwareTeachBusy || hardwareTeachActive || gravityCompensationActive || gripperAssistActive ||
+      safeDisconnectBusy || els.safeHome.disabled || document.hidden;
+    const occupied = !assistantMotion && (wristArmMoving || visionSequenceBusy || wristVision?.active() ||
+      activePosePlan || activePresetTransition || activeTeachingReplay || pendingWebMotions.size ||
+      dampedSliderCommands.size || gripperSliderPublishFrame || gripperRepublishTimer ||
+      window.reBotSim?.assistantBusy?.());
+    const blocked = !online ? 'offline' : !els.control.checked || els.control.disabled ? 'lock' :
+      !latestArmEnabled ? 'disabled' : !assistantStatusOK ? 'fault' : !fresh ? 'stale' :
+      busy || occupied ? 'busy' : '';
+    return { blocked, feedback, vlim: getVlim() };
+  }
+
+  function stopAssistant() {
+    if (!assistantMotion || assistantMotion.cancelled) return;
+    assistantMotion.cancelled = true;
+    client.cancelTrajectories(true);
+  }
+
+  async function executeAssistant(plan, authorized, progress) {
+    const state = assistantState();
+    if (state.blocked || assistantMotion || !authorized()) throw new Error(state.blocked || 'busy');
+    if (window.ReBotArmPlan.maxDelta(state.feedback, plan.start) > .008 ||
+        Math.abs(state.feedback.gripper - plan.start.gripper) > .0015 ||
+        (plan.arm && state.vlim < plan.speed)) throw new Error('changed');
+    const names = plan.arm ? [...JOINT_NAMES] : [];
+    if (plan.grip) names.push('gripper');
+    const points = plan.path.map((q, i) => ({
+      ...makeTrajectoryPoint(names.map(name => name === 'gripper' ? gripperWidthToMotor(q[name]) : q[name]), plan.times[i]),
+      velocities: names.map(() => 0)
+    }));
+    const motion = { socket: client.socket, cancelled: false };
+    assistantMotion = motion;
+    const allowed = () => !motion.cancelled && motion === assistantMotion && client.socket === motion.socket &&
+      authorized() && !assistantState().blocked && (!plan.arm || getVlim() >= plan.speed);
+    const heartbeat = '/' + NS + '/assistant/heartbeat';
+    function onFeedback(msg) {
+      if (!allowed()) return stopAssistant();
+      const data = msg.header?.frame_id;
+      if (typeof data !== 'string' || !/^[0-9a-f]{24}$/.test(data)) return stopAssistant();
+      client.publish(heartbeat, { data });
+      progress(rosTimeToSeconds(msg.actual?.time_from_start) / plan.duration);
+    }
+    const watch = window.setInterval(() => { if (!allowed()) stopAssistant(); }, 60);
+    try {
+      client.advertise(heartbeat, 'std_msgs/msg/String');
+      writeLog(t('armChat.run'), 'info');
+      const result = await client.followJointTrajectory(names, points, { profile: 'assistant', onFeedback });
+      if (!allowed()) throw new Error('stopped');
+      if (!result?.completed || result.status !== 4 || result.error_code !== 0 || result.success === false) {
+        throw new Error(result?.error_string || 'failed');
+      }
+      const after = performance.now();
+      // Even a successful action needs independently received, post-result
+      // encoder samples before reporting completion in the chat.
+      while (performance.now() - after < 1500) {
+        await sleep(40);
+        if (!allowed()) throw new Error('stopped');
+        const { feedback } = assistantState();
+        if (wristJointTime > after && latestGripperAt > after &&
+            (!plan.arm || window.ReBotArmPlan.maxDelta(feedback, plan.goal) <= .012) &&
+            (!plan.grip || Math.abs(feedback.gripper - plan.goal.gripper) <= .0015)) {
+          writeLog(t('armChat.done'), 'ok');
+          return feedback;
+        }
+      }
+      throw new Error('unsettled');
+    } catch (error) {
+      writeLog(t('armChat.failed') + ' ' + error.message, 'warn');
+      throw error;
+    } finally {
+      window.clearInterval(watch);
+      assistantMotion = null;
+    }
+  }
+
+  if (isHardware) window.reBotAssistantArm = {
+    state: assistantState, stop: stopAssistant,
+    showMeasured(feedback) {
+      // A disabled mirror can leave the solid robot at a completely different
+      // pose. Display the measured start alongside the ghost without changing
+      // the user's mirror preference or emitting any slider commands.
+      if (!els.mirror.checked) window.reBotSim?.setAngles(feedback, {
+        source: 'ros', forceFeedback: true, preserveGhost: true
+      });
+    },
+    execute: (plan, authorized, progress) => trackWebMotion(executeAssistant(plan, authorized, progress))
+  };
+
+  // Only these user-confirmed paths can send wrist motions. The camera node
+  // has no motor interface, and the real MoveToPoseIK service sets a target.
+  function wristSensorsReady() {
+    const now = performance.now();
+    return isHardware && client.connected && rosTargetReady && els.control.checked &&
+      latestArmEnabled && rosBackend === 'real-or-unknown' &&
+      !window.reBotLeaderActive && !window.reBotControlMode?.is('motorbridge') &&
+      !hardwareTeachActive && !hardwareTeachBusy &&
+      !safeDisconnectBusy && !els.safeHome.disabled && !document.hidden &&
+      now - wristJointTime < 350 && latestGripperAt > 0 && now - latestGripperAt < 350 &&
+      Number.isFinite(latestGripperPosition) &&
+      Date.now() - primaryPreview.lastFrame() < 1000;
+  }
+
+  function wristFeedbackReady() {
+    return wristStatusOK && !gravityCompensationActive && wristSensorsReady();
+  }
+
+  function wristMotionsIdle() {
+    return !assistantMotion && !wristArmMoving && !visionSequenceBusy && !activePosePlan &&
+      !pendingWebMotions.size && !activeTeachingReplay && !activePresetTransition;
+  }
+
+  function wristGravityState() {
+    const active = wristArmState === 'GRAVITY_COMP' || gravityCompensationActive;
+    const occupied = hardwareTeachActive || hardwareTeachBusy || window.reBotLeaderActive ||
+      window.reBotControlMode?.is('motorbridge') || safeDisconnectBusy;
+    const locked = !latestArmEnabled || !els.control.checked || els.control.disabled;
+    // Gravity compensation also puts J7 in low-resistance follow mode.
+    const ready = !locked && wristArmHealthy && assistantGripperOK && !lowLevelPlayback &&
+      wristMotionsIdle() && wristSensorsReady();
+    return {
+      active, occupied, locked, enabled: latestArmEnabled,
+      start: !active && ready && wristStatusOK,
+      // Stopping remains available after a USB dropout or closing the control lock.
+      stop: active && !occupied && client.connected && rosTargetReady && rosBackend === 'real-or-unknown',
+      // Only active compensation gets the existing 500 ms status poll. IDLE is event-driven.
+      capture: ready && wristArmState === 'GRAVITY_COMP' && gravityCompensationActive &&
+        Date.now() - client.getLastMessageAt(REQUIRED_TOPICS.armStatus) < 2500
+    };
+  }
+
+  // Calibration never enters trajectory teaching or its post-teaching home.
+  async function changeWristGravity(start) {
+    const state = wristGravityState();
+    if (!(start ? state.start : state.stop)) return false;
+    const socket = client.socket;
+    const before = wristStatusSequence;
+    if (start) cancelPendingWebMotionCommands();
+    const options = { retryOnTimeout: false };
+    const result = await guardedOptionalService(
+      start ? REQUIRED_SERVICES.gravityStart : REQUIRED_SERVICES.gravityStop,
+      () => start ? client.startGravityCompensation(options) : client.stopGravityCompensation(options),
+      t(start ? 'msg.reqGravityStart' : 'msg.reqGravityStop'), !start
+    );
+    if (result?.success !== true || client.socket !== socket || !client.connected) return false;
+    // ArmStatus and the service reply may arrive in either order.
+    const deadline = performance.now() + 1800;
+    while (client.connected && client.socket === socket && performance.now() < deadline) {
+      if (wristStatusSequence > before && wristArmHealthy &&
+          wristArmState === (start ? 'GRAVITY_COMP' : 'IDLE')) return true;
+      await sleep(35);
+    }
+    return false;
+  }
+
+  function canStartWristPick() {
+    return wristMotionsIdle() && wristFeedbackReady();
+  }
+
+  const wristDelta = (a, b) => Math.max(...a.map((v, i) => Math.abs(v - b[i])));
+
+  function checkWristPath(path, maxStep = .12, limit = 60) {
+    const limits = [[-2.8, 2.8], [0, 3.14], [0, 3.14], [-1.57, 1.57], [-1.57, 1.57], [-3.14, 3.14]];
+    if (!Array.isArray(path) || path.length < 2 || path.length > limit ||
+        path.some((q, j) => !Array.isArray(q) || q.length !== 6 ||
+          q.some((v, i) => !Number.isFinite(v) || v < limits[i][0] || v > limits[i][1]) ||
+          (j && wristDelta(q, path[j-1]) > maxStep))) throw new Error('unreachable');
+  }
+
+  function checkWristPlan(plan, destination) {
+    const { start, down, width_m: width, open_m: gap, lift_index: index, transfer, place } = plan || {};
+    checkWristPath(down);
+    checkWristPath([start, down[0]], 1.8);
+    if (down.length < 3 || !Number.isInteger(index) || index < 0 || index >= down.length - 1 ||
+        !Number.isFinite(width) || width < .016 || width > .078 ||
+        !Number.isFinite(gap) || Math.abs(gap - width - .018) > 1e-6) throw new Error('unreachable');
+    if (destination) {
+      checkWristPath(transfer, .12, 128);
+      checkWristPath(place);
+      if (index !== 0 || place.length < 3 || wristDelta(down[0], transfer[0]) > 1e-6 ||
+          wristDelta(transfer.at(-1), place[0]) > 1e-6 ||
+          !Number.isFinite(destination.width_mm) || Math.abs(width*1000 - destination.width_mm) > .01) {
+        throw new Error('unreachable');
+      }
+    }
+  }
+
+  // Hold a single ownership lock from the first measurement to the last
+  // verification. Never issue a recovery move or open on failure/cancel.
+  async function withWristMotion(valid, progress, text, run) {
+    if (!canStartWristPick() || !valid()) throw new Error('locked');
+    const generation = playbackGeneration;
+    const allowed = () => valid() && generation === playbackGeneration && wristFeedbackReady();
+    const at = (q, tolerance = .006) => wristDelta(getCurrentRosPositions(), q) <= tolerance;
+    let carrying = false, width, gap;
+    const gripOK = () => {
+      const opening = readGripperFeedbackPosition(NaN);
+      return opening > width - .0025 && opening < width + .0045;
+    };
+    function check() {
+      if (!allowed()) throw new Error('stopped');
+      if (carrying && !gripOK()) throw new Error('contact');
+    }
+    function phase(key) {
+      check();
+      progress(key);
+      writeLog(text(key), 'info');
+    }
+    async function segment(path, key, clearanceMove = false) {
+      phase(key);
+      if (!at(path[0])) throw new Error('position');
+      const speed = Math.min(getVlim(), clearanceMove ? .25 : .18);
+      const points = [makeTrajectoryPoint(path[0], 0)];
+      let elapsed = 0;
+      for (let i = 1; i < path.length; ++i) {
+        elapsed += Math.max(clearanceMove ? 1 : .16, 1.6 * wristDelta(path[i], path[i-1]) / speed);
+        points.push(makeTrajectoryPoint(path[i], elapsed));
+      }
+      const result = await trackWebMotion(client.followJointTrajectory(JOINT_NAMES, points, { noRetry: true }));
+      check();
+      if (!result?.completed || !movementSucceeded(result) || result.error_code !== 0) throw new Error('position');
+      const goal = path.at(-1);
+      const until = performance.now() + 1500;
+      let since = 0;
+      const before = wristJointTime;
+      while (performance.now() < until) {
+        await sleep(40);
+        check();
+        if (wristJointTime > before && at(goal)) {
+          since ||= wristJointTime;
+          if (wristJointTime - since > 150) return;
+        } else since = 0;
+      }
+      throw new Error('position');
+    }
+    async function fingers(open, key = open ? 'opening' : 'closing') {
+      phase(key);
+      try {
+        const done = await commandGripperAndWait(open ? gap : width - .004, text(key), {
+          canContinue: allowed, requireReached: open, requireSettled: true,
+          allowContactStop: !open, requireContactStop: !open, tolerance: .0015,
+          contactTolerance: .0015, vlim: 1.25, timeoutMs: 6000, settleMs: 300
+        });
+        if (!done) throw new Error('stopped');
+      } catch {
+        check();
+        throw new Error(open ? 'position' : 'contact');
+      }
+      check();
+      if (open && !(Math.abs(readGripperFeedbackPosition(NaN) - gap) <= .002)) throw new Error('position');
+      if (!open && !gripOK()) throw new Error('contact');
+    }
+
+    async function pick(plan, aboveOnly, recheck) {
+      const { start, down, lift_index: index } = plan;
+      width = plan.width_m;
+      gap = plan.open_m;
+      if (!at(start, .005)) throw new Error('moved');
+      await fingers(true);
+      phase('confirm');
+      await recheck();
+      check();
+      if (!at(start, .005)) throw new Error('moved');
+      await segment([start, down[0]], 'approaching', true);
+      if (aboveOnly) return;
+      if (!(Math.abs(readGripperFeedbackPosition(NaN) - gap) <= .0025)) throw new Error('position');
+      await segment(down, 'descending');
+      await fingers(false);
+      carrying = true;
+      await segment(down.slice(index).reverse(), 'lifting');
+      check();
+    }
+
+    async function place(plan, verifyPose) {
+      await segment(plan.transfer, 'transferring');
+      await segment(plan.place, 'placing');
+      phase('checking_drop');
+      await verifyPose();
+      check();
+      if (!at(plan.place.at(-1), .005)) throw new Error('position');
+      carrying = false;
+      await fingers(true, 'releasing');
+      await segment(plan.place.slice().reverse(), 'withdrawing');
+      await segment(plan.transfer.slice().reverse(), 'returning');
+      await segment([plan.down[0], plan.start], 'returning', true);
+    }
+
+    cancelPendingWebMotionCommands();
+    setVisionBusy(true, 'pick');
+    const watchdog = window.setInterval(() => {
+      if (generation === playbackGeneration && (!allowed() || (carrying && !gripOK()))) stopWebPlayback();
+    }, 60);
+    try {
+      return await run({ check, phase, at, segment, pick, place });
+    } finally {
+      window.clearInterval(watchdog);
+      finishVisionSequence();
+    }
+  }
+
+  async function runWristPick(plan, aboveOnly, valid, progress, text, recheck) {
+    checkWristPlan(plan);
+    return withWristMotion(valid, progress, text, ({ pick }) => pick(plan, aboveOnly, recheck));
+  }
+
+  async function runWristStorage(slots, valid, progress, text, request, viewOnly = false) {
+    if (!Array.isArray(slots) || !slots.length || slots.length > 8) throw new Error('no_slot');
+    let item = null;
+    return withWristMotion(valid, key => progress(key, item), text, async motion => {
+      // Allow time for a completely stationary image/joint window after travel.
+      async function step(op, delay = 0) {
+        if (delay) await sleep(delay);
+        motion.check();
+        const data = await request(op);
+        motion.check();
+        return data;
+      }
+      motion.phase('preparing');
+      const opening = readGripperFeedbackPosition(NaN);
+      const widest = Math.max(...slots.map(slot => slot.width_mm / 1000));
+      if (!(opening >= 0 && (opening < .005 || opening >= widest + .006))) throw new Error('not_empty');
+      const { transit } = await step(viewOnly ? 'view' : 'begin');
+      checkWristPath(transit, 1.8, 2);
+      if (!motion.at(transit[0], .005)) throw new Error('moved');
+      if (!motion.at(transit[1], .005)) await motion.segment(transit, 'observing', true);
+      if (viewOnly) {
+        motion.phase('scanning');
+        return step('preview', 600);
+      }
+      let total;
+      for (let completed = 0; completed < slots.length; completed++) {
+        motion.phase('scanning');
+        const scan = await step('scan', completed ? 220 : 600);
+        total ??= scan.jobs.length;
+        if (total > slots.length || scan.completed !== completed || scan.jobs.length !== total - completed) {
+          throw new Error('shift');
+        }
+        if (!total) return scan;
+        const job = scan.jobs[0], slot = slots[job.slot];
+        if (!slot || scan.targets[job.target]?.color !== slot.color) throw new Error('layout_changed');
+        item = { number: completed+1, total, color: slot.color, slot: job.slot+1 };
+        checkWristPlan(scan.plan, slot);
+        if (wristDelta(transit[1], scan.plan.start) > .008) throw new Error('moved');
+        motion.phase('confirm');
+        await step('confirm', 220);
+        await motion.pick(scan.plan, false, () => step('recheck'));
+        await motion.place(scan.plan, () => step('release', 600));
+        motion.phase('verifying');
+        const verified = await step('verify', 600);
+        if (verified.completed !== completed+1 || verified.jobs.length !== total - verified.completed ||
+            verified.placed !== scan.placed+1) throw new Error('release_failed');
+        if (verified.completed === total) return verified;
+        item = null;
+      }
+      throw new Error('release_failed');
+    });
   }
 
   function handleVisionDetections(msg) {

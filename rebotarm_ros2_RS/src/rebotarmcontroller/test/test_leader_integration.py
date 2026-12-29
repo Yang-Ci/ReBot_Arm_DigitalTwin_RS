@@ -4,7 +4,7 @@ from pathlib import Path
 import sys
 import threading
 import time
-from types import ModuleType, SimpleNamespace
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -48,6 +48,7 @@ class FakeNode:
         self.enabled, self.state_machine = True, 'IDLE'
         self.params = {}
         self.messages = []
+        self.errors = []
 
     def declare_parameter(self, name, value): self.params[name] = value
     def get_parameter(self, name): return SimpleNamespace(value=self.params[name])
@@ -55,6 +56,7 @@ class FakeNode:
     def create_service(self, *a, **k): return object()
     def create_timer(self, *a, **k): return object()
     def get_clock(self): return SimpleNamespace(now=lambda: SimpleNamespace(to_msg=lambda: object()))
+    def get_logger(self): return SimpleNamespace(error=self.errors.append)
 
 
 class LeaderIntegrationTests(unittest.TestCase):
@@ -77,6 +79,62 @@ class LeaderIntegrationTests(unittest.TestCase):
         while time.monotonic() < deadline and not self.leader.sample_at:
             time.sleep(0.01)
         self.assertTrue(self.leader.sample_at)
+
+    def test_explicit_direct_mode_tracks_one_to_one_and_reanchors_on_resume(self):
+        self.node.max_joint_speed, self.node.max_gripper_speed = .7, 4.0
+        self.leader.worker = SimpleNamespace(close=lambda: None)
+        self.leader.calibrated = True
+        now = [20.0]
+        self.hw._teleop_lease = TeleopLease(lambda: now[0])
+
+        def frame(seq, angle, age=0):
+            now[0] += .01
+            self.leader.on_frame(self.leader.worker, {
+                'event': 'sample', 'at': now[0] - age, 'seq': seq,
+                'angles': [angle, 0, 0, 0, 0, 0, 5],
+            })
+
+        with patch.object(host.time, 'monotonic', side_effect=lambda: now[0]):
+            frame(1, 0)
+            self.assertFalse(self.request('start', speed=0).success)
+            self.assertFalse(self.request('start_direct', speed=1).success)
+            self.assertFalse(self.request('start_direct', speed=float('nan')).success)
+            # No MIT velocity interface on the simulation driver. Never
+            # silently turn an enhanced request into an ordinary follow.
+            rejected = self.request('start_direct_enhanced', speed=0)
+            self.assertFalse(rejected.success)
+            self.assertIn('requires an RS MIT follower', rejected.message)
+            self.assertFalse(self.leader.session)
+            self.assertFalse(self.hw.teleop_owned)
+            self.assertTrue(self.request('start_direct', speed=0).success)
+            self.assertFalse(self.leader.enhanced)
+            self.assertEqual(self.node.max_joint_speed, 0)
+            self.assertEqual(self.node.max_gripper_speed, 3)
+            self.assertEqual(self.node.targets, self.node.positions)
+            frame(2, 4)
+            expected = self.node.positions[0] + np.deg2rad(4)
+            self.assertAlmostEqual(self.node.targets[0], expected)
+            frame(3, 12, age=.06)
+            self.assertEqual(self.leader.sample_seq, 2)
+            self.assertAlmostEqual(self.node.targets[0], expected)
+            self.assertTrue(self.request('pause').success)
+            frame(4, 12)
+            self.assertTrue(self.request('resume').success)
+            self.assertEqual(self.node.targets, self.node.positions)
+            frame(5, 8)
+            self.assertAlmostEqual(self.node.targets[0], self.node.positions[0] - np.deg2rad(4))
+            self.assertTrue(self.request('stop').success)
+            self.assertEqual((self.node.max_joint_speed, self.node.max_gripper_speed), (.7, 4.0))
+            self.assertFalse(self.hw._teleop_lease.direct)
+            self.assertTrue(self.request('start_direct', speed=0).success)
+            now[0] += .11
+            self.leader.tick()
+            self.assertEqual(self.leader.state, 'FAULT')
+            self.assertFalse(self.hw.teleop_owned)
+            self.assertEqual((self.node.max_joint_speed, self.node.max_gripper_speed), (.7, 4.0))
+            self.assertEqual(self.node.targets, self.node.positions)
+            frame(6, 9)
+            self.assertFalse(self.request('start_direct', speed=0).success)
 
     def test_mock_worker_connect_calibrate_follow_pause_resume_stop(self):
         self.assertTrue(self.request('connect').success)
@@ -105,6 +163,28 @@ class LeaderIntegrationTests(unittest.TestCase):
         self.assertEqual(self.node.targets, self.node.positions)
         self.assertTrue(self.request('disconnect').success)
 
+    def test_direct_absolute_alignment_and_fault_reason_survive_driver_release(self):
+        self.leader.worker = SimpleNamespace(close=lambda: None)
+        self.leader.calibrated = True
+        self.node.positions = [.04] + [0.] * 5
+
+        def frame(seq):
+            self.leader.on_frame(self.leader.worker, {
+                'event': 'sample', 'at': time.monotonic(), 'seq': seq, 'angles': [0.] * 7,
+            })
+
+        frame(1)
+        self.assertFalse(self.request('start_direct', speed=0, absolute=True, follow_gripper=False).success)
+        self.assertFalse(self.hw.teleop_owned)
+        self.node.positions[0] = .01
+        frame(2)
+        self.assertTrue(self.request('start_direct', speed=0, absolute=True, follow_gripper=False).success)
+        self.hw.teleop_stop(self.leader.session, 'follower feedback timed out')
+        frame(3)  # UART wins the race with the 20 Hz status callback.
+        self.assertEqual(self.leader.state, 'FAULT')
+        self.assertEqual(self.leader.message, 'follower feedback timed out')
+        self.assertFalse(self.leader.calibrated)
+
     def test_worker_loss_ends_follow_and_requires_recalibration(self):
         self.assertTrue(self.request('connect').success)
         self.assertTrue(self.request('calibrate').success)
@@ -117,6 +197,63 @@ class LeaderIntegrationTests(unittest.TestCase):
         self.assertFalse(self.leader.calibrated)
         self.assertEqual(self.leader.state, 'FAULT')
         self.assertFalse(self.request('resume').success)
+
+    def test_first_fault_survives_a_burst_and_is_logged_after_hold_without_the_token(self):
+        self.leader.worker = SimpleNamespace(close=lambda: None)
+        self.leader.calibrated = True
+
+        def frame(seq):
+            self.leader.on_frame(self.leader.worker, {
+                'event': 'sample', 'at': time.monotonic(), 'seq': seq, 'angles': [seq] + [0.] * 6,
+            })
+        frame(1)
+        session = self.request('start_direct', speed=0).session_id
+        for seq in range(2, 10):
+            frame(seq)
+        reason = 'servo 2 lost 1 consecutive responses'
+        for event, text in [('error', reason), ('error', 'secondary error'), ('fatal', 'UART worker exited')]:
+            self.leader.on_frame(self.leader.worker, {'event': event, 'message': text})
+        self.leader.tick()
+        self.assertEqual(self.node.messages[-1].message, reason)
+        self.assertFalse(self.hw.teleop_owned)
+        self.assertEqual(self.node.targets, self.node.positions)
+        self.assertEqual(len(self.node.errors), 1)
+        self.assertIn(reason, self.node.errors[0])
+        self.assertNotIn(session, self.node.errors[0])
+        self.assertIn('(9, ', self.node.errors[0])
+        self.assertNotIn('(3, ', self.node.errors[0])
+        self.assertTrue(self.request('disconnect').success)
+        self.leader.tick()
+        self.assertEqual(self.node.messages[-1].state, 'DISCONNECTED')
+        self.assertEqual(self.node.messages[-1].targets_rad, [])
+        self.assertEqual(self.node.messages[-1].sample_hz, 0.)
+        self.assertEqual(len(self.node.errors), 1)
+
+    def test_direct_checks_adjacent_uart_samples_even_without_a_status_tick(self):
+        self.leader.worker = SimpleNamespace(close=lambda: None)
+        self.leader.calibrated = True
+
+        def frame(seq, angle):
+            self.leader.on_frame(self.leader.worker, {
+                'event': 'sample', 'at': time.monotonic(), 'seq': seq,
+                'angles': [0., 0., -angle, 0., 0., 0., 0.],
+            })
+
+        frame(1, 43.8)
+        self.assertTrue(self.request('start_direct', speed=0).success)
+        for seq, angle in enumerate([38.0, 33.5, 22.1], 2):
+            frame(seq, angle)
+            self.assertTrue(self.hw.teleop_owned)
+            self.assertAlmostEqual(self.node.targets[2], self.node.positions[2] + np.deg2rad(angle - 43.8))
+        frame(5, 48.1)  # A single invalid jump must still hold and release.
+        self.assertEqual(self.leader.state, 'FAULT')
+        self.assertIn('jumped >25 degrees', self.leader.message)
+        self.assertFalse(self.hw.teleop_owned)
+        self.assertFalse(self.leader.calibrated)
+        self.assertEqual(self.node.targets, self.node.positions)
+        frame(6, 48.2)
+        self.assertFalse(self.request('resume').success)
+        self.assertEqual(len(self.node.errors), 1)
 
     def test_paused_session_browser_loss_is_held_and_released(self):
         self.assertTrue(self.request('connect').success)
@@ -168,6 +305,11 @@ class LeaderIntegrationTests(unittest.TestCase):
         self.assertTrue(self.request('connect').success)
         self.assertTrue(self.request('calibrate').success)
         self.wait_sample()
+        # Keep the mock 100 Hz worker from racing the two injected frames.
+        with self.leader.lock:
+            self._check_queued_frames()
+
+    def _check_queued_frames(self):
         self.assertTrue(self.request('start').success)
         self.assertEqual(self.leader.state, 'FOLLOWING')
         current_seq = self.leader.sample_seq
@@ -241,6 +383,7 @@ class LeaderIntegrationTests(unittest.TestCase):
 
     def test_real_sender_uses_latest_leader_target_with_speed_limit(self):
         hw = driver.HardwareManager.__new__(driver.HardwareManager)
+        hw._leader_assist = None
         hw._cmd_lock = threading.RLock()
         hw._teleop_lease = TeleopLease()
         hw._teleop_lease.acquire()
@@ -330,6 +473,7 @@ class LeaderIntegrationTests(unittest.TestCase):
 
     def test_real_driver_watchdog_clears_all_stream_targets(self):
         hw = driver.HardwareManager.__new__(driver.HardwareManager)
+        hw._leader_assist = None
         hw._cmd_lock = threading.RLock()
         hw._teleop_lease = TeleopLease()
         hw._teleop_lease.acquire()
@@ -360,7 +504,8 @@ class LeaderIntegrationTests(unittest.TestCase):
         for action in (lambda: hw.send_joint_mit_cmd('joint1', 1, 1, 0, 0, 0),
                        lambda: hw.set_gripper_target(1), lambda: hw.begin_trajectory_stream(),
                        lambda: hw.safe_home(), lambda: hw.disable()):
-            with self.assertRaises(RuntimeError): action()
+            with self.assertRaises(RuntimeError):
+                action()
 
 
 if __name__ == '__main__':

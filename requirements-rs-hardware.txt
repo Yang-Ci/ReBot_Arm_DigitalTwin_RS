@@ -2,3 +2,5 @@ motorbridge==0.5.1
 pin==4.1.0
 meshcat>=0.3.2,<1
 opencv-python-headless>=4.10,<5
+# Native D435 / D435i RGB-D. Other platforms can install their own SDK bindings.
+pyrealsense2>=2.55,<3; sys_platform == "linux" and platform_machine == "x86_64" and python_version < "3.14"

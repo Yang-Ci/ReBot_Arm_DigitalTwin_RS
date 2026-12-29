@@ -259,5 +259,20 @@
     window.addEventListener('storage', event => {
       if (dialog.open && (event.key === storageKey || event.key === null)) refresh();
     });
+    // Read from storage for each chat request, without opening the editor or
+    // applying a pose. Captures from feedback can only append, never replace.
+    return {
+      list() {
+        try { return readPoses(localStorage.getItem(storageKey), joints); }
+        catch { return []; }
+      },
+      remember(title, values) {
+        if (dialog.open || !read()) return 'poses.storage';
+        const pose = { name: title, joints: values };
+        if (!validPose(pose, joints)) return 'poses.invalid';
+        if (poses.some(p => nameKey(p.name) === nameKey(title))) return 'poses.duplicate';
+        return save([...poses, pose]) ? 'poses.saved' : 'poses.storage';
+      }
+    };
   };
 })();

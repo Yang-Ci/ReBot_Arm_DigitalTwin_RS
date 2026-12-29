@@ -1,8 +1,8 @@
 """ROS service/UI host. UART lives in a killable worker; CAN stays in the driver."""
 from __future__ import annotations
 
+from collections import deque
 import json
-import math
 import os
 from pathlib import Path
 import queue
@@ -15,7 +15,15 @@ from rclpy.callback_groups import ReentrantCallbackGroup
 from rebotarm_msgs.msg import LeaderDevice, LeaderStatus
 from rebotarm_msgs.srv import LeaderControl
 
-from .leader_policy import LeaderMapping, finite_vector, SAMPLE_MAX_AGE_S, SAMPLE_CLOCK_SKEW_S
+from .leader_policy import (
+    DIRECT_FRAME_MAX_AGE_S,
+    MAX_ALIGNMENT_ERROR_RAD,
+    SAMPLE_MAX_AGE_S,
+    SAMPLE_CLOCK_SKEW_S,
+    LeaderMapping,
+    finite_vector,
+    validate_follow_speed,
+)
 
 
 class UartProcess:
@@ -96,12 +104,16 @@ class LeaderTeleop:
         self.sample_at = 0.0
         self.sample_seq = -1
         self.sample_hz = 0.0
+        # The 20 Hz status topic can miss the critical pair of 100 Hz samples.
+        # Store references to the last few immutable-by-convention input frames.
+        self.recent_samples = deque(maxlen=6)
         self.session = ""
         self.mapping = None
         self.targets = []
         self.speed = 0.3
         self.follow_gripper = True
         self.absolute = False
+        self.enhanced = False
         # Configurable without depending on the full LeRobot training environment.
         node.declare_parameter("leader_joint_directions", [1.0, 1.0, -1.0, -1.0, -1.0, 1.0])
         self.directions = list(node.get_parameter("leader_joint_directions").value)
@@ -162,6 +174,8 @@ class LeaderTeleop:
                 self.state = "CONNECTING" if operation == "connect" else "CALIBRATING"
                 old, self.worker = self.worker, None
                 self.angles, self.sample_at, self.sample_seq = [], 0, -1
+                self.sample_hz, self.targets = 0.0, []
+                self.recent_samples.clear()
             if old:
                 old.close()
             worker = UartProcess(port, self.on_frame, zero=operation == "calibrate", unlock=operation == "unlock")
@@ -189,22 +203,24 @@ class LeaderTeleop:
                     self._stop("Leader disconnected; follower holding")
                 old, self.worker = self.worker, None
                 self.state, self.port, self.calibrated = "DISCONNECTED", "", False
-                self.angles, self.sample_at = [], 0
+                self.angles, self.sample_at, self.sample_seq = [], 0, -1
+                self.sample_hz, self.targets = 0.0, []
+                self.recent_samples.clear()
                 self.message = "Leader disconnected"
             if old:
                 old.close()
-        elif operation in ("start", "resume"):
+        elif operation in ("start", "start_direct", "start_direct_enhanced", "resume"):
             with self.lock:
-                if not self.calibrated or not self.worker or time.monotonic() - self.sample_at > SAMPLE_MAX_AGE_S:
+                starting = operation != "resume"
+                direct = operation in ("start_direct", "start_direct_enhanced") if starting else self.hw._teleop_lease.direct
+                age = time.monotonic() - self.sample_at
+                max_age = DIRECT_FRAME_MAX_AGE_S if direct else SAMPLE_MAX_AGE_S
+                if not self.calibrated or not self.worker or not 0 <= age < max_age:
                     raise RuntimeError("leader is uncalibrated or its samples are stale")
-                if operation == "start":
+                if starting:
                     if self.session:
                         raise RuntimeError("leader session already running")
-                    speed_limit = float(getattr(self.hw, "teleop_speed_max", 0.6))
-                    if not math.isfinite(request.speed) or not 0.05 <= request.speed <= speed_limit:
-                        raise ValueError(
-                            f"speed must be 0.05..{speed_limit:g} rad/s"
-                        )
+                    validate_follow_speed(request.speed, self.hw.teleop_speed_max, direct=direct)
                     self.speed = request.speed
                     self.follow_gripper = request.follow_gripper and self.hw.has_gripper
                     self.absolute = request.absolute
@@ -221,11 +237,16 @@ class LeaderTeleop:
                         gripper_close=self.hw.gripper_close_position if self.hw.has_gripper else 0.0,
                         gripper_open=self.hw.gripper_open_position if self.hw.has_gripper else 5.0)
                     targets, grip = mapping.map(self.angles)
-                    if self.absolute and (max(abs(a - b) for a, b in zip(targets, positions)) > 0.15 or
+                    # A direct first sample has no ramp. Require absolute
+                    # alignment within the existing joint arrival tolerance.
+                    tolerance = 0.025 if direct else MAX_ALIGNMENT_ERROR_RAD
+                    if self.absolute and (max(abs(a - b) for a, b in zip(targets, positions)) > tolerance or
                                           (self.follow_gripper and abs(grip - gripper) > 0.3)):
                         raise RuntimeError("absolute poses differ; align arms or use relative follow")
-                    if operation == "start":
-                        self.session = self.hw.teleop_acquire()
+                    if starting:
+                        enhanced = operation == "start_direct_enhanced"
+                        self.session = self.hw.teleop_acquire(direct=direct, enhanced=enhanced)
+                        self.enhanced = enhanced
                     else:
                         self.hw.teleop_resume(self.session)
                     self.mapping = mapping
@@ -236,7 +257,13 @@ class LeaderTeleop:
                         self._stop("Failed to start; follower holding")
                         raise
                 self.targets = targets
-                self.state, self.message = "FOLLOWING", "Following leader; pause to hold, stop to release control"
+                self.recent_samples.clear()
+                self.recent_samples.append((self.sample_seq, self.sample_at, self.angles))
+                self.state = "FOLLOWING"
+                mode = "Direct 1:1 joint follow" if direct else "Speed-limited joint follow"
+                if self.enhanced:
+                    mode = "Enhanced 1:1 joint follow v2"
+                self.message = mode + "; pause to hold, stop to release control"
         else:
             raise ValueError(f"unsupported leader operation: {operation}")
 
@@ -303,6 +330,10 @@ class LeaderTeleop:
                     age = time.monotonic() - sampled_at
                     if not -SAMPLE_CLOCK_SKEW_S <= age < SAMPLE_MAX_AGE_S:
                         return
+                    if (self.state == "FOLLOWING" and self.hw._teleop_lease.direct
+                            and not 0 <= age < DIRECT_FRAME_MAX_AGE_S):
+                        # Draining old pipe data must not feed the watchdog.
+                        return
                     angles = finite_vector(frame["angles"], 7)
                     seq = int(frame["seq"])
                     if seq <= self.sample_seq:
@@ -311,6 +342,7 @@ class LeaderTeleop:
                         self.sample_hz = 1 / max(sampled_at - self.sample_at, 1e-6)
                     self.sample_at, self.sample_seq, self.angles = sampled_at, seq, angles
                     if self.state == "FOLLOWING" and self.session:
+                        self.recent_samples.append((seq, sampled_at, angles))
                         targets, grip = self.mapping.map(angles)
                         self.hw.teleop_send(self.session, seq, sampled_at, targets,
                             grip if self.follow_gripper else None, self.speed)
@@ -318,11 +350,11 @@ class LeaderTeleop:
                 except Exception as exc:
                     self._fault(str(exc))
             elif frame.get("event") in ("error", "fatal"):
-                self.message = frame.get("message", "leader read failed")
-                if self.session:
-                    self._fault(self.message)
-                elif frame["event"] == "fatal":
-                    self.state, self.calibrated = "FAULT", False
+                reason = frame.get("message", "leader read failed")
+                if self.session or frame["event"] == "fatal":
+                    self._fault(reason)
+                elif self.state != "FAULT":
+                    self.message = reason
 
     def _require_session(self, session):
         if not session or session != self.session:
@@ -332,12 +364,26 @@ class LeaderTeleop:
         if self.session and self.hw.teleop_owned:
             self.hw.teleop_stop(self.session, reason)
         self.session, self.mapping = "", None
+        self.enhanced = False
         self.state = "READY" if self.calibrated else "PREVIEW"
         self.message = reason
 
     def _fault(self, reason):
-        self._stop(reason)
+        if self.state == "FAULT" and not self.session:
+            return  # An error burst or the worker's EOF must not hide the initial failure.
+        with self.hw._cmd_lock:
+            if self.session and not self.hw.teleop_owned:
+                # The motor loop may have released the session before the next
+                # UART callback. Preserve its cause instead of 'session expired'.
+                reason = self.hw._teleop_lease.reason or reason
+            self._stop(reason)
         self.state, self.message, self.calibrated = "FAULT", reason, False
+        # Log only after holding the follower, outside the motor command lock.
+        # Do not log the session token or publish the trace on every status.
+        now = time.monotonic()
+        trace = [(seq, round((now - at) * 1000, 1), [round(a, 2) for a in angles])
+                 for seq, at, angles in self.recent_samples]
+        self.node.get_logger().error(f"Leader fault: {reason} | (seq, age_ms, angles_deg)={trace}")
 
     def tick(self):
         with self.lock:

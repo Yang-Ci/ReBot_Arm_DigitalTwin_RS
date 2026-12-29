@@ -4,12 +4,11 @@ from __future__ import annotations
 import argparse
 import json
 import math
-import sys
 import time
 
-from rebotarmcontroller.leader_policy import fresh_angles
+from rebotarmcontroller.leader_policy import LeaderSampler
 
-SAMPLE_RATE_HZ = 60.0
+SAMPLE_RATE_HZ = 100.0
 
 
 def emit(**value):
@@ -39,13 +38,14 @@ def run(port, probe=False, zero=False, unlock=False):
                     bus.set_origin_point(i)
                     bus.reset_multi_turn(i)
             time.sleep(0.1)
+        sampler = LeaderSampler(bus) if bus else None
         emit(event="ready", ids=ids)
         seq = 0
         started = time.monotonic()
         while True:
             began = time.monotonic()
             try:
-                angles = fresh_angles(bus.sync_monitor(ids)) if bus else [
+                angles = sampler.read() if sampler else [
                     8 * math.sin((began - started) * 0.4),
                     8 * math.sin((began - started) * 0.4),
                     -8 * math.sin((began - started) * 0.4), 0, 0, 0,

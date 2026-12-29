@@ -14,7 +14,8 @@
   <link rel="apple-touch-icon" href="./favicon.png">
   <link rel="manifest" href="./manifest.webmanifest">
   <script src="./js/appearance.js?v=20261227-studio1"></script>
-  <link rel="stylesheet" href="./css/rebot-sim.css?v=20261228-chat4-wrist2">
+  <link rel="stylesheet" href="./css/rebot-sim.css?v=20261229-teach1">
+  <link rel="stylesheet" href="./css/wrist-vision.css?v=20261229-gravity1">
   <link rel="stylesheet" href="./css/leader-teleop.css?v=20261227-studio1">
 </head>
 <body>
@@ -514,15 +515,27 @@
           <div class="section teach-section">
             <div class="section-head">
               <h3 data-i18n="teach.title">机械臂示教</h3>
-              <span class="mini-pill" id="teach-status" data-i18n="teach.status">未录制</span>
+              <span class="mini-pill" id="teach-status" role="status" data-i18n="teach.status">未录制</span>
             </div>
-            <label class="field-row" id="teach-hardware-mode-row" hidden>
-              <span data-i18n="teach.hardwareMode">真机示教记录方式</span>
-              <select id="teach-hardware-mode">
+            <label class="field-row" id="teach-hardware-mode-row">
+              <span data-i18n="teach.mode">示教与回放方式</span>
+              <select id="teach-hardware-mode" autocomplete="off">
                 <option value="path" data-i18n="teach.modePath">完整路径（按原时间回放）</option>
-                <option value="endpoint" data-i18n="teach.modeEndpoint">仅最终位置（3 秒到位）</option>
+                <option value="endpoint" data-i18n="teach.modeEndpoint">仅最终位置（每段 3 秒）</option>
               </select>
             </label>
+            <div class="field-row" id="teach-start-row" hidden>
+              <label for="teach-start-pose" data-i18n="teach.startPose">回放初始姿态</label>
+              <div class="teach-start-controls">
+                <select id="teach-start-pose" autocomplete="off" aria-describedby="teach-start-hint">
+                  <button type="button"><selectedcontent></selectedcontent></button>
+                  <option value="zero" data-i18n="teach.startZero">零位（默认）</option>
+                </select>
+                <button type="button" id="teach-start-capture" data-i18n="teach.captureStart">用当前姿态</button>
+              </div>
+              <div id="teach-start-angles" hidden></div>
+              <span id="teach-start-hint" data-i18n="teach.startHint">每次回放先到初始姿态，再到示教终点。</span>
+            </div>
             <label class="field-row" id="teach-home-gripper-row" hidden>
               <span data-i18n="teach.homeGripper">结束示教回零后的夹爪</span>
               <select id="teach-home-gripper-mode">
@@ -557,7 +570,7 @@
           </div>
           <div class="section" id="leader-panel">
             <div class="section-head"><h3 data-leader-text="title">Leader 遥操作</h3><span class="mini-pill" id="leader-status">等待 ROS 主臂服务</span></div>
-            <p class="leader-tip" data-leader-text="tip">扫描 ROS 主机的串口。连接预览后解锁主臂、摆好零位，再确认校准；默认相对跟随。</p>
+            <p class="leader-tip" id="leader-tip" data-leader-text="tip">扫描 ROS 主机的串口。连接预览后解锁主臂、摆好零位，再确认校准；默认相对跟随。</p>
             <div id="leader-model" class="leader-model" hidden>
               <div class="leader-model-head"><strong class="leader-model-title">Arm102 Leader · 实测姿态</strong><button type="button" class="leader-model-reset">重置视角</button></div>
               <div class="leader-model-host"></div>
@@ -579,11 +592,11 @@
             </div>
             <label class="switch-row"><input type="checkbox" id="leader-zero"><span data-leader-text="zero">已摆好主臂零位并闭合夹爪</span></label>
             <div class="button-grid"><button type="button" id="leader-calibrate" data-leader-text="calibrate">确认并设置主臂零位</button></div>
-            <label class="field-row"><span data-leader-text="speed">目标速度（rad/s）</span><input id="leader-speed" type="number" min="0.05" max="1" step="0.05" value="1"></label>
+            <p class="leader-tip" id="leader-direct-note" data-leader-text="directNote">点击「跟随模式」后，J1–J6 按 1:1 跟随，夹爪单独限速。请先缓慢小幅试动。停手后从臂仍可能继续运动，需要保持时点「暂停保持」。</p>
             <label class="switch-row"><input type="checkbox" id="leader-gripper" checked><span data-leader-text="gripper">跟随夹爪</span></label>
             <label class="switch-row"><input type="checkbox" id="leader-absolute"><span data-leader-text="absolute">绝对跟随（需主从对齐）</span></label>
             <div class="button-grid">
-              <button type="button" id="leader-start" data-leader-text="start">开始跟随</button>
+              <button type="button" id="leader-start" data-leader-text="start" aria-describedby="leader-direct-note">跟随模式</button>
               <button type="button" id="leader-pause" data-leader-text="pause">暂停保持</button>
               <button type="button" id="leader-resume" data-leader-text="resume">继续跟随</button>
               <button type="button" id="leader-stop" data-leader-text="stop">停止并释放控制</button>
@@ -591,6 +604,7 @@
             <div class="leader-readout" id="leader-angles">J1–J6 / G: —</div>
             <div class="ros-feedback"><span>Leader</span><strong id="leader-rate">—</strong></div>
             <p class="ros-message" id="leader-message" role="status" aria-live="polite">等待 ROS 主臂服务</p>
+            <p class="leader-tip" id="leader-last-fault" hidden></p>
           </div>
         </div>
 
@@ -612,9 +626,16 @@
               <span data-i18n="camera.showWrist">显示腕部画面</span>
             </label>
             <label class="field-row" id="wrist-source-row" hidden>
-              <span data-i18n="camera.wristSource">腕部图像源</span>
+              <span data-i18n="camera.wristSource">抓取图像源</span>
               <select id="wrist-source" aria-controls="ros-camera-canvas">
                 <button type="button"><selectedcontent></selectedcontent></button>
+              </select>
+            </label>
+            <label class="field-row" id="he-mount-row" hidden>
+              <span data-he="mountLabel">相机安装</span>
+              <select id="he-mount">
+                <option value="wrist" data-he="wrist">装在腕部</option>
+                <option value="fixed" data-he="fixed">固定俯拍</option>
               </select>
             </label>
             <label class="switch-row" id="ros-vision-overlay-row" hidden>
@@ -622,7 +643,144 @@
               <span data-i18n="camera.overlay">显示 YOLO 检测框和置信度</span>
             </label>
           </div>
-          <div class="section vision-section">
+          <details id="he-calibration" class="section fold he-section" hidden open>
+            <summary><span id="he-title" data-he="title">手眼标定</span><span id="he-badge" class="mini-pill">未标定</span></summary>
+            <div class="he-row">
+              <a href="./rs-handeye-a4.pdf" target="_blank" rel="noopener" data-he="board">打印 A4 棋盘格 ↗</a>
+              <button type="button" id="he-check" data-he="check">检查棋盘</button>
+            </div>
+            <p data-he="instructions">按 100% 打印，核对 100 mm 校验线。把棋盘平贴在抓取桌面，全程固定。</p>
+            <div class="pose-grid">
+              <label><span data-he="square">格长 (mm)</span><input id="he-square" type="number" step="0.01" min="15" max="22" value="20" required></label>
+              <label><span data-he="backing">板面离桌 (mm)</span><input id="he-backing" type="number" step="0.1" min="0" max="40" value="0" required></label>
+            </div>
+            <div id="he-fixed" hidden>
+              <p data-he="fixedTip">先检查棋盘，再按图中 A、B、C 填写基座坐标。可手动将空夹爪中心移到各点正上方，静止后读取 TCP 的 X、Y。无需接触棋盘。</p>
+              <label class="field-row"><span data-he="tableZ">桌面 Z (mm)</span>
+                <input id="he-table-z" type="number" required min="-200" max="250" step="0.1" placeholder="—">
+              </label>
+              <div class="he-anchors">
+                <span></span><span>X (mm)</span><span>Y (mm)</span><span></span>
+                <strong>A</strong>
+                <input type="number" id="he-ax" aria-label="A X (mm)" min="-800" max="800" step="0.1" required placeholder="—">
+                <input type="number" id="he-ay" aria-label="A Y (mm)" min="-800" max="800" step="0.1" required placeholder="—">
+                <button type="button" id="he-read-a" data-he="readTCP">读 TCP</button>
+                <strong>B</strong>
+                <input type="number" id="he-bx" aria-label="B X (mm)" min="-800" max="800" step="0.1" required placeholder="—">
+                <input type="number" id="he-by" aria-label="B Y (mm)" min="-800" max="800" step="0.1" required placeholder="—">
+                <button type="button" id="he-read-b" data-he="readTCP">读 TCP</button>
+                <strong>C</strong>
+                <input type="number" id="he-cx" aria-label="C X (mm)" min="-800" max="800" step="0.1" required placeholder="—">
+                <input type="number" id="he-cy" aria-label="C Y (mm)" min="-800" max="800" step="0.1" required placeholder="—">
+                <button type="button" id="he-read-c" data-he="readTCP">读 TCP</button>
+              </div>
+            </div>
+            <div class="he-row"><progress id="he-progress" max="12" value="0"></progress><strong id="he-count">0 / 12</strong></div>
+            <p id="he-guide" data-he="sampleTip">保持全部角点可见，改变腕部的俯仰、侧倾和距离。每次静止半秒后采样。</p>
+            <div id="he-gravity-row" hidden>
+              <button type="button" id="he-gravity" aria-pressed="false" aria-keyshortcuts="Enter" aria-describedby="he-gravity-hint" disabled>重力补偿采集</button>
+              <p id="he-gravity-hint" role="status"></p>
+            </div>
+            <div class="button-grid">
+              <button type="button" id="he-sample" class="primary-btn">
+                <span data-he="sample">采集一组</span><kbd id="he-space" data-he="space" aria-hidden="true" hidden>空格</kbd>
+              </button>
+              <button type="button" id="he-undo" data-he="undo">撤销上一组</button>
+              <button type="button" id="he-solve" data-he="solve">计算标定</button>
+              <button type="button" id="he-reset" data-he="reset">清空采样</button>
+              <button type="button" id="he-verify" data-he="verify" class="primary-btn" hidden>复核并保存</button>
+            </div>
+            <p id="he-cal-message" role="status"></p>
+            <img id="he-board-image" decoding="async" alt="棋盘角点快照" hidden>
+            <output id="he-result" hidden></output>
+            <div class="he-row">
+              <button type="button" id="he-status" data-he="status">读取标定</button>
+              <button type="button" id="he-export" data-he="export">导出参数</button>
+            </div>
+          </details>
+          <section id="he-depth" class="section he-section" hidden>
+            <div class="section-head"><h3 data-he="sceneTitle">三维桌面</h3><span id="he-depth-badge" class="mini-pill">RGB-D</span></div>
+            <label class="field-row"><span data-he="sceneView">三维显示</span>
+              <select id="he-depth-style">
+                <option value="surface" data-he="surface">可见表面与拟合物块</option>
+                <option value="points" data-he="points">实测彩色点云</option>
+              </select>
+            </label>
+            <p id="he-depth-guide" data-he="sceneTip">让相机看清桌面与物块，静止后扫描。仅更新三维场景，不会移动机械臂。</p>
+            <div class="button-grid">
+              <button type="button" class="primary-btn" id="he-scan" data-he="scan">扫描桌面</button>
+              <button type="button" id="he-clear" data-he="clearScene">清除快照</button>
+            </div>
+            <p role="status" id="he-depth-message"></p>
+            <div id="he-depth-data" hidden>
+              <img id="he-depth-image" alt="RGB-D" decoding="async" hidden>
+              <output id="he-depth-stats"></output>
+              <div id="he-depth-parts" role="group"></div>
+              <button type="button" class="primary-btn" id="he-depth-plan" data-he="plan">预览抓取</button>
+            </div>
+          </section>
+          <section id="he-blocks" class="section he-section" hidden>
+            <div class="section-head"><h3 id="he-blocks-title" data-he="blocks">腕部识别与抓取</h3><span class="mini-pill" id="he-state"></span></div>
+            <label class="field-row"><span data-he="color">物块颜色</span>
+              <select id="he-color">
+                <option value="red" data-he="red">红色</option><option value="blue" data-he="blue">蓝色</option>
+                <option value="yellow" data-he="yellow">黄色</option><option value="green" data-he="green">绿色</option>
+                <option value="orange" data-he="orange">橙色</option><option value="purple" data-he="purple">紫色</option>
+              </select>
+            </label>
+            <label class="field-row"><span data-he="shape">物块形状</span>
+              <select id="he-shape"><option value="box" data-he="box">方块 / 长方体</option><option value="cylinder" data-he="cylinder">圆柱体</option></select>
+            </label>
+            <div class="pose-grid he-sizes">
+              <label id="he-length-row"><span data-he="length">长 (mm)</span><input id="he-length" type="number" min="16" max="130" step="0.1" placeholder="—" required></label>
+              <label><span id="he-width-label" data-he="width">宽 (mm)</span><input id="he-width" type="number" min="16" max="78" step="0.1" placeholder="—" required></label>
+              <label><span data-he="height">高 (mm)</span><input id="he-height" type="number" min="20" max="90" step="0.1" placeholder="—" required></label>
+            </div>
+            <p id="he-size-tip" data-he="sizeTip">按实物测量，长边填在前。每种颜色分别保存。物块须单色、直立、无遮挡。</p>
+            <div class="button-grid">
+              <button type="button" id="he-detect" data-he="detect" class="primary-btn">识别物块</button>
+              <button type="button" id="he-plan" data-he="plan">预览抓取</button>
+            </div>
+            <p id="he-message" role="status"></p>
+            <img id="he-block-image" decoding="async" alt="物块识别快照" hidden>
+            <label class="field-row" id="he-target-row" hidden><span data-he="target">目标编号</span><select id="he-target"></select></label>
+            <output id="he-pose" hidden></output>
+            <div id="he-review" hidden>
+              <label class="he-ack"><input id="he-ack" type="checkbox">
+                <span data-he="ack">已核对尺寸和落点，夹爪为空，路径无人且无障碍，物块静止，急停可用。</span></label>
+              <div class="button-grid">
+                <button type="button" id="he-above" data-he="above">只到上方</button>
+                <button type="button" id="he-pick" class="primary-btn" data-he="pick">确认抓取并抬起</button>
+              </div>
+            </div>
+            <button type="button" id="he-stop" data-he="stop" hidden>停止抓取</button>
+          </section>
+          <details id="he-storage" class="section fold he-section" hidden open>
+            <summary><span data-he="storeTitle">一句话收纳</span><span id="he-store-badge" class="mini-pill"></span></summary>
+            <canvas id="he-view-live" class="he-live" hidden></canvas>
+            <p id="he-view-tip" data-he="viewTip">抬高空夹爪，让腕部相机同时看清物块和所有收纳位。静止半秒后记录实测姿态。</p>
+            <output id="he-view-pose" hidden></output>
+            <button type="button" id="he-record-view" data-he="recordView">记录观察位</button>
+            <p data-he="slotTip">把夹爪中心移到空收纳位正上方。只记录中心 XY，放下高度按桌面和物块尺寸计算。每件物块需要一个独立空位。</p>
+            <div class="he-row he-selection">
+              <span id="he-slot-source"></span>
+              <button id="he-edit-block" type="button" data-he="editBlock">编辑物块</button>
+            </div>
+            <button type="button" id="he-add-slot" data-he="addSlot">记录收纳位</button>
+            <ol id="he-slots"></ol>
+            <p data-he="previewTip">回到观察位可先预检识别和路径。预检不会移动机械臂。</p>
+            <button type="button" id="he-store-preview" data-he="storePreview">预检收纳</button>
+            <img id="he-store-image" decoding="async" alt="收纳位及物块快照" hidden>
+            <output id="he-store-result" hidden></output>
+            <p id="he-store-message" role="status"></p>
+            <label class="he-ack"><input id="he-store-arm" type="checkbox" autocomplete="off">
+              <span data-he="storeAck">允许一次返回观察位或自动收纳。我已核对尺寸和点位，夹爪为空，工作区无人、无障碍，急停可用。</span>
+            </label>
+            <p id="he-store-guide"></p>
+            <button type="button" id="he-return-view" data-he="returnView">返回观察位并预检</button>
+            <button type="button" id="he-chat" class="primary-btn" data-he="goChat">去助手输入指令</button>
+          </details>
+          <div id="ros-legacy-vision" class="section vision-section">
             <div class="section-head">
               <h3 id="ros-vision-title" data-i18n="camera.vision">颜色识别</h3>
               <span class="mini-pill" id="ros-vision-status" role="status" data-i18n="camera.visionWait">等待检测</span>
@@ -683,6 +841,16 @@
               </button>
             </header>
             <div class="llm-chat-container" id="llm-chat-container" hidden>
+              <div class="llm-hardware" id="llm-hardware" hidden>
+                <strong id="llm-hardware-source" data-i18n="armChat.local">本地助手</strong>
+                <label class="switch-row">
+                  <input id="llm-hardware-enable" type="checkbox" role="switch" autocomplete="off"
+                         aria-describedby="llm-hardware-state" disabled>
+                  <span data-i18n="armChat.enable">允许控制真机</span>
+                </label>
+                <small id="llm-hardware-state" role="status" data-i18n="armChat.sim">请在「控制」选择 RS 真机并连接。</small>
+              </div>
+              <canvas id="he-chat-live" class="he-live" hidden></canvas>
               <div class="llm-thread">
                 <div class="llm-chat-messages scroll-area" id="llm-chat-messages" role="log" tabindex="0"
                      aria-live="polite" aria-relevant="additions" data-i18n-aria="llm.history" aria-label="聊天记录"></div>
@@ -712,7 +880,8 @@
                   <span data-i18n="llm.guideDownload">首次联网下载约 1.1 GB，之后可离线运行。看到 Qwen 已就绪和 8082 监听提示后，保持终端开启。</span>
                 </li>
                 <li data-i18n="llm.guideConnect">在「控制」连接 RS 仿真，回到「工具」点击「连接 AI 助手」。确认显示「本地」后，点「检测桌面」，再发送「把蓝色长方体提起来」。</li>
-                <li data-i18n="llm.guideResult">查看模型耗时和实测抬升距离。点开耗时可查看工具记录。点击「视觉 → 放置物体」放回原位。</li>
+                <li data-i18n="llm.guideResult">抓起后说「放到收纳仓里面」，就能放进同色框。想放回原位，点「视觉 → 放置物体」。</li>
+                <li data-i18n="llm.guideStore">也可以直接说「把蓝色长方体抓起来放到蓝色框里」。点开耗时查看工具记录。收纳走快捷指令，显示「未调用模型」。</li>
               </ol>
               <p class="llm-guide-note" data-i18n="llm.guideCloud">用云端 API 时，先在终端设置 DEEPSEEK_API_KEY。停止原助手，改用下列命令之一。</p>
               <div class="llm-command">
@@ -753,6 +922,7 @@
         <div class="panel-status">
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg>
           <p id="ros-message" class="scroll-area" role="status">ROS 未连接</p>
+          <button type="button" id="he-store-stop" data-i18n="llm.realStop" hidden>停止收纳</button>
         </div>
       </div>
     </aside>
@@ -873,11 +1043,12 @@
   </dialog>
 
   <script src="./js/pwa.js?v=20261103-deepseek01"></script>
-  <script src="./js/i18n.js?v=20261228-chat4-tcp2-wrist2"></script>
-  <script src="./js/ros/rebot-ros-client.js?v=20261227-rs2-wrist1"></script>
+  <script src="./js/i18n.js?v=20261229-teach1"></script>
+  <script src="./js/ros/rebot-ros-client.js?v=20261229-gravity1"></script>
   <script src="./js/control-mode.js?v=20261228-studio1"></script>
   <script src="./js/camera-window.js?v=20261227-console1"></script>
-  <script src="./js/ros/rebot-ros-ui.js?v=20261228-yolo4-tcp3-wrist1"></script>
+  <script src="./js/ros/rebot-wrist-vision.js?v=20261229-gravity2"></script>
+  <script src="./js/ros/rebot-ros-ui.js?v=20261229-gravity2-teach1"></script>
   <template id="console-scripts">
     <script src="./lib/three-r128.min.js"></script>
     <script src="./lib/STLLoader-umd.js"></script>
@@ -887,13 +1058,16 @@
     <script src="./js/tcp-kinematics.js?v=20261227-pose1"></script>
     <script src="./js/tcp-gizmo.js?v=20261227-pose1"></script>
     <script src="./js/joint-callouts.js?v=20261227-studio1"></script>
-    <script src="./js/pose-library.js?v=20261227-studio3"></script>
-    <script src="./js/rebot-sim.js?v=20261228-tcp3-wrist2"></script>
+    <script src="./js/pose-library.js?v=20261229-arm2"></script>
+    <script src="./js/rebot-sim.js?v=20261229-teach1"></script>
     <script src="./js/ros/leader-model.js?v=20261007-leader02"></script>
-    <script src="./js/ros/rebot-leader-ui.js?v=20261228-studio1"></script>
+    <script src="./js/ros/rebot-leader-ui.js?v=20261229-follow1"></script>
     <script src="./js/motorbridge/rebot-motorbridge-client.js?v=20260812-rs-ctrl32"></script>
     <script src="./js/motorbridge/rebot-motorbridge-ui.js?v=20261227-console1"></script>
-    <script src="./js/rebot-llm.js?v=20261228-chat4"></script>
+    <script src="./js/rebot-arm-commands.js?v=20261229-arm2"></script>
+    <script src="./js/rebot-arm-plan.js?v=20261229-arm2"></script>
+    <script src="./js/rebot-arm-chat.js?v=20261229-chat3"></script>
+    <script src="./js/rebot-llm.js?v=20261229-arm2"></script>
   </template>
   <script src="./js/boot.js?v=20261227-console1"></script>
 </body>

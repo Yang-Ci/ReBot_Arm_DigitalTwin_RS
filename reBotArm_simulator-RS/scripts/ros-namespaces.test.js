@@ -64,7 +64,7 @@ function consoleFixture(target, withPlacementHooks = false, search = '', withTea
       constructor(callback) { this.callback = callback; }
       observe(canvas) { previewObservers.set(canvas, this.callback); }
     },
-    setTimeout() {}, setInterval() {},
+    setTimeout() {}, setInterval() {}, clearInterval() {},
     requestAnimationFrame(callback) { const id = nextFrame++; frames.set(id, callback); return id; },
     cancelAnimationFrame(id) { frames.delete(id); },
     reBotSim: {
@@ -76,7 +76,7 @@ function consoleFixture(target, withPlacementHooks = false, search = '', withTea
     }
   };
   const context = vm.createContext({
-    window, URL, EventTarget, Event, CustomEvent: BrowserCustomEvent, console,
+    window, URL, EventTarget, Event, CustomEvent: BrowserCustomEvent, console, atob,
     document: { getElementById: element, createElement: tag => element(tag + elements.size),
       querySelector() { return null; }, querySelectorAll() { return []; } },
     localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) },
@@ -97,7 +97,8 @@ function consoleFixture(target, withPlacementHooks = false, search = '', withTea
           safelyPlaceVisionTarget, moveToPoseViaIkTrajectory, buildVisionCarryOffset, buildVisionPickPlan, buildVisionTransitRoute,
           getCurrentRosPositions, buildSmoothJointMovePoints, runTeachingReplayOnRos, runVisionMoveStep, publishTeachingReplayGripper, publishGripper, forwardJointBatch, forwardSimCommand,
           getVlim, getSliderDampingMs, getTrajectoryDuration, gripperJointFeedback, sendTrajectory, replayTrajectoryLowLevel,
-          executeCurrentPoseCommand, buildZeroToCurrentPosePoints,
+          executeCurrentPoseCommand, buildZeroToCurrentPosePoints, canStartWristPick, runWristPick, runWristStorage,
+          setWristFrame() { primaryPreview.lastFrame = () => Date.now(); },
           setMocks(m) {
             if (m.move) runVisionMoveStep = m.move;
             if (m.detect) waitForPostGraspFeedback = m.detect;
@@ -149,6 +150,8 @@ function loadTeachingSimulator(context) {
   const filename = path.join(__dirname, '../public/js/rebot-sim.js');
   const source = fs.readFileSync(filename, 'utf8').replace('  init();', `
     scene = new THREE.Scene();
+    window.wristOverlay = () => scene.getObjectByName('wrist-storage');
+    window.depthOverlay = () => scene.getObjectByName('rgbd-scene');
     robot = new THREE.Group();
     ghostRobot = new THREE.Group();
     targetGhost = new THREE.Group();
@@ -157,8 +160,15 @@ function loadTeachingSimulator(context) {
     setGhostDisplay(false);
     els.showGhost.checked = true;
     els.showGhost.addEventListener('change', updateGhostVisibility);
-    els.teachReplay.addEventListener('click', replayTeaching);
+    setupTeachingControls();
     window.drawReplay = () => { updateTeachingPlayback(performance.now()); updateGhostVisibility(); };
+    els.playPath.addEventListener('click', playPath);
+    window.drawPath = () => {
+      updateMotion(performance.now());
+      updatePath();
+      updateStopButton();
+      updateGhostVisibility();
+    };
     window.applyPreset = applyPreset;
     window.ghostAngles = ghostAngles;
     mujocoSceneGroup = new THREE.Group();
@@ -188,7 +198,7 @@ function loadTeachingSimulator(context) {
   vm.runInContext(source, context, { filename });
 }
 
-function simulationReplayFixture() {
+function simulationReplayFixture(source) {
   const f = consoleFixture('simulation', true, '', true);
   f.client.connect('ws://sim-host:9090');
   const socket = f.sockets[0];
@@ -198,6 +208,7 @@ function simulationReplayFixture() {
   const sim = f.window.reBotSim;
   sim.importTeachingText(JSON.stringify({
     format: 'rebotarm_rs_teach_v1',
+    source,
     joint_names: ['joint1', 'joint2', 'joint3', 'joint4', 'joint5', 'joint6'],
     waypoints: [0, 1].map(sec => ({
       time_from_start: { sec, nanosec: 0 }, positions: [sec * 0.6, 0, 0, 0, 0, 0],
@@ -210,6 +221,409 @@ function simulationReplayFixture() {
   });
   return { ...f, sim, socket, feedback };
 }
+
+const teachJoints = ['joint1', 'joint2', 'joint3', 'joint4', 'joint5', 'joint6'];
+const teachZero = [0, 0, 0, 0, 0, 0];
+const teachStart = [0.31, 0.52, 0.64, -0.72, 0.21, -0.16];
+const teachGoal = [-0.55, 0.97, 1.2, -0.9, -0.1, 0.22];
+const teachOther = [0.12, 0.34, 0.51, -0.36, 0.44, 0.37];
+const teachAngles = positions => Object.fromEntries(teachJoints.map((name, i) => [name, positions[i]]));
+function endpointRecording(positions = teachGoal, initial_joints) {
+  return JSON.stringify({
+    format: 'rebotarm_rs_teach_v1', source: 'hardware', mode: 'endpoint', joint_names: teachJoints, initial_joints,
+    count: 1, waypoints: [{ time_from_start: { sec: 0, nanosec: 0 }, positions }]
+  });
+}
+
+function hardwareEndpointFixture(t) {
+  const f = consoleFixture('hardware', true, '', true);
+  const sim = f.window.reBotSim;
+  f.client.connect('ws://test:9090');
+  const socket = f.sockets[0];
+  socket.open();
+  t.after(() => f.client.disconnect());
+  const publish = (name, msg) => socket.receive({ op: 'publish', topic: '/rebot_arm_rs/' + name, msg });
+  const feedback = positions => publish('joint_states', { name: teachJoints, position: positions });
+  const goals = () => socket.sent.filter(msg => msg.op === 'send_action_goal');
+  const fingers = () => socket.sent.filter(msg => msg.op === 'publish' && msg.topic.endsWith('/gripper/cmd/mit'));
+  const finish = async (status = 4) => {
+    socket.receive({ op: 'action_result', id: goals().at(-1).id, result: true, status, values: { error_code: 0 } });
+    await new Promise(resolve => setImmediate(resolve));
+    f.window.drawReplay();
+  };
+  f.change('ros-control-enable', true);
+  f.change('ros-mirror', true);
+  publish('arm_status', { enabled: true, mode: 'mit', state_machine: 'IDLE' });
+  feedback(teachStart);
+  f.element('teach-hardware-mode').value = 'endpoint';
+  sim.beginHardwareTeaching();
+  sim.appendHardwareTeachingSample(teachAngles(teachOther), { sec: 1, nanosec: 0 }, 0.04);
+  sim.appendHardwareTeachingSample(teachAngles(teachGoal), { sec: 1, nanosec: 50000000 }, 0.06);
+  sim.endHardwareTeaching();
+  return { ...f, sim, socket, goals, fingers, feedback, finish };
+}
+
+function assertEndpointLeg(goal, from, to) {
+  const { points, joint_names, header } = goal.args.trajectory;
+  assert.deepEqual(joint_names, teachJoints);
+  assert.equal(header.frame_id, '');
+  assert.deepEqual(points[0].positions, from);
+  assert.deepEqual(points[0].time_from_start, { sec: 0, nanosec: 0 });
+  assert.deepEqual(points.at(-1).time_from_start, { sec: 3, nanosec: 0 });
+  for (const [i, point] of points.entries()) {
+    const u = i / (points.length - 1);
+    point.positions.forEach((q, j) =>
+      assert.ok(Math.abs(q - (from[j] + (to[j] - from[j]) * u * u * (3 - 2 * u))) < 1e-12));
+  }
+}
+
+test('endpoint repeats return to the captured hardware pose, even after moving elsewhere', async t => {
+  const f = hardwareEndpointFixture(t);
+  const recording = f.sim.getTeachingWaypoints();
+  assert.equal(recording.length, 1);
+  // The display can lag the raw feedback, and the first taught pose is also different.
+  f.sim.setAngles(teachAngles(teachOther), { source: 'ros', forceFeedback: true });
+  const sent = f.socket.sent.length;
+  f.click('teach-start-capture');
+  assert.equal(f.socket.sent.length, sent);
+  assert.equal(f.element('teach-start-pose').value, 'custom');
+  f.click('teach-replay');
+  f.click('teach-replay');
+  assert.equal(f.goals().length, 1);
+  assertEndpointLeg(f.goals()[0], teachStart, teachGoal);
+  f.feedback(teachGoal);
+  await f.finish();
+  assert.equal(f.fingers().length, 1);
+  for (const [i, from] of [teachGoal, teachOther].entries()) {
+    f.feedback(from);
+    f.click('teach-replay');
+    assert.equal(f.goals().length, 2 + 2 * i);
+    assertEndpointLeg(f.goals().at(-1), from, teachStart);
+    assert.equal(f.sim.isTeachingReplayActive(), true);
+    f.feedback(teachStart);
+    await f.finish();
+    assert.equal(f.fingers().length, i + 1);
+    assertEndpointLeg(f.goals().at(-1), teachStart, teachGoal);
+    f.feedback(teachGoal);
+    await f.finish();
+    assert.equal(f.fingers().length, i + 2);
+    assert.equal(f.sim.isTeachingReplayActive(), false);
+  }
+  assert.deepEqual(f.sim.getTeachingWaypoints(), recording);
+  f.feedback(teachStart);
+  f.click('teach-replay');
+  assertEndpointLeg(f.goals().at(-1), teachStart, teachGoal);
+  await f.finish();
+});
+
+test('failed, stopped or locked returns cannot launch the endpoint leg or operate the gripper', async t => {
+  const f = hardwareEndpointFixture(t);
+  f.click('teach-start-capture');
+  f.click('teach-replay');
+  f.feedback(teachGoal);
+  await f.finish();
+  for (const interrupt of ['failed', 'stop', 'lock']) {
+    const count = f.goals().length;
+    f.click('teach-replay');
+    assertEndpointLeg(f.goals().at(-1), teachGoal, teachStart);
+    if (interrupt === 'stop') f.click('stop-path');
+    if (interrupt === 'lock') f.change('ros-control-enable', false);
+    await f.finish(interrupt === 'failed' ? 6 : 4);
+    assert.equal(f.goals().length, count + 1);
+    assert.equal(f.fingers().length, 1);
+    assert.equal(f.sim.isTeachingReplayActive(), false);
+  }
+});
+
+test('a retimed return waits for success even when progress has reached the start pose', async t => {
+  const f = hardwareEndpointFixture(t);
+  const progress = (desired, actual) => f.socket.receive({
+    op: 'action_feedback', id: f.goals().at(-1).id, values: {
+      desired: { time_from_start: { sec: desired, nanosec: 0 } },
+      actual: { time_from_start: { sec: actual, nanosec: 0 } }
+    }
+  });
+  f.click('teach-replay');
+  progress(3, 7);
+  assert.equal(f.element('teach-status').textContent, 'teach.toStart');
+  assert.equal(f.goals().length, 1);
+  assert.equal(f.fingers().length, 0);
+  f.feedback(teachZero);
+  await f.finish();
+  assert.equal(f.element('teach-status').textContent, 'teach.toEndpoint');
+  assert.equal(f.goals().length, 2);
+  progress(1, 4);
+  assert.equal(f.fingers().length, 0);
+  progress(3, 8);
+  await f.finish();
+  assert.equal(f.fingers().length, 1);
+});
+
+test('endpoint replay requires live feedback and a control grant, and legacy files default to zero', async t => {
+  const f = hardwareEndpointFixture(t);
+  f.click('teach-start-capture');
+  f.change('ros-control-enable', false);
+  f.click('teach-replay');
+  assert.equal(f.sim.isTeachingReplayActive(), false);
+  f.change('ros-control-enable', true);
+  f.advance(1100);
+  f.click('teach-replay');
+  assert.equal(f.sim.isTeachingReplayActive(), false);
+  f.feedback([0.13]);
+  f.click('teach-replay');
+  assert.equal(f.goals().length, 0);
+  f.feedback(teachStart);
+  f.click('teach-replay');
+  await f.finish(6);
+  f.feedback(teachOther);
+  f.click('teach-replay');
+  assertEndpointLeg(f.goals().at(-1), teachOther, teachStart);
+  f.feedback(teachStart);
+  await f.finish();
+  assertEndpointLeg(f.goals().at(-1), teachStart, teachGoal);
+  await f.finish();
+  f.sim.importTeachingText(endpointRecording());
+  assert.equal(f.element('teach-start-pose').value, 'zero');
+  f.feedback(teachStart);
+  f.click('teach-replay');
+  assertEndpointLeg(f.goals().at(-1), teachStart, teachZero);
+  f.feedback(teachZero);
+  await f.finish();
+  assertEndpointLeg(f.goals().at(-1), teachZero, teachGoal);
+  await f.finish();
+  assert.equal(f.fingers().length, 1); // no finger data in the imported file
+});
+
+test('importing an endpoint validates the start before replacing the current recording', () => {
+  const f = consoleFixture('simulation', true, '', true);
+  const sim = f.window.reBotSim;
+  const start = teachAngles(teachStart);
+  sim.importTeachingText(endpointRecording(teachGoal, start));
+  for (const invalid of [null, {}, { ...start, joint2: -1 }, { ...start, joint4: '0' },
+    { ...start, joint6: undefined }, { ...start, gripper: 0.04 }]) {
+    assert.throws(() => sim.importTeachingText(endpointRecording(teachOther, invalid)), /initial_joints/);
+  }
+  const select = f.element('teach-start-pose');
+  assert.equal(select.value, 'custom');
+  sim.setAngles({ ...teachAngles(teachOther), gripper: 0.03 }, { emit: false });
+  const draw = () => { f.advance(3000); f.window.drawReplay(); return { ...sim.getAngles() }; };
+  f.click('teach-replay');
+  assert.deepEqual(draw(), { ...start, gripper: 0.03 });
+  assert.deepEqual(draw(), { ...teachAngles(teachGoal), gripper: 0.03 });
+  select.value = 'forward';
+  f.change('teach-start-pose');
+  assert.deepEqual({ ...sim.getAngles() }, { ...teachAngles(teachGoal), gripper: 0.03 });
+  f.click('teach-replay');
+  const forward = draw();
+  assert.equal(forward.gripper, 0.03);
+  assert.ok(Math.abs(forward.joint2 - 82 * Math.PI / 180) < 1e-12);
+  assert.deepEqual(draw(), { ...teachAngles(teachGoal), gripper: 0.03 });
+});
+
+test('low-level simulation repeats via zero and honours Stop during the return', async t => {
+  const f = simulationReplayFixture('web');
+  t.after(() => f.client.disconnect());
+  f.sim.importTeachingText(endpointRecording());
+  let tick;
+  f.window.setTimeout = callback => { tick = callback; };
+  f.window.clearTimeout = () => {};
+  const arrive = async () => {
+    f.advance(3000);
+    tick();
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  const feedback = position => f.socket.receive({ op: 'publish', topic: '/rebot_arm_rs_sim/mujoco/joint_states',
+    msg: { name: teachJoints, position } });
+  const targets = () => f.socket.sent.filter(m => m.op === 'publish' && m.topic.endsWith('/joints/joint1/cmd/mit'))
+    .map(m => m.msg.pos);
+  feedback(teachGoal);
+  f.click('teach-replay');
+  feedback(teachZero);
+  await arrive();
+  assert.deepEqual(targets(), [teachGoal[0], 0, 0]);
+  feedback(teachGoal);
+  await arrive();
+  assert.equal(targets().at(-1), teachGoal[0]);
+  assert.equal(f.sim.isTeachingReplayActive(), false);
+  feedback(teachGoal);
+  f.click('teach-replay');
+  const beforeStop = targets();
+  f.click('stop-path');
+  await arrive();
+  assert.deepEqual(targets(), beforeStop);
+  assert.equal(f.sim.isTeachingReplayActive(), false);
+});
+
+test('TCP endpoint teaching discards intermediate poses and repeats through the configured start', () => {
+  const f = consoleFixture('simulation', true, '', true);
+  const sim = f.window.reBotSim;
+  const place = pose => sim.setAngles(teachAngles(pose), { emit: false });
+  const draw = ms => { f.advance(ms); f.window.drawReplay(); };
+  const check = pose => teachJoints.forEach((name, i) => assert.ok(Math.abs(sim.getAngles()[name] - pose[i]) < 1e-12));
+  f.element('teach-hardware-mode').value = 'endpoint';
+  f.change('teach-hardware-mode');
+  place(teachStart);
+  f.click('teach-start-capture');
+  place(teachOther);
+  f.click('teach-record');
+  f.advance(200);
+  f.window.dragStep();
+  f.window.releaseTcp();
+  f.advance(200);
+  place(teachGoal);
+  f.click('teach-record');
+  assert.equal(sim.getTeachingWaypoints().length, 1);
+  place(teachStart);
+  f.click('teach-replay');
+  draw(1500);
+  check(teachStart.map((q, i) => (q + teachGoal[i]) / 2));
+  draw(1500);
+  check(teachGoal);
+  assert.equal(sim.isTeachingReplayActive(), false);
+  place(teachOther);
+  f.click('teach-replay');
+  draw(3200); // a slow frame must still display the exact configured pose
+  check(teachStart);
+  assert.equal(sim.isTeachingReplayActive(), true);
+  draw(3000);
+  check(teachGoal);
+  assert.equal(sim.isTeachingReplayActive(), false);
+  f.click('teach-clear');
+  assert.equal(f.element('teach-start-pose').value, 'zero');
+  f.click('teach-record');
+  f.advance(200);
+  place(teachStart);
+  f.click('teach-record');
+  place(teachOther);
+  f.click('teach-replay');
+  draw(3000);
+  check(teachZero);
+  assert.equal(sim.isTeachingReplayActive(), true);
+  draw(3000);
+  check(teachStart);
+  assert.equal(sim.isTeachingReplayActive(), false);
+  assert.equal(f.sockets.length, 0);
+});
+
+test('switching a TCP path to endpoint replay sends only the configured start and final pose to hardware', async t => {
+  const f = hardwareEndpointFixture(t);
+  const choose = mode => {
+    f.element('teach-hardware-mode').value = mode;
+    f.change('teach-hardware-mode');
+  };
+  choose('path');
+  f.sim.setAngles(teachAngles(teachOther), { emit: false });
+  f.click('teach-record');
+  f.advance(150);
+  f.window.dragStep();
+  f.window.releaseTcp();
+  f.advance(150);
+  f.sim.setAngles(teachAngles(teachGoal), { source: 'ros', forceFeedback: true });
+  f.click('teach-record');
+  const path = f.sim.getTeachingWaypoints();
+  assert.ok(path.length >= 3);
+  choose('endpoint');
+  f.feedback(teachStart);
+  f.click('teach-start-capture');
+  f.feedback(teachGoal);
+  f.click('teach-replay');
+  assertEndpointLeg(f.goals().at(-1), teachGoal, teachStart);
+  assert.equal(f.sim.isGhostVisible(), false);
+  f.feedback(teachStart);
+  await f.finish();
+  assertEndpointLeg(f.goals().at(-1), teachStart, teachGoal);
+  assert.equal(f.sim.isGhostVisible(), false);
+  f.feedback(teachGoal);
+  await f.finish();
+  assert.equal(f.goals().length, 2);
+  choose('path');
+  assert.deepEqual(f.sim.getTeachingWaypoints(), path);
+});
+
+test('web TCP teaching on hardware never re-arms the ghost from arm or finger feedback', async () => {
+  const f = consoleFixture('hardware', true, '', true);
+  const sim = f.window.reBotSim;
+  f.client.connect('ws://test:9090');
+  const socket = f.sockets[0];
+  socket.open();
+  const publish = (name, msg) => socket.receive({ op: 'publish', topic: '/rebot_arm_rs/' + name, msg });
+  f.change('ros-mirror', true);
+  f.change('ros-control-enable', true);
+  const feedback = (q, grip) => {
+    publish('joint_states', { name: ['joint1', 'joint2', 'joint3', 'joint4', 'joint5', 'joint6'],
+      position: [q, 0, 0, 0, 0, 0] });
+    publish('gripper/state', { position: grip, velocity: 0 });
+    f.frame(100);
+    f.window.drawReplay();
+  };
+  feedback(0, 0);
+  publish('arm_status', { enabled: true, mode: 'mit', state_machine: 'IDLE' });
+  f.click('teach-record');
+  f.advance(200);
+  f.window.dragStep();
+  f.window.releaseTcp();
+  f.advance(200);
+  sim.setAngles({ joint1: 0.5, gripper: 0.04 }, { source: 'ros', forceFeedback: true });
+  f.click('teach-record');
+  let finish, progress;
+  f.placement.setMocks({ trajectory: (points, _, options) => {
+    progress = options.onProgress;
+    return new Promise(resolve => { finish = resolve; });
+  } });
+  sim.setFeedbackTarget({ joint1: 0.9 });
+  assert.equal(sim.isGhostVisible(), true);
+  f.click('teach-replay');
+  assert.equal(typeof progress, 'function');
+  assert.equal(sim.isGhostVisible(), false);
+  for (const [i, q] of [0.48, 0, 0.2, 0.49, 0.46].entries()) {
+    progress(i * 150);
+    feedback(q, i / 3);
+    f.change('toggle-ghost', false);
+    f.change('toggle-ghost', true);
+    assert.equal(sim.isGhostVisible(), false);
+    assert.equal(f.window.targets, null);
+  }
+  assert.equal(sim.isTeachingReplayActive(), true);
+  assert.ok(sim.getAngles().joint1 > 0.2);
+  assert.ok(socket.sent.some(m => m.op === 'publish' && m.topic.endsWith('/gripper/cmd/mit')));
+  finish(true);
+  await new Promise(resolve => setImmediate(resolve));
+  feedback(0.44, 1.5);
+  assert.equal(sim.isTeachingReplayActive(), false);
+  assert.equal(sim.isGhostVisible(), false);
+  assert.equal(f.element('toggle-ghost').checked, true);
+  f.window.applyPreset('left');
+  assert.equal(sim.isGhostVisible(), true);
+  finish(true);
+  await new Promise(resolve => setImmediate(resolve));
+});
+
+test('imported web TCP paths stay ghost-free on mirrored and local playback only', async () => {
+  const f = simulationReplayFixture('web');
+  let finish;
+  f.placement.setMocks({ trajectory: () => new Promise(resolve => { finish = resolve; }) });
+  f.feedback(0.6, 0.02);
+  f.click('teach-replay');
+  f.feedback(0.22, 0.01);
+  assert.equal(f.sim.getAngles().joint1, 0.22);
+  assert.equal(f.sim.isGhostVisible(), false);
+  f.click('stop-path');
+  finish(false);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.sim.isGhostVisible(), false);
+  f.client.disconnect();
+  f.click('teach-replay');
+  f.advance(650);
+  f.window.drawReplay();
+  assert.equal(f.sim.isTeachingReplayActive(), true);
+  assert.equal(f.sim.isGhostVisible(), false);
+  f.advance(1000);
+  f.window.drawReplay();
+  assert.equal(f.sim.getAngles().joint1, 0.6);
+  assert.equal(f.sim.isGhostVisible(), false);
+  f.window.applyPreset('left');
+  assert.equal(f.sim.isGhostVisible(), true);
+});
 
 test('mirrored teaching draws measured joints throughout replay, including after a feedback gap', async () => {
   const f = simulationReplayFixture();
@@ -329,6 +743,219 @@ test('a preset keeps its accepted endpoint through feedback, a second click and 
   expire();
   assert.equal(f.sim.isGhostVisible(), false);
   assert.equal(f.window.targets, null);
+});
+
+function presetPathFixture(target = 'hardware') {
+  const f = consoleFixture(target, true, '', true);
+  const sim = f.window.reBotSim;
+  f.client.connect('ws://test:9090');
+  const socket = f.sockets[0];
+  socket.open();
+  const real = target === 'hardware';
+  const publish = (name, msg) => socket.receive({
+    op: 'publish', topic: (real ? '/rebot_arm_rs/' : '/rebot_arm_rs_sim/') + name, msg
+  });
+  f.change('ros-mirror', true);
+  f.change('ros-control-enable', true);
+  const feedback = (angles, width) => {
+    const name = ['joint1', 'joint2', 'joint3', 'joint4', 'joint5', 'joint6'];
+    if (real) {
+      publish('joint_states', { name, position: angles });
+      if (width != null) publish('gripper/state', { position: width * 50, velocity: 0 });
+    } else {
+      publish('mujoco/joint_states', { name: [...name, 'gripper_joint1'], position: [...angles, width / 2] });
+    }
+    f.frame(50);
+  };
+  feedback([0, 0, 0, 0, 0, 0], 0);
+  publish('arm_status', { enabled: true, mode: real ? 'mit' : 'fake_rs_pos_vel', state_machine: 'IDLE' });
+  const segments = [], timers = [];
+  f.window.clearTimeout = () => {};
+  f.placement.setMocks({
+    trajectory(points, label, { onProgress }) {
+      return new Promise(resolve => segments.push({ q: Array.from(points.at(-1).positions), label, onProgress, resolve }));
+    },
+    sleep: () => new Promise(resolve => timers.push(resolve))
+  });
+  const flush = async () => { await new Promise(resolve => setImmediate(resolve)); f.window.drawPath(); };
+  const settle = async (angles, width) => {
+    f.advance(50);
+    feedback(angles, width);
+    assert.equal(timers.length, 1);
+    timers.shift()();
+    await flush();
+  };
+  f.click('play-path');
+  f.window.drawPath();
+  return { ...f, socket, sim, feedback, segments, flush, settle };
+}
+
+test('loop waits for success and new arm and gripper feedback on every segment, including wraparound', async () => {
+  for (const target of ['hardware', 'simulation']) {
+    const f = presetPathFixture(target);
+    const sequence = ['ready', 'left', 'inspect', 'forward', 'right', 'ready', 'left'];
+    const widths = [0, .09, .045, .09, .02, 0];
+    for (let i = 0; i < widths.length; i++) {
+      const segment = f.segments[i];
+      assert.equal(segment.label.split('（')[0], 'preset.' + sequence[i]);
+      assert.equal(f.element('play-path').disabled, true);
+      f.click('play-path');
+      f.window.applyPreset('fold');
+      f.advance(6800);
+      f.window.drawPath();
+      assert.equal(f.segments.length, i + 1);
+      assert.equal(f.sim.isGhostVisible(), true);
+      segment.resolve({ completed: true, status: 4 });
+      await f.flush();
+      assert.equal(f.segments.length, i + 1);
+      await f.settle(segment.q.map(v => v + .1), widths[i]);
+      assert.equal(f.segments.length, i + 1);
+      await f.settle(segment.q, widths[i] + .008);
+      assert.equal(f.segments.length, i + 1);
+      await f.settle(segment.q, widths[i]);
+      assert.equal(f.segments.length, i + 2);
+    }
+    assert.deepEqual(f.segments.map(s => s.label.split('（')[0]), sequence.map(key => 'preset.' + key));
+    f.click('stop-path');
+    f.segments.at(-1).resolve(false);
+    await f.flush();
+  }
+});
+
+test('Stop clears the active target, including queued feedback and late progress or success', async () => {
+  for (const target of ['hardware', 'simulation']) {
+    const f = presetPathFixture(target);
+    const segment = f.segments[0];
+    segment.onProgress(100);
+    f.feedback(segment.q.map(v => v / 3), .01);
+    assert.equal(f.sim.isGhostVisible(), true);
+    f.click('stop-path');
+    assert.equal(f.sim.isGhostVisible(), false);
+    const count = f.socket.sent.length;
+    segment.onProgress(3000);
+    segment.resolve(true);
+    await f.flush();
+    for (let i = 0; i < 5; i++) {
+      f.feedback(segment.q.map(v => v / 2), .01);
+      f.frame(1000);
+      f.window.drawPath();
+      assert.equal(f.sim.isGhostVisible(), false);
+      assert.equal(f.window.targets, null);
+    }
+    assert.equal(f.segments.length, 1);
+    assert.equal(f.socket.sent.length, count);
+    assert.equal(f.element('toggle-ghost').checked, true);
+    assert.equal(f.element('stop-path').hidden, true);
+    assert.equal(f.element('play-path').disabled, false);
+    f.window.applyPreset('right');
+    assert.equal(f.sim.isGhostVisible(), true);
+    f.click('stop-path');
+    f.segments.at(-1).resolve(false);
+    await f.flush();
+    assert.equal(f.sim.isGhostVisible(), false);
+  }
+});
+
+test('a late result from a stopped loop cannot clear or advance the new loop', async () => {
+  const f = presetPathFixture();
+  const old = f.segments[0];
+  f.click('stop-path');
+  f.click('play-path');
+  await f.flush();
+  assert.equal(f.segments.length, 2);
+  const count = f.socket.sent.length;
+  old.onProgress(3000);
+  old.resolve(true);
+  await f.flush();
+  assert.equal(f.socket.sent.length, count);
+  assert.equal(f.segments.length, 2);
+  assert.equal(f.sim.isGhostVisible(), true);
+  assert.equal(f.element('stop-path').hidden, false);
+  f.segments[1].resolve(true);
+  await f.flush();
+  await f.settle(f.segments[1].q, 0);
+  assert.equal(f.segments.length, 3);
+  assert.match(f.segments[2].label, /^preset.left/);
+  f.click('stop-path');
+  f.segments.at(-1).resolve(false);
+  await f.flush();
+});
+
+test('loop rejects partial or invalid poses and requires fresh feedback after the action', async () => {
+  const f = presetPathFixture();
+  const first = f.segments[0];
+  f.feedback(first.q, 0);
+  first.resolve(true);
+  await f.flush();
+  await f.settle(first.q.slice(0, 5), 0);
+  await f.settle([...first.q.slice(0, 5), null], 0);
+  assert.equal(f.segments.length, 1);
+  f.advance(2100);
+  await f.settle(first.q, 0);
+  assert.equal(f.segments.length, 1);
+  assert.equal(f.element('stop-path').hidden, true);
+  assert.equal(f.sim.isGhostVisible(), false);
+});
+
+test('simulation mirror can be toggled between stages without starting a second path', async () => {
+  const f = presetPathFixture('simulation');
+  f.change('ros-mirror', false);
+  f.segments[0].resolve(true);
+  await f.flush();
+  await f.settle(f.segments[0].q, 0);
+  assert.equal(f.segments.length, 2);
+  f.advance(1400);
+  f.window.drawPath();
+  assert.ok(f.sim.getAngles().joint1 < 0);
+  f.change('ros-mirror', true);
+  f.feedback([-.21, 1, 1, -.2, 0, 0], .03);
+  f.window.drawPath();
+  assert.equal(f.sim.getAngles().joint1, -.21);
+  assert.equal(f.segments.length, 2);
+  f.click('stop-path');
+  f.segments.at(-1).resolve(true);
+  await f.flush();
+  assert.equal(f.sim.isGhostVisible(), false);
+});
+
+test('an aborted action, missing arrival, loss of control or Stop while settling ends the loop', async () => {
+  for (const reason of ['abort', 'timeout', 'lock', 'stop', 'disconnect']) {
+    const f = presetPathFixture();
+    const first = f.segments[0];
+    first.resolve(reason === 'abort' ? { completed: true, status: 6 } : true);
+    await f.flush();
+    if (reason !== 'abort') {
+      if (reason === 'lock') f.change('ros-control-enable', false);
+      if (reason === 'stop') f.click('stop-path');
+      if (reason === 'disconnect') f.client.disconnect();
+      if (reason === 'timeout') f.advance(2100);
+      await f.settle(first.q, reason === 'timeout' ? null : 0);
+    }
+    f.frame(5000);
+    f.window.drawPath();
+    assert.equal(f.segments.length, 1, reason);
+    assert.equal(f.element('stop-path').hidden, true, reason);
+    assert.equal(f.sim.isGhostVisible(), false, reason);
+  }
+});
+
+test('offline preset loops wait for each local move and never become online commands', () => {
+  const f = consoleFixture('simulation', true, '', true);
+  f.click('play-path');
+  f.window.drawPath();
+  const first = f.window.ghostAngles.joint1;
+  f.advance(1400);
+  f.window.drawPath();
+  assert.equal(f.window.ghostAngles.joint1, first);
+  f.client.connect('ws://test:9090');
+  f.sockets[0].open();
+  f.advance(4000);
+  f.window.drawPath();
+  assert.equal(f.window.ghostAngles.joint1, -Math.PI / 6);
+  assert.equal(f.sockets[0].sent.some(m => m.op === 'publish' || m.op === 'send_action_goal'), false);
+  f.window.reBotSim.stopMotion();
+  f.window.drawPath();
+  assert.equal(f.window.reBotSim.isGhostVisible(), false);
 });
 
 test('offline teaching draws the endpoint and keeps ownership of the local animation', () => {
@@ -1897,4 +2524,348 @@ test('a new connection advertises again and discards the old robot positions', (
   f.client.publishJointCommand('joint1', 0.1);
   assert.deepEqual(socket.sent.filter(m => m.topic === '/rebot_arm_rs/joints/joint1/cmd/mit')
     .map(m => m.op), ['advertise', 'publish']);
+});
+
+function wristFixture() {
+  const f = consoleFixture('hardware', true);
+  f.client.connect('ws://test:9090');
+  f.sockets[0].open();
+  const publish = (name, msg) => f.sockets[0].receive({ op: 'publish', topic: '/rebot_arm_rs/' + name, msg });
+  const status = (options = {}) => publish('arm_status', { enabled: true, mode: 'mit', state_machine: 'IDLE', ...options });
+  const names = ['joint1', 'joint2', 'joint3', 'joint4', 'joint5', 'joint6'];
+  const plan = {
+    start: [0, 1.5, 1.3, -.8, 0, 0], width_m: .035, open_m: .053, lift_index: 0,
+    down: [-1, -1.02, -1.04].map(a => [0, 1.5, 1.3, a, 0, 0])
+  };
+  let angles = plan.start, width = .053;
+  const sample = () => {
+    publish('joint_states', { name: names, position: angles });
+    publish('gripper/state', { position: width * 50, velocity: 0 });
+  };
+  f.element('ros-control-enable').checked = true;
+  sample();
+  status();
+  f.placement.setWristFrame();
+  const paths = [];
+  f.client.followJointTrajectory = async (joints, points, settings) => {
+    assert.equal(settings.noRetry, true);
+    assert.deepEqual(Array.from(joints), names);
+    angles = points.at(-1).positions;
+    paths.push(points);
+    return { completed: true, status: 4, error_code: 0 };
+  };
+  const commands = [];
+  f.placement.setMocks({
+    sleep: async ms => { f.advance(ms); sample(); },
+    grip: async (goal, _label, settings) => {
+      assert.equal(settings.canContinue(), true);
+      commands.push(goal);
+      width = settings.requireContactStop ? plan.width_m : goal;
+      sample();
+      return true;
+    }
+  });
+  const run = (above = false, recheck = async () => {}) =>
+    f.placement.runWristPick(plan, above, () => true, () => {}, key => key, recheck);
+  return { ...f, paths, run, plan, commands, status, setOpening: value => { width = value; sample(); } };
+}
+
+function storageFixture() {
+  const f = wristFixture();
+  const { start, down } = f.plan;
+  const place = down.map(q => [.08, ...q.slice(1)]);
+  const plan = { ...f.plan, transfer: [down[0], place[0]], place };
+  const slots = ['red', 'blue'].map(color => ({ color, width_mm: 35 }));
+  const checks = [], stages = [];
+  let completed = 0;
+  function response(op) {
+    if (op === 'begin') return { transit: [start, start] };
+    if (op === 'verify') completed++;
+    return { plan, completed, placed: completed, targets: slots,
+      jobs: slots.map((_, i) => ({ slot: i, target: i })).slice(completed) };
+  }
+  const store = (intercept = () => {}) => f.placement.runWristStorage(slots, () => true,
+    (step, item) => stages.push([step, item?.number]), key => key, async op => {
+      checks.push(op);
+      const data = response(op);
+      await intercept(op, data);
+      return data;
+    });
+  return { ...f, plan, slots, checks, stages, store };
+}
+
+test('one wrist sequence observes, picks, places, returns and verifies before each subsequent pick', async () => {
+  const f = storageFixture();
+  const result = await f.store(op => {
+    assert.equal(f.placement.canStartWristPick(), false);
+    if (op === 'verify') assert.deepEqual(Array.from(f.paths.at(-1).at(-1).positions), f.plan.start);
+  });
+  assert.equal(result.completed, 2);
+  assert.deepEqual(f.checks, ['begin', ...Array(2).fill(['scan', 'confirm', 'recheck', 'release', 'verify']).flat()]);
+  assert.deepEqual(f.commands, Array(2).fill([.053, f.plan.width_m-.004, .053]).flat());
+  assert.equal(f.paths.length, 16);
+  assert.deepEqual(f.stages.filter(([key]) => key === 'transferring'), [['transferring', 1], ['transferring', 2]]);
+  assert.equal(f.placement.canStartWristPick(), true);
+});
+
+test('wrist storage validates the whole carry and release before attempting a grasp', async () => {
+  for (const invalidate of [
+    f => { f.plan.place[1][2] = Infinity; },
+    f => { f.plan.lift_index = 1; },
+    f => { f.plan.transfer = [f.plan.start, f.plan.place[0]]; },
+    f => { f.plan.place[1][3] = -.12; },
+    f => { f.slots[0].width_mm = 36; }
+  ]) {
+    const f = storageFixture();
+    invalidate(f);
+    await assert.rejects(f.store(), /unreachable/);
+    assert.deepEqual(f.commands, []);
+    assert.deepEqual(f.paths, []);
+  }
+  const held = storageFixture();
+  held.setOpening(.035);
+  await assert.rejects(held.store(), /not_empty/);
+  assert.deepEqual(held.checks, []);
+});
+
+test('a changed object, late stop or lost grip never releases a carried part or starts another pick', async () => {
+  for (const op of ['recheck', 'cancel', 'slip', 'verify']) {
+    const f = storageFixture();
+    await assert.rejects(f.store(step => {
+      if (step === 'release' && op === 'cancel') f.placement.stopWebPlayback();
+      if (step === 'release' && op === 'slip') f.setOpening(.005);
+      if (step === op) throw new Error('shift');
+    }), /stopped|contact|shift/);
+    assert.equal(f.checks.filter(step => step === 'scan').length, 1);
+    assert.equal(f.commands.length, op === 'recheck' ? 1 : op === 'verify' ? 3 : 2);
+    assert.equal(f.window.reBotSim.rosMotionActive, false);
+  }
+});
+
+test('storage needs real feedback, checks the initial approach and never retries an empty view', async () => {
+  const f = storageFixture();
+  f.status({ mode: 'fake_rs_driver' });
+  await assert.rejects(f.store(), /locked/);
+  assert.deepEqual(f.checks, []);
+  f.status();
+  await assert.rejects(f.store((step, data) => {
+    if (step === 'begin') data.transit[1] = [2, ...f.plan.start.slice(1)];
+  }), /unreachable/);
+  await f.store((step, data) => {
+    if (step === 'scan') data.jobs = [];
+  });
+  assert.deepEqual(f.checks, ['begin', 'begin', 'scan']);
+  assert.deepEqual(f.paths, []);
+  assert.deepEqual(f.commands, []);
+});
+
+test('wrist action needs fresh complete joints, gripper, an enabled real arm, lock and no other owner', async () => {
+  const f = wristFixture();
+  assert.equal(f.placement.canStartWristPick(), true);
+  for (const status of [{ state_machine: 'GRAVITY_COMP' }, { state_machine: 'TRAJ_RUNNING' },
+    { mode: 'fake_rs_driver' }, { enabled: false }, { error_codes: ['failure'] }]) {
+    f.status(status);
+    await assert.rejects(f.run(), /locked/);
+  }
+  f.status();
+  f.window.reBotLeaderActive = true;
+  await assert.rejects(f.run(), /locked/);
+  f.window.reBotLeaderActive = false;
+  f.element('ros-control-enable').checked = false;
+  await assert.rejects(f.run(), /locked/);
+  f.element('ros-control-enable').checked = true;
+  f.advance(450);
+  await assert.rejects(f.run(), /locked/);
+  assert.deepEqual(f.paths, []);
+  assert.deepEqual(f.commands, []);
+});
+
+test('wrist trajectory goes down and back along the checked vertical path without auto-release', async () => {
+  const f = wristFixture();
+  let checked = false;
+  await f.run(false, async () => { checked = true; assert.equal(f.paths.length, 0); });
+  assert.equal(checked, true);
+  assert.deepEqual(f.paths.map(path => Array.from(path.at(-1).positions)),
+    [f.plan.down[0], f.plan.down.at(-1), f.plan.down[0]]);
+  assert.deepEqual(f.commands, [f.plan.open_m, f.plan.width_m - .004]);
+  assert.equal(f.window.reBotSim.rosMotionActive, false);
+});
+
+test('wrist preview rejects bad joint limits and a changed observation pose before opening', async () => {
+  const f = wristFixture();
+  f.plan.down[1][1] = 3.2;
+  await assert.rejects(f.run(), /unreachable/);
+  const moved = wristFixture();
+  moved.plan.start = [...moved.plan.start];
+  moved.plan.start[0] += .04;
+  await assert.rejects(moved.run(), /moved/);
+  assert.deepEqual(f.commands, []);
+  assert.deepEqual(moved.commands, []);
+});
+
+test('wrist stop or target change during post-opening verification never sends a trajectory', async () => {
+  for (const stop of [true, false]) {
+    const f = wristFixture();
+    await assert.rejects(f.run(false, async () => {
+      if (stop) f.placement.stopWebPlayback();
+      else throw new Error('shift');
+    }), /stopped|shift/);
+    assert.deepEqual(f.paths, []);
+    assert.deepEqual(f.commands, [f.plan.open_m]);
+  }
+});
+
+test('wrist approach ends above the part, an empty grasp cannot lift', async () => {
+  const f = wristFixture();
+  await f.run(true);
+  assert.equal(f.paths.length, 1);
+  assert.deepEqual(f.commands, [f.plan.open_m]);
+  const empty = wristFixture();
+  empty.placement.setMocks({ grip: async () => true, width: () => .053 });
+  await assert.rejects(empty.run(), /contact/);
+  assert.equal(empty.paths.length, 2);
+});
+
+test('a wrist preview keeps the goal ghost through hardware feedback and never moves actual joints', () => {
+  const f = consoleFixture('hardware', true, '', true);
+  const sim = f.window.reBotSim;
+  const prior = sim.getAngles();
+  const down = [[.2, 1.5, 1.3, -.8, .1, .4]];
+  sim.previewWristObservation({ x: .32, y: -.054, z: .028, yaw: .02, table_z: .008 },
+    { color: 'green', shape: 'box', width_mm: 35, length_mm: 58, height_mm: 40 }, { down });
+  assert.deepEqual(sim.getAngles(), prior);
+  assert.equal(sim.isGhostVisible(), true);
+  sim.setAngles({ joint1: .12 }, { source: 'ros' });
+  sim.setGhostVisible(false);
+  assert.equal(f.window.ghostAngles.joint1, .2);
+  assert.equal(f.window.ghostAngles.gripper, .035);
+  sim.previewWristObservation(null);
+  assert.equal(sim.isGhostVisible(), false);
+});
+
+test('storage snapshot maps measured XYZ and a taught slot into the RS view only', () => {
+  const targets = [{ x: .22, y: -.1, z: .034, table_z: .014, yaw: .2, color: 'red' }];
+  const slots = [{ x: .33, y: .1, table_z: .015, shape: 'box', color: 'red',
+    length_mm: 50, width_mm: 35, height_mm: 40 }];
+  const jobs = [{ target: 0, slot: 0 }];
+  for (const mode of ['simulation', 'hardware']) {
+    const f = consoleFixture(mode, true, '', true);
+    const sim = f.window.reBotSim;
+    const prior = sim.getAngles();
+    sim.previewWristStorage({ targets, jobs }, slots);
+    assert.deepEqual(sim.getAngles(), prior);
+    const overlay = f.window.wristOverlay();
+    if (mode === 'simulation') {
+      assert.equal(overlay, undefined);
+      continue;
+    }
+    const [object, dest, link] = overlay.children;
+    assert.deepEqual(object.position.toArray(), [.22, .034, .1]);
+    assert.deepEqual(dest.position.toArray(), [.33, .035, -.1]);
+    assert.equal(dest.rotation.y, object.rotation.y);
+    assert.ok(dest.material.transparent && link.isLine);
+    sim.previewWristObservation(null);
+    assert.equal(f.window.wristOverlay(), undefined);
+  }
+});
+
+test('RGB-D points map base millimetres and sRGB to Three.js, only on hardware, and release on clear', () => {
+  const raw = Buffer.alloc(9);
+  [215, -120, 42].forEach((value, i) => raw.writeInt16LE(value, i*2));
+  raw.set([255, 0, 128], 6);
+  const depth = {
+    mount: 'fixed', rim: [[.2, .1, 0], [.32, .1, 0], [.32, -.1, .001]],
+    cloud: { format: 'xyz16le-rgb8-mm', count: 1, data: raw.toString('base64') }
+  };
+  for (const mode of ['simulation', 'hardware']) {
+    const f = consoleFixture(mode, true, '', true);
+    const sim = f.window.reBotSim;
+    const prior = sim.getAngles();
+    sim.previewWristObservation(null, null, null, depth);
+    assert.deepEqual(sim.getAngles(), prior);
+    if (mode === 'simulation') {
+      assert.equal(f.window.depthOverlay(), undefined);
+      continue;
+    }
+    const group = f.window.depthOverlay();
+    const points = group.getObjectByName('rgbd-points');
+    assert.ok(points.isPoints && group.getObjectByName('rgbd-table').isLineLoop);
+    const { position, color } = points.geometry.attributes;
+    assert.deepEqual(Array.from(position.array, v => Math.round(v*1000)), [215, 42, 120]);
+    assert.deepEqual(Array.from(color.array, v => Number(v.toFixed(3))), [1, 0, .216]);
+    let disposed = 0;
+    points.geometry.addEventListener('dispose', () => disposed++);
+    points.material.addEventListener('dispose', () => disposed++);
+    sim.previewWristStorage({ targets: [], jobs: [], depth }, []);
+    assert.equal(disposed, 2);
+    assert.notEqual(f.window.depthOverlay(), group);
+    sim.previewWristObservation(null, null, null, { ...depth, cloud: { ...depth.cloud, count: 1000000 } });
+    assert.equal(f.window.depthOverlay(), undefined);
+    sim.previewWristObservation(null, null, null, depth);
+    sim.setHardwareFeedbackDriven(false);
+    assert.equal(f.window.depthOverlay(), undefined);
+  }
+});
+
+test('surface topology preserves missing ranges and depth steps, and switching view does not move the arm', () => {
+  const f = consoleFixture('hardware', true, '', true);
+  const sim = f.window.reBotSim;
+  const prior = sim.getAngles();
+  const raw = Buffer.alloc(6*9);
+  for (let i = 0; i < 6; i++) {
+    const column = i % 3;
+    raw.writeInt16LE(220 + column*4, i*9);
+    raw.writeInt16LE(Math.floor(i/3)*4, i*9+2);
+    raw.writeInt16LE(column === 2 ? 32 : 0, i*9+4);
+  }
+  const depth = {
+    mount: 'wrist', rim: [[.2, .1, 0], [.32, .1, 0], [.32, -.1, 0]],
+    cloud: { format: 'xyz16le-rgb8-mm', count: 6, grid: [2, 3], data: raw.toString('base64'),
+      mask: Buffer.from([63]).toString('base64'), solids: Buffer.from([0]).toString('base64') }
+  };
+  sim.previewWristObservation(null, null, null, depth);
+  const group = f.window.depthOverlay();
+  assert.equal(group.userData.triangles, 2);
+  assert.equal(group.getObjectByName('rgbd-points').visible, false);
+  sim.setDepthPoints(true);
+  assert.equal(group.getObjectByName('rgbd-surface').visible, false);
+  assert.equal(group.getObjectByName('rgbd-points').visible, true);
+  sim.setDepthPoints(false);
+  depth.cloud.mask = Buffer.from([62]).toString('base64');
+  depth.cloud.count = 5;
+  depth.cloud.data = raw.subarray(9).toString('base64');
+  sim.previewWristObservation(null, null, null, depth);
+  assert.equal(f.window.depthOverlay().userData.triangles, 1);
+  assert.deepEqual(sim.getAngles(), prior);
+});
+
+test('a wrist action timeout cancels only the unanswered goal and never retries it', async () => {
+  const f = consoleFixture('hardware');
+  f.client.connect('ws://test:9090');
+  const socket = f.sockets[0];
+  socket.open();
+  const action = '/rebot_arm_rs/follow_joint_trajectory';
+  const request = f.client.sendActionGoal(action, 'control_msgs/action/FollowJointTrajectory', {},
+    { timeoutMs: 10, noRetry: true });
+  const id = socket.sent.at(-1).id;
+  await assert.rejects(request, /动作超时/);
+  assert.deepEqual(socket.sent.filter(m => m.op === 'cancel_action_goal'), [{ op: 'cancel_action_goal', id, action }]);
+  assert.equal(f.client._pendingActions.size, 0);
+  assert.equal(socket.sent.filter(m => m.op === 'send_action_goal').length, 1);
+});
+
+test('bad arm or gripper feedback immediately invalidates the previous wrist observation for motion', async () => {
+  for (const [topic, msg] of [
+    ['joint_states', { name: ['joint1', 'joint2'], position: [.1, .2] }],
+    ['joint_states', { name: [...Array(6)].map((_, i) => 'joint' + (i+1)), position: [null, .2, .3, .4, .5, .6] }],
+    ['gripper/state', { position: null }],
+    ['arm_status', { enabled: true, mode: 'other', state_machine: 'IDLE' }]
+  ]) {
+    const f = wristFixture();
+    assert.equal(f.placement.canStartWristPick(), true);
+    f.sockets[0].receive({ op: 'publish', topic: '/rebot_arm_rs/' + topic, msg });
+    await assert.rejects(f.run(), /locked/);
+    assert.deepEqual(f.paths, []);
+    assert.deepEqual(f.commands, []);
+  }
 });

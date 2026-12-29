@@ -15,6 +15,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/LeaderDevice.msg"
   "msg/LeaderStatus.msg"
   "srv/LeaderControl.srv"
+  "srv/WristVision.srv"
   "srv/SetZero.srv"
   "srv/MoveToPoseIK.srv"
   "srv/SetGripper.srv"

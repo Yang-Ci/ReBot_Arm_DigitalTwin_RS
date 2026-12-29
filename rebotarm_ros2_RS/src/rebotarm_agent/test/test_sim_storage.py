@@ -23,16 +23,31 @@ ALL_REQUEST = "帮我把桌子上的物块都收纳起来"
 @pytest.mark.parametrize("text, color", [
     (REQUEST, "red"), ("请把桌面上的蓝色长方体放入对应的收纳区。", "blue"),
     ("抓取黄色圆柱并收纳", "yellow"), ("收纳红色方块", "red"), ("把蓝色的收起来吧", "blue"),
+    ("把蓝色长方体抓起来放到蓝色框里", "blue"), ("请把黄色圆柱抓起来，然后放入黄色框内。", "yellow"),
+    ("把红色方块拿起来，放进红色收纳框里", "red"), ("pick up the blue block and put it in the blue bin", "blue"),
     ("/store yellow", "yellow"), ("put the red block away", "red"), ("store the blue block", "blue"),
 ])
 def test_explicit_store_request(text, color):
     assert agent._parse_builtin_intent(text) == {"command": "/store", "args": [color]}
 
 
+@pytest.mark.parametrize("text, args", [
+    ("放到收纳仓里面", []), ("把它放到同色框里", []), ("放到红框里", ["red"]),
+    ("把夹爪里的蓝色物体放进收纳筐里", ["blue"]), ("put it in the bin", []),
+    ("是蓝色物体放到收纳框里面 你现在已经夹取了", ["blue"]),
+])
+def test_only_the_object_in_the_gripper_can_be_placed(text, args):
+    assert agent._parse_builtin_intent(text) == {"command": "/store_held", "args": args}
+    assert agent._vision_tool_request("/store_held", ["/store_held", *args]) == (
+        "store_color", {"color": args[0] if args else "auto", "held_only": True})
+
+
 @pytest.mark.parametrize("text", [
     "不要收纳红色物块", "会收纳红色的物体吗", "红色收纳区在哪", "如何收纳红色方块",
     "解释一下收纳红色方块的步骤", "帮我把红色和蓝色方块收纳起来", "收纳红色和绿色物块",
     "把它收起来", "黄色圆柱已入仓", "把红色方块放到蓝色收纳区", "收纳蓝色物块，不要松开",
+    "把蓝色长方体抓起来放到红色框里", "把蓝色方块放到绿色框里", "别放到收纳仓里面", "可以放到蓝色框里吗？",
+    "放到蓝色框里但不要松爪", "pick up the blue block and put it in the red bin",
     "do not store the red block", "could you put the yellow cylinder away?", "/store auto",
     "不要把桌子上的物块都收纳起来", "帮我把桌面上的物块都收纳起来好吗？",
     "解释一下全部收纳的流程", "把红色的物块都收起来", "把红色和蓝色全部收纳",
@@ -157,6 +172,16 @@ def test_simulation_only_and_no_reentry(arm):
     assert not arm._pick_lock.locked()
 
 
+def test_no_fallback_pick_if_hold_disappears_before_the_lock(arm):
+    result = arm.store_color("red", held_only=True)
+    assert not result["ok"] and result["failed_step"] == "not_holding"
+    arm._wait_for_detection.assert_not_called()
+    arm._pick_color_once.assert_not_called()
+    arm._move_to_pose_via_ik_trajectory.assert_not_called()
+    arm.set_gripper_opening_mm.assert_not_called()
+    assert not arm._pick_lock.locked()
+
+
 def test_skip_only_if_fresh_unique_detection_and_stable_table_contact(arm):
     arm._wait_for_detection.return_value = {"ok": True, "count": 2, "target": RED}
     assert arm.store_color("red")["failed_step"] == "detect_blocks"
@@ -197,7 +222,7 @@ def test_only_release_when_supported_then_recheck_from_observation_pose(arm, sce
     arm._mujoco_joint_state["positions"] = dict(gripper_joint1=.022, gripper_joint2=.022)
     arm._move_to_pose_via_ik_trajectory.side_effect = move
     arm.set_gripper_opening_mm.side_effect = opening
-    result = arm.store_color("red")
+    result = arm.store_color("red", held_only=True)
     if scenario in ("lost", "unsupported", "other_color"):
         assert not result["ok"]
         assert result["failed_step"] == {"lost": "transfer", "unsupported": "support",
@@ -226,6 +251,54 @@ def _placed(color, skipped=False):
     return dict(ok=True, color=color, target=target, final_target=target, already_stored=skipped,
                 verified_lift_m=None if skipped else .112, verified_placement=True, placement_error_m=.001,
                 table_contact=True, grasped=False)
+
+
+def _holding_client(*, legacy=False, steps=None, **status_changes):
+    client = MagicMock()
+    client.__aenter__.return_value = client
+    fields = {"color": {"type": "string"}}
+    if not legacy:
+        fields["held_only"] = {"type": "boolean"}
+    tool = SimpleNamespace(name="store_color", inputSchema={"type": "object", "properties": fields})
+    client.list_tools = AsyncMock(return_value=[tool])
+    status = dict(ok=True, motion_mode="allow", namespace="rebot_arm_rs_sim", joint_state_source="mujoco",
+                  vision={"held_color": "blue"})
+    status.update(status_changes)
+    result = dict(_placed("blue"), steps=steps if steps is not None else ["resume_hold", "transfer", "release", "observe"])
+    client.call_tool = AsyncMock(side_effect=[SimpleNamespace(data=status), SimpleNamespace(data=result)])
+    return client
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_follow_up_after_web_chat_reset_uses_live_hold_without_redetection(monkeypatch, legacy):
+    client = _holding_client(legacy=legacy)
+    monkeypatch.setattr(agent, "Client", lambda url: client)
+    monkeypatch.setattr(agent.ChatCompletionsLLM, "complete", lambda *a, **k: pytest.fail("unexpected model call"))
+    profiles = agent._profiles(agent._parse_args(["--provider", "local"]), ("http://localhost:1/v1", "test"))
+    payload = {"text": "放到收纳仓里面", "reset": True}
+    reply = asyncio.run(agent._http_handle_chat(profiles["local"], payload, profiles))
+    assert reply["ok"] and "已将蓝色长方体放入蓝色收纳区" in reply["text"]
+    assert reply["timing"]["model_calls"] == 0 and reply["events"][0]["via"] == "builtin"
+    arguments = {"color": "blue"} if legacy else {"color": "blue", "held_only": True}
+    assert client.call_tool.call_args_list == [call("get_robot_status", {}), call("store_color", arguments)]
+
+
+@pytest.mark.parametrize("change", [
+    {"vision": {}}, {"vision": {"held_color": "red"}}, {"motion_mode": "read_only"},
+    {"namespace": "rebot_arm_rs"}, {"joint_state_source": "driver"}, {"ok": False},
+])
+def test_unconfirmed_or_wrong_hold_never_dispatches_motion(change):
+    client = _holding_client(**change)
+    reply = asyncio.run(agent._call_mcp_tool(client, "store_color", {"color": "blue", "held_only": True}))
+    assert not reply["ok"] and reply["failed_step"] == "check_hold"
+    client.call_tool.assert_awaited_once_with("get_robot_status", {})
+
+
+@pytest.mark.parametrize("steps", [[], ["pick", "transfer", "release", "observe"]])
+def test_follow_up_requires_verified_resume(steps):
+    client = _holding_client(steps=steps)
+    reply = asyncio.run(agent._call_mcp_tool(client, "store_color", {"color": "auto", "held_only": True}))
+    assert not reply["ok"] and reply["failed_step"] == "verify_placement"
 
 
 @pytest.fixture

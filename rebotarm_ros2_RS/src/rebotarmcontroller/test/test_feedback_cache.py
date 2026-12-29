@@ -2,6 +2,7 @@ import threading
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
 from rebotarmcontroller.hardware_manager import HardwareManager
 
@@ -53,6 +54,18 @@ def test_feedback_poll_refreshes_arm_and_gripper_cache():
     assert manager._cached_gripper_position == 4.5
     assert manager._cached_gripper_velocity == 0.5
     assert manager._cached_gripper_torque == 0.8
+
+
+@pytest.mark.parametrize('bad', [[.1], [.1, .2], [.1, np.nan, .3], [.1, .2, np.inf]])
+def test_malformed_poll_cannot_corrupt_or_refresh_the_hold_pose(bad):
+    manager = _manager_with_cache()
+    manager._feedback_refreshed_at = 1.5
+    manager._robot_get_state = lambda **_: (bad, np.zeros(3), np.zeros(3))
+    with pytest.raises(RuntimeError, match='position feedback'):
+        manager._get_arm_state(request_feedback=True)
+    np.testing.assert_array_equal(manager._cached_arm_position, [1.0, 2.0])
+    assert manager._cached_gripper_position == 0.0
+    assert manager._feedback_refreshed_at == 1.5
 
 
 def test_cached_gripper_state_does_not_poll_hardware():

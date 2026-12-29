@@ -317,6 +317,11 @@ if ((CHECK_ONLY)); then
   if [[ -x "${VENV_DIR}/bin/python" ]]; then
     record_skipped "virtual environment ${VENV_DIR}"
     PYTHON_IMPORTS=(numpy scipy mujoco pinocchio motorbridge fastmcp cv2 onnxruntime)
+    if "${VENV_DIR}/bin/python" -c 'import pyrealsense2 as rs; assert rs.align' >/dev/null 2>&1; then
+      record_skipped 'RealSense RGB-D Python bindings (D435/D435i)'
+    else
+      record_mismatch 'Optional pyrealsense2 missing. Required for D435/D435i RGB-D scenes.'
+    fi
     for module in "${PYTHON_IMPORTS[@]}"; do
       if "${VENV_DIR}/bin/python" -c "import ${module}" >/dev/null 2>&1; then
         record_skipped "Python import ${module}"
@@ -335,6 +340,19 @@ if ((CHECK_ONLY)); then
   fi
   if [[ -f "${WS_DIR}/install/setup.bash" ]]; then
     record_skipped 'ROS workspace build/install exists'
+    if (source "${ROOT_DIR}/scripts/rs_env.sh" && python3 -c '
+from rclpy.type_support import check_for_type_support
+from rebotarm_msgs.srv import WristVision
+from rebotarmcontroller.wrist.service import WristService
+from rebotarmcontroller.wrist.planning import Arm
+check_for_type_support(WristVision)
+WristVision.Request(operation="depth_scene", mount="fixed", reference_xy_mm=[0.] * 6)
+Arm()
+'); then
+      record_skipped 'USB wrist calibration service and RS kinematics model'
+    else
+      record_failed 'WristVision unavailable. Rebuild rebotarm_msgs, rebotarm_description and rebotarmcontroller'
+    fi
   else
     record_failed "missing ${WS_DIR}/install/setup.bash"
   fi

@@ -54,8 +54,9 @@ flowchart LR
 flowchart RL
     A[RobStride 编码器/状态] --> B[SocketCAN can0]
     B --> C[MotorBridge / SDK 状态缓存]
-    C --> D[20 Hz 真机刷新 / 60 Hz ROS JointState]
-    D --> E[rosbridge 订阅节流 80 ms]
+    C -->|常规轮询目标 20 Hz| D[60 Hz ROS JointState]
+    C -->|直跟时复用 125 Hz MIT 循环读取的缓存| D
+    D --> E[关节反馈不节流 · 夹爪反馈节流 80 ms]
     E --> F[自适应低通]
     F --> G[反馈死区]
     G --> H[32–120 ms 显示插值]
@@ -63,7 +64,7 @@ flowchart RL
     J[用户目标] --> K[半透明目标影子]
 ```
 
-实线模型表示反馈，半透明模型表示尚未到达的目标。关节误差小于 0.025 rad、夹爪误差
+实线模型表示反馈，半透明模型表示尚未到达的目标。网页 TCP 示教回放时仅绘制实线模型，夹爪进度和关节反馈不会重新开启残影。其他动作的关节误差小于 0.025 rad、夹爪误差
 小于 3 mm 后，目标影子会消失。真机夹爪模式不先播放命令动画，而是等待反馈，避免一次
 快速打开的“鬼影”后再慢慢跟随。
 
@@ -87,6 +88,74 @@ flowchart RL
 生成问题；参考连续但反馈过冲说明真机增益、负载、摩擦或电流环需要调试；只有网页画面抖动
 则检查反馈滤波和 rosbridge 到达间隔。
 
+**Leader 遥操作**　主臂 UART 进程以 100 Hz 为目标采样，按每个舵机的实际回包判定通信是否正常。若某个运动轴接近零点时被 SDK 滤波保持，首次会对该轴补读。控制器收到有效整帧后直接更新六轴目标，网页只负责会话操作、心跳和显示。125 Hz MIT 循环取最新目标作为参考，保留重力前馈。点击「跟随模式」后，真机控制器按 UART 采样时间估算主臂速度，在从臂同向运动且仍落后时提供[有限速度补偿](LEADER_TELEOP_ROS_PLAN_ZH.md#跟随模式如何工作)。仿真按位置直跟。两者都使用 1:1 位置映射，J7 独立限速。
+
+Leader 面板仅订阅 `leader/status`。页面的机械臂镜像继续使用 `joint_states`。控制器保留 `control_target` 和 `control_reference` 话题，供独立采集和排障使用。
+
+两次常规轮询之间，直跟时的关节状态使用 MIT 循环从 SDK 读取的最近完整反馈。该读取不新增 CAN 参数查询，也不延长常规轮询的超时。ROS 消息时间戳表示状态发布时间，无法据此得出每个电机的实际收包时间。排查停手追赶时，先比较目标与参考，再比较参考与反馈。详见 [Leader 控制权与超时](LEADER_TELEOP_ROS_PLAN_ZH.md#3-控制权与超时)。
+
+### 2.1 真机腕部相机的标定与抓取
+
+真机网页通过 [WristVision](rebotarm_ros2_RS/src/rebotarm_msgs/srv/WristVision.srv) 调用
+`/rebot_arm_rs/vision/wrist`。相机节点从正在预览的外接 USB 设备复用完整帧。
+订阅默认相机时，网页先解析到该设备的独立话题。腕部安装可在没有关节反馈时检查棋盘。固定安装还可手动输入基座坐标、标定和建图。
+每个页面、设备实例和安装方式分别保留临时计算结果、预览路径与确认状态。腕部采样独立持久化。每台设备仅一份已验证的标定生效，重新标定后原点位失效。
+
+- **重力补偿采集**　真机腕部标定面板通过 `gravity_compensation/start` 和 `gravity_compensation/stop` 切换模式。每次只请求一次，核对服务结果和同一连接上新收到的 `arm_status`。开启时要求已使能、允许网页控制且无其他操作占用。停止时不依赖相机，不进入示教回零流程。重力补偿生效且反馈有效时，展开面板按空格执行一次与「采集一组」相同的 `sample` 请求。长按或上一组尚未返回时不排队。刷新页面只读取状态和采样记录，不自动发送切换指令。
+- **配对**　使用图像和 `joint_states` 的 ROS 时间戳，图像年龄小于 360 ms，最近的关节样本与图像相差不超过 45 ms。至少检查拍照前 300 ms 的六轴稳定性，关节变化超过 0.003 rad 则拒绝。
+- **续采**　[腕部采样文件](rebotarm_ros2_RS/src/rebotarmcontroller/rebotarmcontroller/wrist/samples.py)按 ROS 命名空间和相机标识隔离。RealSense 使用 USB 序列号的摘要，其他相机沿用设备键。每次采集或撤销通过临时文件原子替换 `usb_<相机标识>.samples.json`，保存模型版本、棋盘设置、分辨率、每组 `base_T_tcp` 和 54 个角点。网页读取 `sample_revision`，编辑时通过请求的 `revision` 回传，拒绝过期页面的修改。清空、撤销至零或复核保存成功后移除采样文件。未复核的解、图像和操作授权不落盘。
+- **标定**　[腕部标定模块](rebotarm_ros2_RS/src/rebotarmcontroller/rebotarmcontroller/wrist/calibration.py) 采用 [OpenCV 的手眼变换约定](https://docs.opencv.org/4.x/d9/d0c/group__calib3d.html)。以 `A_T_B` 表示从 B 到 A 的变换，固定棋盘满足 `base_T_board = base_T_tcp × tcp_T_camera × camera_T_board`。TCP 为 URDF 的 `gripper_end`，相机坐标向右、向下、向前。联合优化镜头参数、安装位姿和棋盘位姿后，独立复核通过才写入设备专属文件。
+- **单目识别**　取棋盘平面并扣除板厚，用实测物块尺寸将上下轮廓投影至图像，拟合位置和朝向。输出采用基座坐标系、米和弧度。单目识别使用单色轮廓，不依赖 MuJoCo 场景或深度图。
+- **执行**　相机服务只返回测量结果和预览路径。规划使用本地 Pinocchio 模型，避免调用会设置控制目标的 `move_to_pose_ik`。确认时和夹爪预张开后均重新检测，对比原目标、起始关节和参数版本。网页在控制锁允许时分段提交 `FollowJointTrajectory` 和夹爪命令。仅在夹爪开口符合夹持条件后抬升，仍须人工核实抓取结果。
+
+[打印、采集、复核与实机测试步骤](USER_MANUAL_ZH.md#腕部手眼标定与抓取)
+
+### 2.2 真机一句话收纳
+
+在真机目标下，[网页助手](reBotArm_simulator-RS/public/js/rebot-llm.js)只将完整的收纳指令送入视觉流程，不将收纳请求发送到仿真 MCP 或模型。需要同时打开助手的「允许控制真机」并在视觉面板单独允许本轮。视觉面板的一次授权在两分钟内有效，开始收纳时消耗。切换相机、断线、隐藏网页或修改设置后需要重新授权。
+
+1. **示教**　[腕部服务](rebotarm_ros2_RS/src/rebotarmcontroller/rebotarmcontroller/wrist/service.py)通过 `storage_observe` 记录实测 J1 至 J6，通过 `storage_slot` 用正运动学求收纳中心 XY，保存颜色、形状和尺寸。`storage_remove` 按索引删除。文件与 USB 设备和已复核标定绑定。更新点位产生新版本，旧页面提交的请求会被拒绝。
+2. **识别**　[收纳模块](rebotarm_ros2_RS/src/rebotarmcontroller/rebotarmcontroller/wrist/storage.py)检查视野和间距，为每件物块分配独立空位。单目按颜色匹配，RGB-D 还核对形状和实测尺寸。规格匹配且中心偏差不超过 8 mm 才计为已在位。`storage_preview` 仅在观察位运行，检查全部抓放路径，不能直接用预检结果执行。单独返回观察位时，网页通过 `storage_view` 获取空载路径，只提交这段轨迹，结束后重新预检。
+3. **执行**　`storage_begin` 计算到观察位的空载路径。`storage_scan` 从新图像生成一件物块的完整抓放路径。`storage_confirm` 和预张开后的 `storage_recheck` 分别核对新画面、起始关节、点位和标定版本。搬运中保持夹爪竖直，按桌面最高处、物块尺寸和夹持高度留出间隙。网页持续检查控制权、画面、关节和夹爪反馈。
+4. **放置与复核**　`storage_release` 仅读取静止关节，核对是否到达原计划的放置位。网页检查夹持反馈后才会下发张开命令。原路退出并返回观察位后，`storage_verify` 确认这一件已到位且其余物块没有变化，再进入下一次扫描。每一步都校验相机实例、页面会话和单次有效的版本号。相机节点不控制电机。
+
+离线集成测试在加载工作区环境后运行 `python3 reBotArm_simulator-RS/scripts/check-wrist-storage-ui.py`，依赖 Python Playwright 和 Chromium。测试拦截全部浏览器网络请求，用合成图像和关节反馈调用真实的视觉回调和 RS 运动学，无需启动 ROS 节点或真机。
+
+### 2.3 真机 RGB-D 三维桌面
+
+1. **成对采集**　[CameraHub](rebotarm_ros2_RS/src/rebotarmcontroller/rebotarmcontroller/usb_camera.py) 只在有订阅者时打开一条 [D435/D435i 采集管线](rebotarm_ros2_RS/src/rebotarmcontroller/rebotarmcontroller/realsense.py)，供网页预览和测量共用。
+   - 部分相机通过 USB 报告芯片序列号。节点把 USB 序列号与 SDK 的相机序列号、芯片序列号和固件更新标识比对。仅在唯一匹配时用对应的相机序列号开流，随后复核设备身份。
+   - 按 [RealSense 对齐示例](https://github.com/realsenseai/librealsense/blob/master/wrappers/python/examples/align-depth2color.py)配置 640 × 480 彩色与 Z16 深度，使用实际深度单位并对齐至彩色像素。缺帧、重复、过期或时间差超过 25 ms 时，丢弃整对数据并在同一条管线上继续等待。首对有效帧的等待上限为 5 秒，后续每次为 1.5 秒。超时后清除快照，释放设备并重试。
+   - 彩色、米制深度、镜头参数和时间以同一个快照交给服务。深度失效时不切换单目定位。
+2. **坐标变换**　腕部模式使用 `base_T_tcp × tcp_T_camera`。固定模式使用[三点基座配准](rebotarm_ros2_RS/src/rebotarmcontroller/rebotarmcontroller/wrist/fixed.py)，从 A、B 和桌高得到 `base_T_board`，以 C 核对。用镜头参数、棋盘角点投影与局部深度联合拟合 `camera_T_board`，得到 `base_T_camera = base_T_board × inverse(camera_T_board)`。第二次观测复核后保存。两种模式都将彩色像素和同帧光轴深度[反投影为三维点](https://dev.realsenseai.com/docs/projection-in-intel-realsense-sdk-20)，再变换到基座。
+3. **测量与定位**　[桌面重建](rebotarm_ros2_RS/src/rebotarmcontroller/rebotarmcontroller/wrist/depth.py)以 RANSAC 和内点最小二乘拟合近水平桌面。可见区域边界与标定桌高偏差不得超过 5 mm。仅在收到稳定反馈时排除高度超过 100 mm、与机器人连杆包围盒一致的回波，被遮住的像素不能计为空位。分割桌面以上的连通区域，拟合水平顶面并与独立彩色轮廓核对，输出中心、朝向、桌高和长宽高。收纳位投影区至少 90% 的像素须实测为平面。规划使用本次测得的平面与最高物块，执行前后复核新帧。
+4. **三维显示**　`depth_scene` 只读现场，返回缩略点云、桌面边界、物块和标注图。点云最多 19,200 个点，每点 9 字节，依次为小端 int16 基座 XYZ 毫米和 sRGB 三通道。位图保留网格索引和拟合物块区域。网页映射为 Three.js 的 `(x,z,-y)`，仅连接连续的相邻有效样本，支持切换表面与彩色点云。快照不创建仿真碰撞体，不产生控制命令。选中物块后，`plan`、`confirm` 和 `recheck` 分别重新取帧。收纳时每轮 `storage_scan` 和 `storage_verify` 都会重新建图。
+
+离线验证可执行以下命令。测试通过合成深度、软件设备和内存中的 rosbridge 消息转换检查两种安装方式，不会打开实体相机或发送硬件指令。
+
+```bash
+source scripts/rs_env.sh
+python3 -m pytest -q rebotarm_ros2_RS/src/rebotarmcontroller/test/test_{realsense,wrist_depth}.py
+python3 reBotArm_simulator-RS/scripts/check-wrist-storage-ui.py --camera fixed
+python3 reBotArm_simulator-RS/scripts/check-wrist-storage-ui.py --camera wrist
+python3 reBotArm_simulator-RS/scripts/check-wrist-storage-ui.py --camera gravity
+```
+
+### 2.4 本地助手的单次真机动作
+
+真机页的普通聊天与运动授权相互独立。`/api/llm/hardware-chat` 只向本机 `/hardware-chat` 传入当前文本和当前标签页最近三轮纯文字对话。服务端重建固定的用户和助手角色，不读写仿真历史，不调用工具。回复只作为文字渲染，不参与指令解析。模型不可用时不会转发到云端。
+
+若旧网页服务已识别本地 Qwen，但聊天路由返回 HTTP 404，本机页面可从 `/api/mcp/config` 读取 `textAgentUrl`，在当前对话内直连该助手的 `/hardware-chat`。页面和助手地址都必须是回环地址，禁止重定向。远程页面、超时和推理失败均不会触发直连。新版网页代理将助手端缺少路由的情况标记为 `agent_outdated`，避免重复提交。
+
+1. **授权**　[对话界面](reBotArm_simulator-RS/public/js/rebot-arm-chat.js)将「允许控制真机」绑定当前对话和 WebSocket，不写入浏览器存储。只有 `/rebot_arm_rs`、网页控制已打开、硬件已使能且控制循环正常、无冲突任务并且六轴与夹爪回传均在 350 ms 内时，才能打开开关。查询和本地记录姿态无需运动授权。
+2. **识别**　[本地解析器](reBotArm_simulator-RS/public/js/rebot-arm-commands.js)只处理完整的单句。部分口语表达经受限转换后还要由本机 Qwen 复核类别。复核时，网页只向 `/api/llm/hardware-intent` 提交本条原文。代理只访问回环地址的 `/hardware-intent`，不使用普通 `/chat`、云端、历史或 MCP。模型无权补充参数、确认或发送目标。
+3. **预览**　[规划器](reBotArm_simulator-RS/public/js/rebot-arm-plan.js)使用实际反馈和已加载的 RS URDF。仅测量起点允许 0.005 rad 的关节边界误差。TCP 路径按不超过 4 mm 和 2° 的间隔采样，用网页逆运动学求解，检查关节范围、相邻解连续性和采样点的 TCP 高度。不会调用可设置真机目标的 `move_to_pose_ik`，也没有现场避障能力。30 秒内点击确认才会提交当前预览。起点偏差超过 0.008 rad 或夹爪开口偏差超过 1.5 mm 时，预览作废。
+4. **执行**　[ROS 适配层](reBotArm_simulator-RS/public/js/ros/rebot-ros-ui.js)只提交一次 `/rebot_arm_rs/assistant/follow_joint_trajectory`。六轴按 `joint1` 至 `joint6` 排列，夹爪单动只传 `gripper`，姿态同时改变开口时带第七轴。夹爪总开口 0–100 mm 对应电机位置 0–5 rad。[控制器](rebotarm_ros2_RS/src/rebotarmcontroller/rebotarmcontroller/assistant_motion.py)校验轴名、路点、时间、限位、当前状态和实测起点，以单调三次 Hermite 插值生成参考，六轴限速 0.25 rad/s，J7 限速 1 rad/s。动作不负责使能或切换电机模式。
+5. **监控**　控制器约每 80 ms 在动作反馈的 `header.frame_id` 中发送本次随机值，网页经 `/rebot_arm_rs/assistant/heartbeat`（`std_msgs/msg/String`）原样回传。首次回复前不接管运动，2 秒无回复则退出。运行中按控制器单调时钟检查，距上次已应答的随机值发出超过 0.5 秒就中止。主动取消、跟踪超差、轮询中断、故障或失去控制权也会中止。此机制检测页面通信中断，不提供身份认证或硬件急停。原有视觉收纳是独立流程，未使用这个专用动作接口。
+6. **复核**　控制器要求参与运动的轴连续稳定至少 150 ms。网页在动作成功后另等一次六轴及夹爪回传，核对参与轴的关节误差不超过 0.012 rad、开口误差不超过 1.5 mm。失败不重发，也不回退到普通轨迹或低层电机话题。
+
+[使用方法和指令示例](USER_MANUAL_ZH.md#本地助手控制真机)
+
 ## 3. `FollowJointTrajectory` 回放
 
 ```mermaid
@@ -102,6 +171,8 @@ flowchart LR
 
 [真机动作服务器](rebotarm_ros2_RS/src/rebotarmcontroller/rebotarmcontroller/ros_actions.py)
 把普通轨迹和仅终点回放的速度上限设为 0.60 rad/s，带 `rebotarm_teaching_replay` 标记的完整示教回放为 1.20 rad/s。
+
+「仅最终位置」在网页 TCP 和重力补偿示教中共用同一套回放逻辑。`initial_joints` 保存初始姿态的六个关节角，未设置时为零位，`waypoints` 只保存终点。连接 ROS 后，「用当前姿态」和回放起点使用最近 500 ms 内的完整六轴反馈。每次回放依次执行「当前姿态 → 初始姿态」和「初始姿态 → 终点」，每段请求 3 秒。已在初始姿态时跳过第一段。真机收到第一段成功结果后才会提交第二段。停止、失去控制权或第一段失败都会阻止后续动作。夹爪只响应终点记录。
 
 [轨迹模块](rebotarm_ros2_RS/src/rebotarmcontroller/rebotarmcontroller/trajectory_profiles.py)
 按相邻段时长求加权调和平均速度，换向或暂停时该轴速度归零。每段速度是关于时间的二次函数，
@@ -120,6 +191,14 @@ flowchart LR
 真机动作在下发终点后检查关节位置和速度。若 2 秒内仍未到位，控制器会尝试保持当前位置，
 返回 `GOAL_TOLERANCE_VIOLATED`。轨迹执行时点击网页上的「停止」，网页按本页的目标 ID
 请求取消 `FollowJointTrajectory`，同时停止本地回放和待执行的夹爪指令。
+
+### 3.1 循环播放取放路径
+
+网页按「中位就绪 → 左侧抓取 → 检测 → 前方工作 → 右侧放置」循环，每轮只执行一次中位就绪。启动时选定离线预览或 ROS 控制。离线预览以本地动画完成为准。连接 ROS 时，每段使用单次预设的平滑轨迹，真机等待动作成功，仿真走低层指令时等待最后一帧发出。
+
+由于夹爪单独控制，网页还要等轨迹结束后的新反馈。六个关节各自误差不超过 0.025 rad，夹爪开口误差不超过 3 mm，才进入下一段。反馈须在最近 350 ms 内到达。若 2 秒内未确认到位、轨迹失败、连接中断或控制锁关闭，退出循环。
+
+点击「停止」会清除循环、目标角、夹爪待发指令和残影渲染状态。旧动作迟到的进度和返回值不能启动下一段，也不能清除新一轮的目标。
 
 ## 4. 重力补偿
 

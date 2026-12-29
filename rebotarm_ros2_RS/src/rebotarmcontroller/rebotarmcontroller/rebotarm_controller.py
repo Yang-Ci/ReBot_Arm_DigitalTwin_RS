@@ -9,6 +9,7 @@ from rclpy.qos import qos_profile_sensor_data
 from .hardware_manager import HardwareManager
 from .motor_passthrough import MotorPassthrough
 from .ros_actions import ArmActions
+from .assistant_motion import AssistantMotion
 from .ros_publishers import JointStatePublisher
 from .ros_services import ArmServices
 from .leader_teleop import LeaderTeleop
@@ -67,6 +68,7 @@ class reBotArmController(Node):
         )
         self.arm_services = ArmServices(self, self.hardware, self.arm_namespace)
         self.arm_actions = ArmActions(self, self.hardware, self.arm_namespace)
+        self.assistant_motion = AssistantMotion(self, self.hardware, self.arm_namespace)
         self.motor_passthrough = MotorPassthrough(
             self,
             self.hardware,

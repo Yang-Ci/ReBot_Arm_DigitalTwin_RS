@@ -19,7 +19,8 @@ function toolbar() {
     toggleDrag: { focus() { document.activeElement = this; } }
   };
   const state = {
-    document, els, rosMotionActive: false, animation: null, teachingPlayback: null,
+    document, els, window: {}, rosMotionActive: false, animation: null, teachingPlayback: null,
+    teachingRecording: false, hardwareFeedbackDriven: false, simulationFeedbackDriven: false, emitCommand() {},
     moveStart: 0, moveSource: undefined, gripperMotion: null, dragMode: false,
     cancelTcpDrag() {}, setGhostDisplay() {}, updateTeachingStatus() {}
   };

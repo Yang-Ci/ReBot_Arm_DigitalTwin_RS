@@ -92,10 +92,7 @@ SYSTEM_PROMPT = """你是 reBotArm 机械臂的智能控制助手。你必须使
 """
 
 
-def _local_chat_request(messages, tools):
-    """Keep the CPU context small and expose only tools relevant to this turn."""
-    i = max(idx for idx, item in enumerate(messages) if item["role"] == "user")
-    request = messages[i]["content"].lower()
+def _local_tool_names(request):
     topics = {
         "get_robot_status": r"状态|关节角|开度|反馈|在线|status",
         "diagnose_ros": r"诊断|连接|ros",
@@ -110,7 +107,14 @@ def _local_chat_request(messages, tools):
         "gravity_compensation": r"重力|gravity",
         "record": r"录制|回放|record|replay",
     }
-    allowed = {name for name, pattern in topics.items() if re.search(pattern, request)}
+    return {name for name, pattern in topics.items() if re.search(pattern, request)}
+
+
+def _local_chat_request(messages, tools):
+    """Keep the CPU context small and expose only tools relevant to this turn."""
+    i = max(idx for idx, item in enumerate(messages) if item["role"] == "user")
+    request = messages[i]["content"].lower()
+    allowed = _local_tool_names(request)
     chosen = []
     for tool in tools:
         name = tool["function"]["name"]
@@ -123,8 +127,8 @@ def _local_chat_request(messages, tools):
         prompt = "你是机械臂助手。只调用一次匹配的工具，不可编造参数，信息不足请询问。使用工具反馈，用一句中文回复。"
         recent = messages[i:]
     else:
-        prompt = ("你是 reBotArm 助手。用一句中文回答。可引用上一次检测或动作的结果，本轮未执行动作。"
-                  "可提示用户发送“查询机械臂状态”“检测桌面的色块”“把蓝色长方体提起来”“收纳红色方块”“全部收纳”。")
+        prompt = ("你是 reBotArm 本地助手，可以聊天、回答问题、解释机械臂知识。用用户的语言自然简洁地回答。"
+                  "闲聊无需提及机械臂。可引用对话中的仿真结果，不要编造设备状态或声称执行了动作。")
         recent = [m for m in messages[1:] if m["role"] in ("user", "assistant") and not m.get("tool_calls")][-5:]
     return [{"role": "system", "content": prompt}, *recent], chosen
 
@@ -162,8 +166,11 @@ class ChatCompletionsLLM:
         *,
         grammar: str | None = None,
         max_tokens: int | None = None,
+        text_only: bool = False,
     ) -> dict[str, Any]:
-        if self.local_qwen and not grammar:
+        if text_only and tools:
+            raise ValueError("Text-only conversations cannot use tools")
+        if self.local_qwen and not grammar and not text_only:
             messages, tools = _local_chat_request(messages, tools)
             max_tokens = 96 if tools else 64
         payload = {
@@ -200,7 +207,7 @@ class ChatCompletionsLLM:
         try:
             with open_url(request, timeout=self.timeout_sec) as response:
                 reply = json.loads(response.read().decode("utf-8"))
-            if self.local_qwen and not grammar:
+            if self.local_qwen and not grammar and not text_only:
                 message = (reply.get("choices") or [{}])[0].get("message") or {}
                 calls = message.get("tool_calls") or []
                 permitted = {tool["function"]["name"] for tool in tools}
@@ -406,7 +413,7 @@ async def _try_local_command(
         color = parts[1] if len(parts) > 1 else "auto"
         result = await _call_mcp_tool(mcp, "detect_blocks", {"preferred_color": color})
         print(_summarize_detect_blocks(result))
-    elif command in ("/pick", "/store", "/store_all"):
+    elif command in ("/pick", "/store", "/store_held", "/store_all"):
         name, arguments = _vision_tool_request(command, parts)
         if confirm_motion and not _confirm_tool(name, arguments):
             result = {"ok": False, "tool": name, "cancelled": True}
@@ -456,6 +463,8 @@ def _vision_tool_request(command, parts):
     color = parts[1] if len(parts) > 1 else "auto"
     if command == "/detect":
         return "detect_blocks", {"preferred_color": color}
+    if command == "/store_held":
+        return "store_color", {"color": color, "held_only": True}
     return ("store_color" if command == "/store" else "pick_color"), {"color": color}
 
 
@@ -471,6 +480,8 @@ def _parse_builtin_intent(text: str) -> dict[str, Any] | None:
             return detect
         if not colors and _direct_store_all(normalized, compact):
             return {"command": "/store_all", "args": []}
+        if len(colors) <= 1 and _place_held_command(normalized, compact):
+            return {"command": "/store_held", "args": colors}
         if color and _direct_store_command(normalized, compact):
             return {"command": "/store", "args": [color]}
         return detect
@@ -530,17 +541,39 @@ def _parse_builtin_intent(text: str) -> dict[str, Any] | None:
 
 
 _COLOR_PATTERNS = {"red": r"红|\bred\b", "blue": r"蓝|\bblue\b", "yellow": r"黄|\byellow\b"}
+_STORE_ITEM = (r"(?:桌(?:面|子)?上(?:的)?)?(?:这|那)?(?:一?[个件块])?"
+               r"[红蓝黄]色?的?(?:物体|物块|方块|色块|方体|正方体|长方体|圆柱体?|积木|块|那个)?")
+_BIN = r"(?:收纳(?:区|仓|框|筐|盒|箱|格)?|储物区|区域|框|筐|盒子?|箱子?)"
+_TO_BIN = (rf"(?:放置?|送|移)(?:到|入|进|在|至)(?:(?:对应|同色|[红蓝黄]色?)的?)?"
+           rf"{_BIN}(?:里面?|内|中)?")
+_TAKE = r"(?:抓(?:取|起(?:来)?|住)?|夹(?:取|起(?:来)?|住)|拿起(?:来)?|提起(?:来)?|抬起(?:来)?)"
+_THEN = r"[,，]?(?:并且?|然后|接着)?再?"
 
 
 def _mentions_storage(text: str, compact: str) -> bool:
     # A reference to a bin ("抓取收纳区里的红色方块") is not a request to store.
     verb = re.search(r"收纳(?!区|箱|盒|仓|框|位置)|收起来|收好|入仓|归仓|"
-                     r"(?:放|送|移)(?:到|入|进).{0,8}(?:收纳|储物|对应区域|同色区)", compact)
+                     r"(?:放置?|送|移)(?:到|入|进|在|至).{0,12}(?:收纳|储物|区域|同色区|框|筐|箱|盒)", compact)
     return bool(verb or re.search(r"\bstore\b|\bput\b.*\b(?:away|bin)\b", text))
 
 
 def _storage_clause(compact):
-    return re.sub(r"^(?:请|麻烦|帮我|帮忙|给我|现在|再|直接|把|将)+", "", compact).rstrip("。！!吧")
+    return re.sub(r"^(?:请|麻烦|帮我|帮忙|给我|现在|先|再|然后|直接|把|将)+", "", compact).rstrip("。！!吧")
+
+
+def _place_held_command(text: str, compact: str) -> bool:
+    """A destination alone never authorizes picking an object off the table."""
+    if re.fullmatch(r"(?:please )?put (?:it|the held (?:block|object)) (?:in|into) "
+                    r"(?:its |the )?(?:(?:red|blue|yellow|matching) )?bin[.!]?", text):
+        return True
+    request = _storage_clause(compact)
+    held = r"(?:(?:夹爪|手)(?:里|上|中)的?|(?:你)?(?:刚才|现在|已经|刚刚|正)?(?:夹着|抓着|拿着|抓住|夹住|抓起)的)"
+    ref = r"(?:它|这个|那个|这件|这块)(?:物体|物块|方块|色块|积木)?"
+    if re.fullmatch(rf"(?:{ref}|{held}(?:{ref}|{_STORE_ITEM}|物体|物块)?)?{_TO_BIN}", request):
+        return True
+    # Clarifications like “是蓝色物体放到收纳框里面，你现在已经夹取了”.
+    confirmed = r"[,，。]?(?:你)?(?:现在)?(?:已经|已)(?:夹取|夹住|抓取|抓住|抓起|拿起)(?:了|啦)?"
+    return bool(re.fullmatch(rf"(?:是)?{_STORE_ITEM}{_TO_BIN}{confirmed}", request))
 
 
 def _direct_store_all(text: str, compact: str) -> bool:
@@ -570,14 +603,14 @@ def _direct_store_command(text: str, compact: str) -> bool:
     if re.fullmatch(r"/store\s+(?:red|blue|yellow|[红蓝黄]色?)(?:\s+--json)?", text):
         return True
     item = r"(?:the )?(?:red|blue|yellow)(?: (?:block|cube|cylinder|object))?"
-    if re.fullmatch(rf"(?:please )?(?:store {item}|put {item} (?:away|(?:in|into) (?:its |the )?bin))[.!]?", text):
+    bin_name = r"(?:its |the )?(?:(?:red|blue|yellow|matching) )?bin"
+    if re.fullmatch(rf"(?:please )?(?:store {item}|put {item} (?:away|(?:in|into) {bin_name})|"
+                    rf"pick up {item} and put it (?:in|into) {bin_name})[.!]?", text):
         return True
-    item = (r"(?:桌(?:面|子)?上(?:的)?|夹爪里(?:的)?)?(?:这|那)?(?:一?[个件块])?"
-            r"[红蓝黄]色?的?(?:物体|物块|方块|色块|方体|正方体|长方体|圆柱体?|积木|块|那个)?")
-    action = (r"(?:收纳(?:起来|好)?|收起来|收好|入仓|归仓|"
-              r"(?:放|送|移)(?:到|入|进)(?:(?:对应|同色|[红蓝黄]色)的?)?(?:收纳区|收纳盒|收纳箱|储物区|区域)里?)")
+    action = rf"(?:收纳(?:起来|好)?|收起来|收好|入仓|归仓|{_TO_BIN})"
     request = _storage_clause(compact)
-    return bool(re.fullmatch(rf"(?:收纳(?:一下)?{item}|(?:抓取?|拿起|夹起)?{item}(?:并且?|然后|再)?{action})", request))
+    subject = rf"(?:(?:{_TAKE}(?:一下)?)?{_STORE_ITEM}|{_STORE_ITEM}{_TAKE})"
+    return bool(re.fullmatch(rf"(?:收纳(?:一下)?{_STORE_ITEM}|{subject}{_THEN}{action})", request))
 
 
 def _requested_colors(text: str) -> list[str]:
@@ -635,6 +668,89 @@ def _local_vision_decision(llm: ChatCompletionsLLM, text: str) -> str:
     if decision not in ("红", "蓝", "黄", "查", "停") or message.get("tool_calls"):
         raise ValueError("本地模型没有返回有效的视觉指令。")
     return decision
+
+
+def _hardware_model(profiles):
+    """Only the bundled CPU model is eligible in the hardware view."""
+    profile = profiles.get("local")
+    if getattr(profile, "local_qwen", False) and urlparse(profile.base_url).hostname in LOOPBACK:
+        return profile
+    return None
+
+
+def _hardware_chat(profiles, payload):
+    """Plain local conversation. No shared history, tools, MCP or ROS."""
+    profile = _hardware_model(profiles)
+    if not profile:
+        return {"ok": False, "local_qwen": False}
+    if not isinstance(payload, dict) or set(payload) - {"text", "history"}:
+        return {"ok": False}
+    text, history = payload.get("text"), payload.get("history", [])
+    if (not isinstance(text, str) or not text.strip() or len(text) > 1000
+            or not isinstance(history, list) or len(history) > 3):
+        return {"ok": False}
+    # The small local model can confuse examples in the system message with
+    # previous turns. Only include console help when the question calls for it.
+    prompt = (
+        "你和用户进行纯文字对话。请自然、简洁地回复用户，使用用户的语言。你没有读取或控制设备的能力。"
+        "用户提到“我”时指用户本人。请只根据聊天记录回答关于用户和上文的问题。"
+        "如果只打过招呼就如实说，没说过的信息就答不知道。"
+    )
+    if re.search(r"真机|机械臂|控制|关节|夹爪|指令|姿态|你是谁|你叫什么|你能做什么"
+                 r"|\b(rebotarm|robot|arm|joint|gripper|command|who are you|what can you do)\b", text, re.I):
+        prompt += (
+            "你是 reBotArm 的本地助手。不要编造设备状态或声称执行了动作。"
+            "如被问到控制方法，网页可单独处理明确的单条指令。例如发送“机械臂状态”查看实测反馈。"
+            "运动需先打开“允许控制真机”，再发送如“J2 转到 45 度”的指令并点击确认执行。"
+        )
+    messages = [{"role": "system", "content": prompt}]
+    for turn in history:
+        if not isinstance(turn, dict) or set(turn) != {"user", "assistant"}:
+            return {"ok": False}
+        for role in ("user", "assistant"):
+            value = turn[role]
+            if not isinstance(value, str) or not value.strip() or len(value) > 384:
+                return {"ok": False}
+            messages.append({"role": role, "content": value})
+    messages.append({"role": "user", "content": text})
+    return _plain_reply(ChatCompletionsLLM.from_args(profile), messages)
+
+
+def _plain_reply(llm, messages):
+    answer = llm.complete(messages, [], max_tokens=256, text_only=True)
+    message = (answer.get("choices") or [{}])[0].get("message") or {}
+    content = message.get("content")
+    if (message.get("tool_calls") or message.get("function_call") or
+            not isinstance(content, str) or not content.strip()):
+        return {"ok": False}
+    return {"ok": True, "text": content.strip()}
+
+
+def _hardware_intent(profiles, payload):
+    """Classify a single sentence. Never enter the chat, history, MCP or ROS paths."""
+    profile = _hardware_model(profiles)
+    text = payload.get("text") if isinstance(payload, dict) else None
+    if not profile or not isinstance(text, str) or not 1 <= len(text) <= 120 or set(payload) != {"text"}:
+        return {"ok": False}
+    if re.search(r"不(?!变)|别|勿|否|吗|么|禁止|取消|停止|如果|假如|能帮|可以|请问|然后|接着|同时|[?？;；\r\n]"
+                 r"|\b(not|never|don.t|can|could|would|and|if|stop|then)\b", text, re.I):
+        return {"ok": False}
+    categories = {"位": "preset", "关": "joint", "移": "shift", "旋": "turn", "爪": "grip", "停": "none"}
+    prompt = (
+        "只做单句分类，只回答一个字。中位就绪、前方工作、左侧抓取、右侧放置、检测位、零位是预设姿态，去预设姿态答位。调整某个关节角度答关，"
+        "末端平移答移，末端绕轴转动答旋，调整夹爪开口答爪。疑问、否定、多个动作、"
+        "不确定或其他一律答停。例：把机械臂摆到中位就绪→位，切到前方工作→位，让二号关节多转五度→关，把末端朝左边挪一厘米→移，"
+        "把夹爪的开口调成30毫米→爪，不要回零→停。"
+    )
+    llm = ChatCompletionsLLM.from_args(profile)
+    grammar = "root ::= " + " | ".join(f'"{label}"' for label in categories)
+    reply = llm.complete([{"role": "system", "content": prompt}, {"role": "user", "content": text}],
+                         [], grammar=grammar, max_tokens=3)
+    message = (reply.get("choices") or [{}])[0].get("message") or {}
+    category = categories.get((message.get("content") or "").strip())
+    if message.get("tool_calls") or not category:
+        return {"ok": False}
+    return {"ok": True, "category": category}
 
 
 def _resolve_intent(text: str, llm: ChatCompletionsLLM) -> dict[str, Any] | None:
@@ -755,12 +871,13 @@ def _summarize_pick_color(result: dict[str, Any]) -> str:
                 return f"助手 > 未能确认{color}已抬升至少 35 mm。"
             confidence = target.get("confidence")
             score = f"YOLOE 复核置信度 {confidence:.0%}，" if isinstance(confidence, (float, int)) else ""
-            return f"助手 > 已抓起{color}，实测抬升 {lift * 1000:.0f} mm。{score}夹爪保持夹持。"
+            return (f"助手 > 已抓起{color}，实测抬升 {lift * 1000:.0f} mm。{score}夹爪保持夹持。"
+                    "要放入同色框，可以说「放到收纳仓里」。")
         return f"助手 > 已抓起{color}。"
     failed = result.get("failed_step")
     if failed == "already_holding":
         held = _PART_NAMES.get(result.get("held_color"), "物体")
-        return f"助手 > 夹爪正夹着{held}。请先在视觉面板点击「放置物体」。"
+        return f"助手 > 夹爪正夹着{held}。可以说「放到收纳仓里」，或点「视觉 → 放置物体」放回原位。"
     if failed == "busy":
         return "助手 > 正在抓取中，本次指令未重复执行。"
     if failed == "physics_mode":
@@ -879,8 +996,37 @@ def _format_number(value: Any) -> str:
         return "--"
 
 
+async def _held_storage_args(mcp: Client, expected: str) -> dict[str, Any]:
+    """Resolve a pronoun from the live simulation, never from chat history or the visible blocks."""
+    # An already-running bridge can be holding an object across an assistant upgrade.
+    # Discover its schema first, then read the current hold immediately before dispatch.
+    tool = next((t for t in await mcp.list_tools() if t.name == "store_color"), None)
+    if not tool:
+        raise ValueError("当前 MCP 尚未加载收纳工具，请重启 RS 仿真。")
+    params = _mcp_tool_to_chat_tool(tool)["function"]["parameters"]["properties"]
+    status = await _call_mcp_tool(mcp, "get_robot_status", {})
+    if (not status.get("ok") or status.get("namespace") != "rebot_arm_rs_sim"
+            or status.get("joint_state_source") != "mujoco" or status.get("motion_mode") != "allow"):
+        raise ValueError("未能确认 RS 仿真的实时夹持状态，未执行放置。")
+    held = (status.get("vision") or {}).get("held_color")
+    if held not in _PART_NAMES:
+        raise ValueError("夹爪当前没有已确认夹持的物体。请先指定要收纳的物体，例如「收纳蓝色长方体」。")
+    if expected not in ("auto", held):
+        raise ValueError(f"夹爪正夹着{_PART_NAMES[held]}，只能放入同色框。已保持夹持。")
+    args = {"color": held}
+    if "held_only" in params:
+        args["held_only"] = True
+    return args
+
+
 async def _call_mcp_tool(mcp: Client, name: str, arguments: dict[str, Any], *, progress=None) -> dict[str, Any]:
+    place_held = name == "store_color" and arguments.get("held_only") is True
     try:
+        if place_held:
+            try:
+                arguments = await _held_storage_args(mcp, arguments["color"])
+            except ValueError as exc:
+                return {"ok": False, "tool": name, "failed_step": "check_hold", "message": str(exc)}
         options = {"progress_handler": progress} if name == "store_all" and progress else {}
         result = await mcp.call_tool(name, arguments, **options)
     except Exception as exc:
@@ -898,6 +1044,7 @@ async def _call_mcp_tool(mcp: Client, name: str, arguments: dict[str, Any], *, p
         if isinstance(payload, dict) and payload.get("ok") is False:
             return payload
         if (not isinstance(payload, dict) or payload.get("ok") is not True
+                or (place_held and (payload.get("steps") or [])[:1] != ["resume_hold"])
                 or not verified_placement(payload, arguments.get("color"))):
             return {"ok": False, "tool": name, "failed_step": "verify_placement",
                     "message": "未能确认物体已稳定落在对应收纳区。"}
@@ -947,7 +1094,7 @@ _TOOL_PARAMS = {
     "move_joints": {"joint1", "joint2", "joint3", "joint4", "joint5", "joint6", "duration"},
     "set_gripper_opening_mm": {"opening_mm"},
     "pick_color": {"color"},
-    "store_color": {"color"},
+    "store_color": {"color", "held_only"},
     "store_all": set(),
     "detect_blocks": {"preferred_color"},
     "get_robot_status": set(),
@@ -1808,6 +1955,20 @@ async def _http_chat_turn(args, payload, llm, *, progress=None):
         intent = _resolve_intent(user_text, llm)
     except (ValueError, RuntimeError, TimeoutError) as exc:
         return {"ok": False, "error": f"视觉指令未执行。{exc}", "events": []}
+    # Casual local chat does not depend on the simulation or MCP being
+    # started. Keep the same per-provider history and the normal tool filter.
+    if not intent and llm.local_qwen and not _local_tool_names(user_text.lower()):
+        turn = {"role": "user", "content": user_text}
+        messages, _ = _local_chat_request([*args.messages, turn], [])
+        try:
+            reply = _plain_reply(llm, messages)
+        except (ValueError, RuntimeError, TimeoutError) as exc:
+            return {"ok": False, "error": str(exc), "events": []}
+        if not reply["ok"]:
+            return {"ok": False, "error": "本地模型没有返回文本。", "events": []}
+        answer = {"role": "assistant", "content": reply["text"]}
+        args.messages.extend([turn, answer])
+        return {**reply, "events": [{"type": "assistant", "content": reply["text"]}]}
     async with Client(args.mcp_url) as mcp:
         if intent is not None:
             command = intent["command"]
@@ -1833,7 +1994,7 @@ async def _http_chat_turn(args, payload, llm, *, progress=None):
             elif command == "/status":
                 result = await _call_mcp_tool(mcp, "get_robot_status", {})
                 return _tool_reply(events, "get_robot_status", {}, result, "builtin")
-            elif command in ("/detect", "/pick", "/store", "/store_all"):
+            elif command in ("/detect", "/pick", "/store", "/store_held", "/store_all"):
                 name, arguments = _vision_tool_request(command, parts)
                 result = await _call_mcp_tool(mcp, name, arguments, progress=progress)
                 reply = _tool_reply(events, name, arguments, result, intent.get("via", "builtin"))
@@ -1987,6 +2148,8 @@ class _ChatHTTPHandler(BaseHTTPRequestHandler):
             self._write_html(200, _MCP_DASHBOARD_HTML.encode("utf-8"))
         elif self.path == "/health":
             self._write_json(200, _agent_health(self.profiles))
+        elif self.path == "/hardware-intent":
+            self._write_json(200, {"local_qwen": _hardware_model(self.profiles) is not None})
         elif self.path == "/tools":
             result = asyncio.run(_http_list_tools(self.server_args))
             self._write_json(200, result)
@@ -1994,7 +2157,7 @@ class _ChatHTTPHandler(BaseHTTPRequestHandler):
             self._write_json(404, {"ok": False, "error": "not found"})
 
     def do_POST(self):  # noqa: N802
-        if self.path not in ("/chat", "/call_tool", "/register_tool", "/unregister_tool"):
+        if self.path not in ("/chat", "/hardware-chat", "/hardware-intent", "/call_tool", "/register_tool", "/unregister_tool"):
             self._write_json(404, {"ok": False, "error": "not found"})
             return
         try:
@@ -2006,11 +2169,15 @@ class _ChatHTTPHandler(BaseHTTPRequestHandler):
             return
 
         try:
-            if self.path == "/chat":
+            if self.path in ("/chat", "/hardware-chat", "/hardware-intent"):
                 if not self.chat_lock.acquire(blocking=False):
                     self._write_json(200, {"ok": False, "error": "上一条指令仍在执行，本次未重复发送。"})
                     return
                 try:
+                    if self.path == "/hardware-intent":
+                        return self._write_json(200, _hardware_intent(self.profiles, payload))
+                    if self.path == "/hardware-chat":
+                        return self._write_json(200, _hardware_chat(self.profiles, payload))
                     return self._serve_chat(payload)
                 finally:
                     self.chat_lock.release()

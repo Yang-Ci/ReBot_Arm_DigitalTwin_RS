@@ -154,12 +154,12 @@
       });
     }
 
-    startGravityCompensation() {
-      return this.callService(`/${this.namespace}/gravity_compensation/start`, 'std_srvs/srv/Trigger', {});
+    startGravityCompensation(options) {
+      return this.callService(`/${this.namespace}/gravity_compensation/start`, 'std_srvs/srv/Trigger', {}, options);
     }
 
-    stopGravityCompensation() {
-      return this.callService(`/${this.namespace}/gravity_compensation/stop`, 'std_srvs/srv/Trigger', {});
+    stopGravityCompensation(options) {
+      return this.callService(`/${this.namespace}/gravity_compensation/stop`, 'std_srvs/srv/Trigger', {}, options);
     }
 
     gravityCompensationStatus() {
@@ -197,10 +197,13 @@
 
     followJointTrajectory(jointNames, points, options) {
       const expectedDuration = this._estimateTrajectoryDuration(points);
+      const assistant = options?.profile === 'assistant';
+      if (assistant && this.namespace !== 'rebot_arm_rs') throw new Error('Wrong assistant namespace');
+      const path = assistant ? 'assistant/follow_joint_trajectory' : 'follow_joint_trajectory';
       const frameId = options && options.profile === 'teaching-replay'
         ? 'rebotarm_teaching_replay'
         : '';
-      return this.sendActionGoal(`/${this.namespace}/follow_joint_trajectory`, 'control_msgs/action/FollowJointTrajectory', {
+      return this.sendActionGoal(`/${this.namespace}/${path}`, 'control_msgs/action/FollowJointTrajectory', {
         trajectory: {
           header: { stamp: { sec: 0, nanosec: 0 }, frame_id: frameId },
           joint_names: jointNames,
@@ -211,6 +214,7 @@
         goal_time_tolerance: { sec: 0, nanosec: 0 }
       }, {
         onFeedback: options?.onFeedback,
+        noRetry: assistant || options?.noRetry,
         timeoutMs: Math.max(30000, (expectedDuration + 10) * 1000)
       });
     }
@@ -228,16 +232,22 @@
           if (this._pendingActions.has(id)) {
             this._pendingActions.delete(id);
             reject(new Error(`动作超时（${timeoutMs / 1000}秒）：${actionName}`));
+            // A confirmed wrist segment is single-use. If its result is
+            // missing, cancel this exact goal on the original connection.
+            if (options?.noRetry && !pending.cancelRequested && this.socket === socket) {
+              this._send({ op: 'cancel_action_goal', id, action: actionName });
+            }
           }
         }, timeoutMs);
         const pending = {
           action: actionName,
           onFeedback: options?.onFeedback,
-          resolve: (value) => { clearTimeout(timer); resolve(value); },
+          resolve: (value) => { clearTimeout(timer); clearTimeout(pending.cancelTimer); resolve(value); },
           reject: (error) => {
             clearTimeout(timer);
             clearTimeout(pending.retryTimer);
-            if (!options?.retried && !pending.cancelRequested &&
+            clearTimeout(pending.cancelTimer);
+            if (!options?.noRetry && !options?.retried && !pending.cancelRequested &&
                 /No action server available/i.test(error.message || '')) {
               // Keep the delayed retry addressable by Stop and disconnect.
               this._pendingActions.set(id, pending);
@@ -264,17 +274,26 @@
       });
     }
 
-    cancelTrajectories() {
+    cancelTrajectories(assistantOnly = false) {
       const action = `/${this.namespace}/follow_joint_trajectory`;
+      const supervised = `/${this.namespace}/assistant/follow_joint_trajectory`;
       for (const [id, pending] of this._pendingActions) {
-        if (pending.action !== action || pending.cancelRequested) continue;
+        if (pending.cancelRequested ||
+            (pending.action !== supervised && (assistantOnly || pending.action !== action))) continue;
         pending.cancelRequested = true;
         if (pending.retryTimer != null) {
           clearTimeout(pending.retryTimer);
           this._pendingActions.delete(id);
           pending.resolve({ success: false, message: '已取消轨迹重试' });
         } else {
-          this._send({ op: 'cancel_action_goal', id, action });
+          if (pending.action === supervised) {
+            // Never echo further challenges after cancellation. A missing
+            // result must not freeze chat for the entire trajectory timeout.
+            pending.cancelTimer = setTimeout(() => {
+              if (this._pendingActions.delete(id)) pending.reject(new Error('stopped'));
+            }, 2000);
+          }
+          this._send({ op: 'cancel_action_goal', id, action: pending.action });
         }
       }
     }

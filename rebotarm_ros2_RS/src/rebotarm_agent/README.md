@@ -31,10 +31,10 @@
 
 1. 点「检测桌面」，核对三件物体的颜色、中心坐标和置信度。坐标在网页中以毫米显示，在 MCP 结果中以米表示。
 2. 发送「请把桌子上的蓝色长方体提起来，保持夹持」。点击回复下的耗时行，检查 `LLM → MCP · pick_color`、`target.source`、`grasped` 和 `verified_lift_m`。模型用时是本轮所有推理请求的合计，服务端总用时还包括 MCP 通信、检测、动作和复核。
-3. 确认抬升后点击「视觉 → 放置物体」，等待回到观察位。仿真通过 `sim/animation_event` 保留最新的夹持或释放事件，便于网页重连。执行中或尚未放下时，再次调用 `pick_color` 会返回 `busy` 或 `already_holding`。
+3. 确认抬升后发送「放到收纳仓里面」。助手从 `get_robot_status` 读取夹持颜色，在同色框上方下放，确认接触桌面后松爪。工具记录中 `steps` 以 `resume_hold` 开始。若要放回抓取前的位置，点「视觉 → 放置物体」。
 4. 发送「帮我把红色的物体收纳起来」。助手会读取最新的俯视相机检测结果，抓起红块并放到红色收纳区。确认物体稳定落桌后才会松爪。回到观察位后，检查 `MCP · store_color` 中的 `final_target`、`verified_placement` 和 `placement_error_m`。再次发送相同指令，物块仍在对应区域时会返回 `already_stored=true` 并跳过抓取。
 
-收纳只支持已启用运动的 RS 物理仿真。单件收纳可指定红、蓝、黄中的一种。若助手已经抓起该物块，直接发送同色收纳指令即可继续放置。如果夹着别的物块，助手会停止并保持夹持。
+收纳只支持已启用运动的 RS 物理仿真。可以直接说「把蓝色长方体抓起来放到蓝色框里」，也可以先说「抓取蓝色方块」，再说「放到蓝色框里」。这些指令直接调用 MCP，页面显示「未调用模型」。只说目的地时，夹爪为空或颜色不符都会停止，后者会保持夹持。助手重连后仍以仿真的夹持状态为准。
 
 ### 一句话收纳整桌物块
 
@@ -69,6 +69,14 @@ export REBOTARM_LLM_API_KEY
 
 [服务状态](http://127.0.0.1:8082/health)列出可用的模型和默认选择。网页经 `/api/llm/chat` 转发到文字助手的 `POST /chat`。传入 `text` 和可选的 `provider`（`local` 或 `cloud`），首条消息设置 `reset=true`。返回的 `timing.model_ms`、`timing.model_calls` 和 `timing.total_ms` 可用于比较延迟。8082 端口的独立 Dashboard 用于调试 MCP。旧入口 `./scripts/start_rs_text_agent.sh` 保留自动选择逻辑，未设置模型服务和密钥时只提供快捷指令。
 
+## 真机助手
+
+选择 RS 真机后，网页使用[本地助手的真机控制流程](../../../USER_MANUAL_ZH.md#本地助手控制真机)，不复用仿真对话、模型选择器或 MCP 工具。网页直接解析明确指令。需要普通聊天或口语识别时，在网页服务所在主机运行 `REBOTARM_AGENT_HTTP_HOST=127.0.0.1 ./rebotarm start agent local`，等 Qwen 就绪后即可聊天。「允许控制真机」只用于运动授权。
+
+普通聊天使用 `POST /hardware-chat`，仅接受 `text` 和可选的 `history`。历史最多三轮，每轮为一对 `user` 和 `assistant` 文本，由当前网页临时维护。输出只包含文字或错误，不提供工具。仿真页仍走 `/chat`，本地模型无需连接仿真 MCP 就能回答普通闲聊。
+
+网页代理通过 `GET /hardware-intent` 检查本地模型是否可用。只有已通过网页解析的口语变体才会提交到 `POST /hardware-intent`。该接口只接收 `{"text":"…"}`，用本地模型分类，回复仅含是否成功和类别。网页独立读取关节、方向、数值和单位。两者不一致时不生成预览。未启用本地模型时，明确指令仍可使用。模型端没有真机执行接口。
+
 ## 离线准备
 
 Ubuntu x86-64 上的首次本地启动会使用 `curl` 和 `tar` 下载并校验约 1.1 GB 的文件。也可以在联网时提前执行 `./rebotarm setup local`，等待 `SHA-256 OK`。默认缓存为 `~/.cache/rebotarm/llm/`。如果设置了 `XDG_CACHE_HOME`，则使用它下面的 `rebotarm/llm/`。
@@ -102,7 +110,7 @@ ros2 launch rebotarm_agent rebotarm_mcp.launch.py \
 - `diagnose_ros`：检查抓取链路的 topic、service 和 action。
 - `detect_blocks`：读取红、蓝、黄三种物体。
 - `pick_color`：执行打开、接近、下降、闭合、抬升及物理验证。
-- `store_color` 将指定物块放入同色收纳区，用物理反馈和 YOLOE 复核落点。文字终端也可以发送 `/store red`。
+- `store_color` 将指定物块放入同色收纳区，用物理反馈和 YOLOE 复核落点。设置 `held_only=true` 时，工具在获得运动锁后再次确认夹持，禁止从桌面发起新抓取。文字终端也可以发送 `/store red` 完成抓放。
 - `store_all` 逐件收纳桌面上的物块。仅在每件物块和最终全景都通过复核后返回 `verified_all=true`。
 - `set_gripper_opening_mm`：以毫米控制 RS 夹爪。
 - `ik_check`、`move_to_pose`、`move_joints`：IK 和运动控制。
