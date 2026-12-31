@@ -1,7 +1,7 @@
 # Vendored control SDK
 
 This directory is ordinary source tracked by the parent
-`ReBot_Arm_DigitalTwin_RS` repository. It is intentionally **not** a Git submodule or
+`reBot_Arm_DigitalTwin_RS` repository. It is intentionally **not** a Git submodule or
 nested repository.
 
 | Directory | Upstream | Baseline revision |
@@ -10,7 +10,7 @@ nested repository.
 The SDK includes the RS Cartesian trajectory duration safety adjustment. The
 MuJoCo model derived from `LAN-GER/reBot-B601-RS-for-mujoco_sim` revision
 `1249cb6efdf393ba636056fc41df30dc6ba389aa` is integrated directly under
-`Rebot_Arm_description/RS`; its algorithm package is not used.
+`reBot_Arm_description/RS`; its algorithm package is not used.
 These integrated files are the single source of truth; no patch or override copy
 is required.
 

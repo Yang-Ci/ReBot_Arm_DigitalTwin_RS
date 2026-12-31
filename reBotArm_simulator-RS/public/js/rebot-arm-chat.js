@@ -5,8 +5,8 @@
   const $ = id => document.getElementById('llm-' + id);
   const t = (key, params) => window.rebotI18n.t(key, params);
   const msg = (id, params) => t('armChat.' + id, params);
-  const commands = window.ReBotArmCommands;
-  const planner = window.ReBotArmPlan;
+  const commands = window.reBotArmCommands;
+  const planner = window.reBotArmPlan;
   const number = value => Number(value.toFixed(1));
   const degrees = value => number(value * 180 / Math.PI) + '°';
   const width = value => number(value * 1000) + ' mm';

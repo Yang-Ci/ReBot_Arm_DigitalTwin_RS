@@ -1,7 +1,7 @@
 # rebotarm_mujoco_rs
 
 ROS 2 integration for the B601-RS MuJoCo model. The required model XML and STL
-meshes are tracked in [the shared RS model](../../../Rebot_Arm_description/RS/README.md), based on
+meshes are tracked in [the shared RS model](https://github.com/Yang-Ci/reBot_Arm_description/blob/5fab472592feef003388ba0cb098b778276b48e4/RS/README.md), based on
 `LAN-GER/reBot-B601-RS-for-mujoco_sim` revision
 `1249cb6efdf393ba636056fc41df30dc6ba389aa` with the RS STEP arm, wrist cameras and
 rack-and-pinion gripper. URDF and MJCF share 42 arm visuals. The upstream repository had no LICENSE file at that
@@ -81,13 +81,13 @@ to the native viewer; ROS camera images keep the marker hidden.
 ## Wrist camera selection
 
 With `use_viewer:=true`, a small **MuJoCo · Wrist Camera** selection window opens
-alongside the native viewer. Select UVC 32×32 · ET-S231, RealSense D405, RealSense D435i or Orbbec
+alongside the native viewer. Select no camera, UVC 32×32 · ET-S231, RealSense D405, RealSense D435i or Orbbec
 Gemini 2 there, or press **C** in the MuJoCo viewer to cycle through them. The
 selection window follows keyboard changes. The old 30-degree mount and camera
 proxy have been removed; these assemblies reuse the RS console's upstream URDF
 mount, body and color optical transforms.
 
-The default is D405. Choose a different model at startup:
+The [twin loader](rebotarm_mujoco_rs/wrist_cameras.py) starts with `none`. No wrist housing or bracket is visible, camera contacts are disabled and the wrist stream is off. The overhead view remains available. To mount a camera at startup, run this command.
 
 ```bash
 REBOTARM_WRIST_CAMERA_MODEL=uvc32 ./rebotarm start rs_sim
@@ -106,7 +106,7 @@ image renderers receive the selected model through the transient-local
 `/rebot_arm_rs_sim/mujoco/wrist_camera_model` topic, including renderers started later.
 Wrist image and CameraInfo topic names remain stable across selections.
 
-The Vision panel displays the overhead and wrist streams together. The
+With a camera selected, the Vision panel displays the overhead and wrist streams together. The
 web model follows `wrist_camera_model` from the scene messages unless the
 user overrides the assembly in Layers. The wrist node renders at up to 12 Hz
 at 320 × 240 when requested. Both transports share a frame and timestamp.
@@ -125,7 +125,7 @@ Use `enable_camera_selector:=false` (or `REBOTARM_CAMERA_SELECTOR=false`) to
 hide the extra selection window; the ROS parameter and C key still work.
 Headless launches do not open the selector by default. The assembly adds no mass or
 joints. All variants use a 62.82° vertical field of view pending device calibration.
-See [model sources and regeneration](../../../Rebot_Arm_description/RS/THIRD_PARTY_MODELS.md).
+See [model sources and regeneration](../../../reBot_Arm_description/RS/THIRD_PARTY_MODELS.md).
 
 The fixed overhead camera covers the full 0.50 × 0.90 m tabletop at 640 × 480,
 with a 70° vertical field of view and an optical center at (0.34, 0, 0.78) m.
@@ -161,6 +161,6 @@ Task endpoints:
 - `/rebot_arm_rs_sim/follow_joint_trajectory`
 
 The UVC32 bracket comes from the official STEP CAD. The 32×32 mm board and
-lens follow the [ET-S231 reference](../../../Rebot_Arm_description/RS/cameras/README.md).
+lens follow the [ET-S231 reference](https://github.com/Yang-Ci/reBot_Arm_description/blob/5fab472592feef003388ba0cb098b778276b48e4/Camera/README.md).
 The barrel and components are approximate. The optical frame and vertical
 simulation FOV retain their original nominal values. Calibrate real devices separately.

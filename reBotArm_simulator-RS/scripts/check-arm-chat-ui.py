@@ -14,7 +14,7 @@ from playwright.sync_api import expect, sync_playwright
 
 WEB = Path(__file__).resolve().parents[1]
 PUBLIC = WEB / 'public'
-RS = WEB.parent / 'Rebot_Arm_description/RS'
+RS = WEB.parent / 'reBot_Arm_description/RS'
 SOCKET = """
 localStorage.setItem('rebotarm.rs.ros.target', 'hardware');
 localStorage.setItem('rebotarm.ros.url', 'ws://offline.test:9090');
@@ -109,7 +109,7 @@ window.WebSocket = class extends EventTarget {
 
 
 def check(browser, screenshots):
-    urdf = RS / 'urdf/ReBot_Arm_RS.urdf'
+    urdf = RS / 'urdf/reBot_Arm_RS.urdf'
     xml = urdf.read_text().replace('../meshes/', 'package://rebotarm_description/RS/meshes/')
     bundle = gzip.decompress(subprocess.check_output([
         'node', '-e', "require('./mesh-bundle').createBundle(...process.argv.slice(1))()"

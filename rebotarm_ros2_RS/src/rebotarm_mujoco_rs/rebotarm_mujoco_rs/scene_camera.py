@@ -20,7 +20,7 @@ from std_msgs.msg import String
 
 from .gripper import Pinion
 from .overhead import OverheadRenderer, overhead_model
-from .wrist_cameras import CAMERA_MODELS, WristCameraAssemblies
+from .wrist_cameras import WRIST_OPTIONS, WristCameraAssemblies, load_with_wrist_camera
 
 from .mujoco_sync import find_default_model
 
@@ -50,7 +50,7 @@ class RsSceneCamera(Node):
         super().__init__("rebotarm_rs_scene_camera")
         self.declare_parameter("arm_namespace", "rebot_arm_rs_sim")
         self.declare_parameter("model_path", "")
-        self.declare_parameter("wrist_camera_model", "d405")
+        self.declare_parameter("wrist_camera_model", "none")
         self.declare_parameter("joint_state_topic", "")
         self.declare_parameter("object_states_topic", "")
         self.declare_parameter("image_topic", "")
@@ -95,7 +95,7 @@ class RsSceneCamera(Node):
         publish_hz = max(float(self.get_parameter("publish_hz").value), 0.5)
 
         self.model = (overhead_model(self.model_path) if overhead
-                      else mujoco.MjModel.from_xml_path(str(self.model_path)))
+                      else load_with_wrist_camera(self.model_path))
         self.data = mujoco.MjData(self.model)
         self.pinion = Pinion(self.model)
         self.wrist_cameras = WristCameraAssemblies(self.model, self.model_path)
@@ -165,7 +165,7 @@ class RsSceneCamera(Node):
         )
 
     def _camera_model_callback(self, message):
-        if message.data not in CAMERA_MODELS:
+        if message.data not in WRIST_OPTIONS:
             return
         with self._lock:
             self.wrist_cameras.select(message.data)
@@ -251,6 +251,8 @@ class RsSceneCamera(Node):
             self._objects_at = time.monotonic() if updated == self.object_qpos.keys() else 0.0
 
     def _render(self) -> None:
+        if self.camera_name == "wrist_rgb" and self.wrist_cameras.active == "none":
+            return
         # The wrist is an optional preview. Leave the GPU free for the overhead
         # camera when no consumer has requested that feed.
         jpeg = self.compressed_pub is not None and self.compressed_pub.get_subscription_count() > 0

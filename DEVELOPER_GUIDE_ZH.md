@@ -21,7 +21,7 @@
 ## 3. 工程结构
 
 ```text
-ReBot_Arm_DigitalTwin_RS/
+reBot_Arm_DigitalTwin_RS/
 ├── README.md                         # 快速开始和入口索引
 ├── DEVELOPER_GUIDE_ZH.md             # 本开发手册
 ├── DM_RS_COMPARISON_ZH.md            # DM/RS 模式、速度与优化对比
@@ -37,7 +37,8 @@ ReBot_Arm_DigitalTwin_RS/
 │   ├── start_rs_hardware.sh          # 真机独占、安全替换旧实例
 │   ├── start_rs_dual.sh              # 真机/仿真双命名空间开发
 │   └── start_rs_text_agent.sh        # 自然语言 Agent HTTP 服务
-├── Rebot_Arm_description/RS/          # URDF、MJCF、网格、相机、生成工具与测试
+├── reBot_Arm_description/RS/          # 默认整臂、抓取场景、URDF 和网格
+├── reBot_Arm_description/Camera/      # 选装腕部相机的共享资源
 ├── rebotarm_ros2_RS/
 │   ├── src/rebotarmcontroller/        # 真机驱动、状态机、动作、Fake Driver
 │   ├── src/rebotarm_msgs/             # 自定义 msg/srv/action
@@ -57,7 +58,7 @@ ReBot_Arm_DigitalTwin_RS/
 ## 4. 一键安装
 
 ```bash
-cd /home/robot/ReBot_Arm_DigitalTwin_RS
+cd /home/robot/reBot_Arm_DigitalTwin_RS
 ./setup.sh --check        # 只检查，不改系统
 ./setup.sh --yes          # 安装缺失依赖并构建
 ./rebotarm doctor         # 安装后的复查
@@ -152,7 +153,7 @@ candump can0
 ### 6.2 启动控制器
 
 ```bash
-cd /home/robot/ReBot_Arm_DigitalTwin_RS
+cd /home/robot/reBot_Arm_DigitalTwin_RS
 REBOTARM_RS_HARDWARE_CONFIRM=I_UNDERSTAND_RS_WILL_MOVE \
   ./rebotarm start rs
 ```
@@ -303,7 +304,7 @@ ros2 service call /rebot_arm_rs/safe_home std_srvs/srv/Trigger '{}'
 
 ### YOLOE 视觉抓取
 
-[固定相机](Rebot_Arm_description/RS/mjcf/rs_grasp_scene.xml) 的位置与视场角和 [reBot_RS_Sim](https://github.com/Yang-Ci/reBot_RS_Sim) 一致。光轴沿基座 −Z，相机右方沿 +X，图像下方沿 −Y。输出为 640 × 480 的 `rgb8` 和 `32FC1` 光轴深度（米）。使用同帧 `CameraInfo.K` 和 `TransformStamped` 将像素从光学坐标系变换到 `base_link`。四路时间戳严格匹配。绘制预览时保留完整相机视野。
+[固定相机](reBot_Arm_description/RS/mjcf/rs_grasp_scene.xml) 的位置与视场角和 [reBot_RS_Sim](https://github.com/Yang-Ci/reBot_RS_Sim) 一致。光轴沿基座 −Z，相机右方沿 +X，图像下方沿 −Y。输出为 640 × 480 的 `rgb8` 和 `32FC1` 光轴深度（米）。使用同帧 `CameraInfo.K` 和 `TransformStamped` 将像素从光学坐标系变换到 `base_link`。四路时间戳严格匹配。绘制预览时保留完整相机视野。
 
 [推理模块](rebotarm_ros2_RS/src/rebotarm_mujoco_rs/rebotarm_mujoco_rs/yolo_rgbd.py) 用 ONNX Runtime CPU 加载[三类视觉提示已固定的模型](rebotarm_ros2_RS/src/rebotarm_mujoco_rs/models/yolo/README.md)。先根据深度统一桌面平面的颜色，减少收纳区边框对分割的干扰。对 RGB 上下各补 80 像素，执行分割和 NMS，再将掩码还原到原图。缺少类别时可在原图上再推理一次，对有倾角的低分候选先局部旋转，按原像素坐标采样掩码，仍须通过相同的置信度门槛。只有顶部高度、可见面积及尺寸通过检查的物体才输出。中心和偏航角来自顶面像素反投影，物体高度和夹持尺寸取自三类已知几何参数。
 
@@ -400,16 +401,22 @@ gravity_compensation:
 
 ### 更新 RS 模型
 
-关节与惯量数据来自 [Yang-Ci/Rebot_Arm_description 的 RS 目录](https://github.com/Yang-Ci/Rebot_Arm_description/tree/f0243460beaf7a76298ef412d61f00a3df15d520/RS)。
-[共享配置](Rebot_Arm_description/RS/config/rs_model.json) 保存关节、连杆惯量与九种材质。[STEP 清单](Rebot_Arm_description/RS/config/rs_step.json) 记录零件归属、网格和夹爪传动比。[URDF 导出器](Rebot_Arm_description/RS/tools/sync_rs_urdf.py) 和 [MJCF 导出器](Rebot_Arm_description/RS/tools/sync_rs_mjcf.py) 读取同一份数据，各自可以从零生成。网页和 SDK 直接读取生成的 URDF。ROS 2 的 [rebotarm_description](rebotarm_ros2_RS/src/rebotarm_description/CMakeLists.txt) 在安装时转换网格路径。
+关节与惯量数据来自 [Yang-Ci/reBot_Arm_description 的 RS 目录](https://github.com/Yang-Ci/reBot_Arm_description/tree/f0243460beaf7a76298ef412d61f00a3df15d520/RS)。
+[共享配置](reBot_Arm_description/RS/config/rs_model.json) 保存关节、连杆惯量与九种材质。[STEP 清单](reBot_Arm_description/RS/config/rs_step.json) 记录零件归属、网格和夹爪传动比。[URDF 导出器](https://github.com/Yang-Ci/reBot_Arm_description/blob/5fab472592feef003388ba0cb098b778276b48e4/tools/sync_rs_urdf.py) 和 [MJCF 导出器](https://github.com/Yang-Ci/reBot_Arm_description/blob/5fab472592feef003388ba0cb098b778276b48e4/tools/sync_rs_mjcf.py) 读取同一份数据，各自可以从零生成。网页和 SDK 直接读取生成的 URDF。ROS 2 的 [rebotarm_description](rebotarm_ros2_RS/src/rebotarm_description/CMakeLists.txt) 在安装时转换网格路径。
 
-从仓库根目录执行。只调整颜色、质量或限位时，修改共享配置并重导出即可。导入上游的实测数据时，在第一条 Python 命令后加 `--urdf /path/to/ReBot_Arm_RS.urdf`。若连杆原点或姿态改变，请同时传入下一节的 STEP 文件，重新计算网格的局部坐标。
+从仓库根目录执行。只调整颜色、质量或限位时，修改共享配置并重导出即可。导入上游的实测数据时，在第一条 Python 命令后加 `--urdf /path/to/reBot_Arm_RS.urdf`。若连杆原点或姿态改变，请同时传入下一节的 STEP 文件，重新计算网格的局部坐标。
+
+开发工具和模型测试集中在 [reBot_Arm_description](https://github.com/Yang-Ci/reBot_Arm_description)。下面的 `MODELS` 指向与数字孪生仓库并列的完整模型仓库。只运行仿真时，项目已包含所需模型。修改模型后，同步 `RS/` 和 `Camera/` 的运行文件再构建 ROS 工作区。
 
 ```bash
-RS=Rebot_Arm_description/RS
-python3 "$RS/tools/build_rs_finishes.py"
-python3 "$RS/tools/build_rs_finishes.py" --check
-python3 -m pytest -q "$RS/tests"
+git clone https://github.com/Yang-Ci/reBot_Arm_description.git ../reBot_Arm_description  # 首次获取
+MODELS=../reBot_Arm_description
+```
+
+```bash
+python3 "$MODELS/tools/build_rs_finishes.py"
+python3 "$MODELS/tools/build_rs_finishes.py" --check
+python3 -m pytest -q "$MODELS/tests"
 (cd rebotarm_ros2_RS/src/rebotarm_mujoco_rs && python3 -m pytest -q test/test_kinematics.py)
 ./scripts/setup_rs_workspace.sh
 ```
@@ -444,20 +451,20 @@ flowchart TD
 
 | 环节 | 实现与核对方法 |
 |---|---|
-| 输入 | [官方 B601-RS v1.0 STEP](https://github.com/Seeed-Projects/reBot-DevArm/blob/ca8fa17e5e8b2581dcf0c4d31f8ef95064e66f13/hardware/reBot_B601_RS/reBot_B601_RS_v1.0_20260625.step) 的文件名与 SHA-256 记录在 [rs_step.json](Rebot_Arm_description/RS/config/rs_step.json)。`instances` 统计零件实例，`solids` 统计各网格包含的实体，同一零件可以包含多个实体。 |
-| 读取装配 | [rs_step.py](Rebot_Arm_description/RS/tools/rs_step.py) 递归累积 XCAF 实例变换，同一零件定义只剖分一次。电机盲孔若缺失锥底三角面，用 CAD 锥顶和已有孔缘补面。 |
-| 归属与上色 | [rs_geometry.py](Rebot_Arm_description/RS/tools/rs_geometry.py) 将 STEP 的 X、Y、Z 映射到 ROS 的 −X、Z、Y，再按 URDF 零位转入局部坐标。STEP 只含通用金属色，`FINISH`、装配分组和零件名决定材质归属，`rs_model.json` 中的 `materials` 提供 RGBA 与 MuJoCo 表面参数。对有多个实体的饰板和滑块，按封闭体积区分主体和嵌件。 |
+| 输入 | [官方 B601-RS v1.0 STEP](https://github.com/Seeed-Projects/reBot-DevArm/blob/ca8fa17e5e8b2581dcf0c4d31f8ef95064e66f13/hardware/reBot_B601_RS/reBot_B601_RS_v1.0_20260625.step) 的文件名与 SHA-256 记录在 [rs_step.json](reBot_Arm_description/RS/config/rs_step.json)。`instances` 统计零件实例，`solids` 统计各网格包含的实体，同一零件可以包含多个实体。 |
+| 读取装配 | [step_reader.py](https://github.com/Yang-Ci/reBot_Arm_description/blob/5fab472592feef003388ba0cb098b778276b48e4/tools/step_reader.py) 递归累积 XCAF 实例变换，同一零件定义只剖分一次。电机盲孔若缺失锥底三角面，用 CAD 锥顶和已有孔缘补面。 |
+| 归属与上色 | [rs_geometry.py](https://github.com/Yang-Ci/reBot_Arm_description/blob/5fab472592feef003388ba0cb098b778276b48e4/tools/rs_geometry.py) 将 STEP 的 X、Y、Z 映射到 ROS 的 −X、Z、Y，再按 URDF 零位转入局部坐标。STEP 只含通用金属色，`FINISH`、装配分组和零件名决定材质归属，`rs_model.json` 中的 `materials` 提供 RGBA 与 MuJoCo 表面参数。对有多个实体的饰板和滑块，按封闭体积区分主体和嵌件。 |
 | 复核 | 263 个实例生成 42 个显示网格和 492 个碰撞网格，其中底座与六段连杆占 379 个，夹爪占 113 个。底板 `1-BASE-PLATE` 为黑色，8 片 `2-CD` 使用独立银色并保留车纹。远处的细纹可能出现摩尔纹。两块根级腕板归入 `link4`。 |
-| 输出 | [统一入口](Rebot_Arm_description/RS/tools/build_rs_finishes.py) 同步 `step_*.stl`、碰撞 XML、STEP 清单和两种模型描述。[相机转换](Rebot_Arm_description/RS/tools/build_wrist_cameras.py) 单独写入 [wrist](Rebot_Arm_description/RS/mjcf/wrist/) 引用文件、相机碰撞和切换配置。 |
+| 输出 | [统一入口](https://github.com/Yang-Ci/reBot_Arm_description/blob/5fab472592feef003388ba0cb098b778276b48e4/tools/build_rs_finishes.py) 同步 `step_*.stl`、碰撞 XML、STEP 清单和两种模型描述。[相机转换](https://github.com/Yang-Ci/reBot_Arm_description/blob/5fab472592feef003388ba0cb098b778276b48e4/tools/build_wrist_cameras.py) 单独写入 [wrist](reBot_Arm_description/Camera/mjcf/) 引用文件、相机碰撞和切换配置。 |
 
 在仓库根目录运行。下面的版本组合在 Python 3.13 下验证过。下载同一提交的整机文件，将 `STEP` 指向本地路径。替换 CAD 后，核对装配树名称、零位轴线、夹爪运动及碰撞分片。更换清单后重启网页服务。
 
 ```bash
 python3 -m pip install cadquery-ocp-novtk==8.0.1.1.0 numpy scipy
 STEP=/path/to/reBot_B601_RS_v1.0_20260625.step
-python3 Rebot_Arm_description/RS/tools/build_rs_finishes.py "$STEP"
-python3 Rebot_Arm_description/RS/tools/build_rs_finishes.py "$STEP" --check
-python3 -m unittest discover -s Rebot_Arm_description/RS/tests -p "test_model_*.py"
+python3 "$MODELS"/tools/build_rs_finishes.py "$STEP"
+python3 "$MODELS"/tools/build_rs_finishes.py "$STEP" --check
+python3 -m unittest discover -s "$MODELS"/tests -p "test_rs_model_*.py"
 ```
 
 #### 整臂碰撞与机构复核
@@ -466,9 +473,9 @@ python3 -m unittest discover -s Rebot_Arm_description/RS/tests -p "test_model_*.
 |---|---|
 | ![原模型填满腕部和连杆之间的凹处](docs/images/rs-contacts-before.png) | ![分片后保留腕部间隙与底板安装槽](docs/images/rs-contacts-after.png) |
 
-图中只显示 MuJoCo 第 3 组碰撞几何，颜色区分连杆。重点观察青色上臂和橙色腕部限位块之间的间隙。[分片脚本](Rebot_Arm_description/RS/tools/rs_contacts.py) 沿底板安装槽、J1 法兰、J2 电机及插座台阶、腕部输出轴切分，保留两侧独立支架和 J1 轴套下方的六根螺栓。折叠零位下，J2 电机与腕部限位块的最小间距约 0.793 mm，与 STEP 三角面测量一致。
+图中只显示 MuJoCo 第 3 组碰撞几何，颜色区分连杆。重点观察青色上臂和橙色腕部限位块之间的间隙。[分片脚本](https://github.com/Yang-Ci/reBot_Arm_description/blob/5fab472592feef003388ba0cb098b778276b48e4/tools/contact_geometry.py) 沿底板安装槽、J1 法兰、J2 电机及插座台阶、腕部输出轴切分，保留两侧独立支架和 J1 轴套下方的六根螺栓。折叠零位下，J2 电机与腕部限位块的最小间距约 0.793 mm，与 STEP 三角面测量一致。
 
-独立模型与抓取场景共用 [rs_arm.xml](Rebot_Arm_description/RS/mjcf/rs_arm.xml) 的接触配置。除了 MuJoCo 默认的父子过滤，显式排除仅涉及底座与 J1 的装配面、两根联动夹指之间的内部接触。原场景屏蔽的 `link2/link5` 和 `link3/link5` 现可正常检测。连杆惯量、控制参数与关节行程保持不变。
+独立模型与抓取场景共用 [rs_arm.xml](reBot_Arm_description/RS/mjcf/rs_arm.xml) 的接触配置。除了 MuJoCo 默认的父子过滤，显式排除仅涉及底座与 J1 的装配面、两根联动夹指之间的内部接触。原场景屏蔽的 `link2/link5` 和 `link3/link5` 现可正常检测。连杆惯量、控制参数与关节行程保持不变。
 
 **碰撞细节**
 
@@ -476,7 +483,7 @@ python3 -m unittest discover -s Rebot_Arm_description/RS/tests -p "test_model_*.
 
 ![紫色为 D405 机身及支架的碰撞体，青蓝色为夹指，橙色为硅胶垫](docs/images/rs-wrist-contacts.png)
 
-腕部相机的碰撞体由 [相机生成脚本](Rebot_Arm_description/RS/tools/build_wrist_cameras.py) 从对应 URDF 的安装网格和机身网格生成。支架按夹座、斜臂、托架和两侧导轨分片，D405 夹座按弧形底面和侧耳分层。D435i 和 Gemini 2 的共用夹座在台阶处分层。UVC32 的板、镜筒内芯与玻璃独立建模。按 `C` 切换时只有所选型号参与碰撞。相机没有额外质量或惯量。[ET-S231 外观、镜片与支架紧固件](Rebot_Arm_description/RS/cameras/README.md) 中的新增细节只用于显示，未加入碰撞体。
+[数字孪生加载器](rebotarm_ros2_RS/src/rebotarm_mujoco_rs/rebotarm_mujoco_rs/wrist_cameras.py)在内存中预留一个 `wrist_rgb` 视角，默认状态为 `none`，不显示相机，也不启用腕部相机碰撞和图像发布。直接打开本体和抓取 XML 均不加载腕部相机。腕部相机的碰撞体由 [相机生成脚本](https://github.com/Yang-Ci/reBot_Arm_description/blob/5fab472592feef003388ba0cb098b778276b48e4/tools/build_wrist_cameras.py) 从对应 URDF 的安装网格和机身网格生成。支架按夹座、斜臂、托架和两侧导轨分片，D405 夹座按弧形底面和侧耳分层。D435i 和 Gemini 2 的共用夹座在台阶处分层。UVC32 的板、镜筒内芯与玻璃独立建模。按 `C` 切换时只有所选型号参与碰撞。相机没有额外质量或惯量。[ET-S231 外观、镜片与支架紧固件](https://github.com/Yang-Ci/reBot_Arm_description/blob/5fab472592feef003388ba0cb098b778276b48e4/Camera/README.md) 中的新增细节只用于显示，未加入碰撞体。
 
 | 腕部装配 | 启用的碰撞体 | 与运动夹指组件的最小距离 |
 |---|---:|---:|
@@ -489,15 +496,15 @@ python3 -m unittest discover -s Rebot_Arm_description/RS/tests -p "test_model_*.
 
 **复测方法**
 
-[扫描脚本](Rebot_Arm_description/RS/tools/check_rs_contacts.py) 使用 FCL 检查 STEP 与相机显示网格的三角面相交情况，逐对比较 MuJoCo 的非正接触距离。每个姿态中每对只计一次。默认只查 15 对非相邻连杆。`--tools` 额外检查夹爪与机械臂的 20 对组合、四款相机分别与底座至 `link5` 的 24 对组合。为使四款相机使用完全相同的姿态，离线脚本临时启用全部相机碰撞体，按几何体名称单独计数。FCL 仅用于离线复核。
+[扫描脚本](https://github.com/Yang-Ci/reBot_Arm_description/blob/5fab472592feef003388ba0cb098b778276b48e4/tools/check_rs_contacts.py) 使用 FCL 检查 STEP 与相机显示网格的三角面相交情况，逐对比较 MuJoCo 的非正接触距离。每个姿态中每对只计一次。默认只查 15 对非相邻连杆。`--tools` 额外检查夹爪与机械臂的 20 对组合、四款相机分别与底座至 `link5` 的 24 对组合。为使四款相机使用完全相同的姿态，离线脚本临时启用全部相机碰撞体，按几何体名称单独计数。FCL 仅用于离线复核。
 
 ```bash
 python3 -m pip install mujoco numpy python-fcl
-python3 Rebot_Arm_description/RS/tools/check_rs_contacts.py --seed 523 --samples 7500 --tools
-python3 Rebot_Arm_description/RS/tools/check_rs_contacts.py --seed 991 --samples 2500 --tools
-python3 Rebot_Arm_description/RS/tools/check_rs_contacts.py --seed 2026 --samples 2500 --tools
-python3 Rebot_Arm_description/RS/tools/check_rs_contacts.py --seed 601 --samples 10000 --tools
-python3 Rebot_Arm_description/RS/tools/check_rs_contacts.py --seed 1227016 --samples 10000 --tools
+python3 "$MODELS"/tools/check_rs_contacts.py --seed 523 --samples 7500 --tools
+python3 "$MODELS"/tools/check_rs_contacts.py --seed 991 --samples 2500 --tools
+python3 "$MODELS"/tools/check_rs_contacts.py --seed 2026 --samples 2500 --tools
+python3 "$MODELS"/tools/check_rs_contacts.py --seed 601 --samples 10000 --tools
+python3 "$MODELS"/tools/check_rs_contacts.py --seed 1227016 --samples 10000 --tools
 ```
 
 | 原两批 5,000 组姿态的 75,000 次连杆对检查 | 首次拆分前 | 首次拆分后 | 当前模型 |
@@ -516,18 +523,18 @@ python3 Rebot_Arm_description/RS/tools/check_rs_contacts.py --seed 1227016 --sam
 
 五批样本都用于模型调整或回归，结果只反映这些静态样本。三角面检查不覆盖完全包容、连续运动、环境碰撞或制造误差。扫描姿态可能穿过机械臂或桌面，不能用作真机目标。
 
-**六轴校正与碰撞复核**　J1 已移到底板孔组中心，J2 原点、`link1` 质心和网格局部坐标随之换算。J2 至 J6 的轴线按 STEP 复核，URDF 与 MJCF 共用[同一套关节参数](Rebot_Arm_description/RS/config/rs_model.json)。上表记录校正并细分碰撞体后的结果。[轴线测试](Rebot_Arm_description/RS/tests/test_joint_frames.py)还会检查转子是否绕电机中心旋转。旧版偏心对 TCP 和接触判断的影响见[模型与真机问题核对单](docs/RS_GRIPPER_MAPPING_ZH.md#j1-旋转轴心偏差)。
+**六轴校正与碰撞复核**　J1 已移到底板孔组中心，J2 原点、`link1` 质心和网格局部坐标随之换算。J2 至 J6 的轴线按 STEP 复核，URDF 与 MJCF 共用[同一套关节参数](reBot_Arm_description/RS/config/rs_model.json)。上表记录校正并细分碰撞体后的结果。[轴线测试](https://github.com/Yang-Ci/reBot_Arm_description/blob/5fab472592feef003388ba0cb098b778276b48e4/tests/test_rs_joint_frames.py)还会检查转子是否绕电机中心旋转。旧版偏心对 TCP 和接触判断的影响见[模型与真机问题核对单](docs/RS_GRIPPER_MAPPING_ZH.md#j1-旋转轴心偏差)。
 
 #### DM 与 RS 的夹爪坐标
 
-[DM URDF](https://github.com/Seeed-Projects/reBot-DevArm/blob/main/Rebot_Arm_description/DM/urdf/ReBot_Arm_DM.urdf#L366-L472) 的两指沿同一个 Y 轴，右指通过 `mimic=-1` 反向。[RS URDF](https://github.com/Seeed-Projects/reBot-DevArm/blob/main/Rebot_Arm_description/RS/urdf/ReBot_Arm_RS.urdf#L611-L781) 的两指都沿各自局部 +Z 轴走 0–50 mm。变换到手掌坐标，左指沿 −Y，右指沿 +Y。两者从闭合到张开的总行程都是 100 mm，不能照搬关节符号。
+[DM URDF](https://github.com/Seeed-Projects/reBot-DevArm/blob/main/reBot_Arm_description/DM/urdf/reBot_Arm_DM.urdf#L366-L472) 的两指沿同一个 Y 轴，右指通过 `mimic=-1` 反向。[RS URDF](https://github.com/Seeed-Projects/reBot-DevArm/blob/main/reBot_Arm_description/RS/urdf/reBot_Arm_RS.urdf#L611-L781) 的两指都沿各自局部 +Z 轴走 0–50 mm。变换到手掌坐标，左指沿 −Y，右指沿 +Y。两者从闭合到张开的总行程都是 100 mm，不能照搬关节符号。
 
 在 RS 的 STEP 中，齿条跨过掌心，齿条中点与所属滑块位于相反侧。左右指各带一套夹指、硅胶垫、滑块、固定件和齿条。
 #### RS 夹爪传动与碰撞
 
 ![MuJoCo 中分离显示的齿轮与齿条，黑点标记小齿轮转角](docs/images/rs-pinion.gif)
 
-[生成脚本](Rebot_Arm_description/RS/tools/rs_gripper.py) 从 `5-GEAR-1M16C` 的齿顶识别出 16 齿，从两根 `2-RACK-1M` 的中段分别量得约 3.324841 mm 齿距。每移动一个齿距，齿轮转 22.5°。沿掌坐标 −X 轴，转角为 `2π × 单指位移 / (16 × 齿距)`，位移和齿距使用同一单位。小齿轮和 `2-M7-ROTOR` 共用一个从动关节，机壳固定。图中配色和黑点仅用于观察运动。
+[生成脚本](https://github.com/Yang-Ci/reBot_Arm_description/blob/5fab472592feef003388ba0cb098b778276b48e4/tools/gripper_geometry.py) 从 `5-GEAR-1M16C` 的齿顶识别出 16 齿，从两根 `2-RACK-1M` 的中段分别量得约 3.324841 mm 齿距。每移动一个齿距，齿轮转 22.5°。沿掌坐标 −X 轴，转角为 `2π × 单指位移 / (16 × 齿距)`，位移和齿距使用同一单位。小齿轮和 `2-M7-ROTOR` 共用一个从动关节，机壳固定。图中配色和黑点仅用于观察运动。
 
 共享 URDF 以 `gripper_joint1` 为主动关节，`pinion_joint` 用 `mimic` 驱动小齿轮和转子。它们的惯量已计入掌部。MeshCat 开启 Pinocchio 的 `mimic` 解析。控制 SDK 在构建动力学模型时锁定这个无独立惯量的显示关节，保留 8 维关节向量，兼容 Pinocchio 4.1 的正动力学与重力导数计算。
 
@@ -561,7 +568,7 @@ python3 -m pytest -q test/test_step_gripper.py
 - [任务与回放](rebotarm_ros2_RS/src/rebotarm_mujoco_rs/rebotarm_mujoco_rs/task_server.py) 处理 ROS 请求、轨迹下发和录制。
 - [运动学求解](rebotarm_ros2_RS/src/rebotarm_mujoco_rs/rebotarm_mujoco_rs/kinematics.py) 计算包含 TCP 偏移的正解、逆解和解析雅可比。
   修改 TCP 或关节顺序后，运行 [运动学测试](rebotarm_ros2_RS/src/rebotarm_mujoco_rs/test/test_kinematics.py) 对照完整正向计算与数值差分。
-- RS 模型资源位于 `Rebot_Arm_description/RS/`
+- RS 模型资源位于 `reBot_Arm_description/RS/`
 - 控制 SDK 源码：`rebotarm_ros2_RS/third_party/reBotArm_control_py/`
 
 这些内容由主仓库直接跟踪，不保留嵌套 `.git`。RS 模型包含生成工具、上游来源记录与验证脚本，无需上游算法包。修改 SDK、模型或网格后直接随主仓库提交。

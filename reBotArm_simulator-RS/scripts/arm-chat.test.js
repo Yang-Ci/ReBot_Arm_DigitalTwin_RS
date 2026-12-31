@@ -19,7 +19,7 @@ function openChat({ host = 'localhost', agent = 'http://localhost:8082', web = 4
   const window = {
     addEventListener() {}, setInterval() {}, reBotRos: { addEventListener() {} },
     rebotI18n: { t: key => key },
-    ReBotArmCommands: { read: () => null, spokenCommand: () => false }
+    reBotArmCommands: { read: () => null, spokenCommand: () => false }
   };
   const document = { addEventListener() {}, getElementById: () => ({ addEventListener() {}, dataset: {} }) };
   async function fetch(url, options) {

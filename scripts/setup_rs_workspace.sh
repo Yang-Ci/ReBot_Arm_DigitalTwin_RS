@@ -19,7 +19,7 @@ REBOTARM_ROS_SETUP="/opt/ros/${REBOTARM_ROS_DISTRO}/setup.bash"
 REBOTARM_WS="${REBOTARM_RS_ROOT}/rebotarm_ros2_RS"
 REBOTARM_VENV="${REBOTARM_WS}/.venv"
 REBOTARM_SDK_DIR="${REBOTARM_WS}/third_party/reBotArm_control_py"
-REBOTARM_MUJOCO_MODEL_DIR="${REBOTARM_RS_ROOT}/Rebot_Arm_description/RS/mjcf"
+REBOTARM_MUJOCO_MODEL_DIR="${REBOTARM_RS_ROOT}/reBot_Arm_description/RS/mjcf"
 
 if [[ ! -f "${REBOTARM_ROS_SETUP}" ]]; then
   echo "ROS 2 environment not found: ${REBOTARM_ROS_SETUP}" >&2

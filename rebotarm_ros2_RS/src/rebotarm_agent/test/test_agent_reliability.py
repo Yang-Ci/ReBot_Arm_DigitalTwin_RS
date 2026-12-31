@@ -12,7 +12,7 @@ from rebotarm_agent import rebotarm_text_agent as text_agent
 
 
 def bridge(namespace="rebot_arm_rs_sim"):
-    node = object.__new__(server.ReBotArmToolBridge)
+    node = object.__new__(server.reBotArmToolBridge)
     node.namespace = namespace
     node._lock = threading.RLock()
     node._pick_lock = threading.Lock()
@@ -167,7 +167,7 @@ def test_pick_stops_before_descent_if_detection_expires():
 
 @pytest.mark.parametrize("opening_mm, motor_rad", [(0, 0), (50, 2.5), (100, 5)])
 def test_rs_gripper_total_opening(opening_mm, motor_rad):
-    bridge_type = server.ReBotArmToolBridge
+    bridge_type = server.reBotArmToolBridge
     assert bridge_type._opening_mm_to_motor_rad(opening_mm) == pytest.approx(motor_rad)
     assert bridge_type._motor_rad_to_opening_mm(motor_rad) == pytest.approx(opening_mm)
 
@@ -283,7 +283,7 @@ def test_pick_refuses_kinematic_mode_and_expired_ik():
 def test_tilted_wrist_keeps_the_approach_axis_when_jaws_rotate():
     pitch = math.radians(70)
     for degrees in (-32, 0, 20, 82):
-        q = server.ReBotArmToolBridge._pitched_pose(.3, .1, .2, math.radians(degrees), pitch).orientation
+        q = server.reBotArmToolBridge._pitched_pose(.3, .1, .2, math.radians(degrees), pitch).orientation
         axis = [1 - 2 * (q.y**2 + q.z**2), 2 * (q.x * q.y + q.w * q.z), 2 * (q.x * q.z - q.w * q.y)]
         assert axis == pytest.approx([math.cos(pitch), 0, -math.sin(pitch)])
 

@@ -8,7 +8,7 @@ const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '../public/js/rebot-arm-commands.js'), 'utf8');
 const window = {};
 vm.runInNewContext(source, {window});
-const {read} = window.ReBotArmCommands;
+const {read} = window.reBotArmCommands;
 const rad = Math.PI / 180;
 const result = (text, ...args) => JSON.parse(JSON.stringify(read(text, ...args)));
 
@@ -80,7 +80,7 @@ test('spoken variants require agreement from the local classifier, no invented n
     return {ok:true, json:async()=>({ok:true, category, value:10000})};
   }});
   const signal = new AbortController().signal;
-  const interpret = text => local.ReBotArmCommands.interpret(text, signal);
+  const interpret = text => local.reBotArmCommands.interpret(text, signal);
   const phrase = '请你把末端往上方挪动2厘米吧';
   assert.equal((await interpret(phrase)).value,.02);
   assert.deepEqual(calls,[['/api/llm/hardware-intent',{text:phrase}]]);

@@ -9,7 +9,7 @@ from rclpy.parameter_client import AsyncParameterClient
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from std_msgs.msg import Bool, String
 
-LABELS = {"d405": "RealSense D405", "d435i": "RealSense D435i", "gemini2": "Orbbec Gemini 2",
+LABELS = {"none": "No wrist camera", "d405": "RealSense D405", "d435i": "RealSense D435i", "gemini2": "Orbbec Gemini 2",
           "uvc32": "UVC 32×32 · ET-S231"}
 
 
@@ -63,7 +63,7 @@ class WristCameraSelector(Node):
             return
         self.active = message.data
         self.value.set(LABELS[self.active])
-        self.status.set(f"Installed: {LABELS[self.active]}")
+        self.status.set("No wrist camera installed" if self.active == "none" else f"Installed: {LABELS[self.active]}")
 
     def _select(self, _event=None):
         name = next((key for key, label in LABELS.items() if label == self.value.get()), None)

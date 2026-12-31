@@ -9,7 +9,7 @@ from scipy.spatial.transform import Rotation
 
 from rebotarm_mujoco_rs.kinematics import ArmKinematics
 
-RS = Path(__file__).resolve().parents[4] / "Rebot_Arm_description/RS"
+RS = Path(__file__).resolve().parents[4] / "reBot_Arm_description/RS"
 
 
 @pytest.fixture(scope="module")
@@ -71,7 +71,7 @@ def test_half_turn_is_not_mistaken_for_a_matched_pose(arm):
 
 
 def test_tcp_matches_bringup_urdf_at_zero_limits_and_random_poses(arm):
-    urdf = ET.parse(RS / "urdf/ReBot_Arm_RS.urdf")
+    urdf = ET.parse(RS / "urdf/reBot_Arm_RS.urdf")
     joints = [urdf.find(f"./joint[@name='joint{i}']") for i in range(1, 7)]
     joints.append(urdf.find("./joint[@name='j_gripper_end']"))
     chain = []

@@ -17,7 +17,7 @@ def generate_launch_description():
     use_rviz = LaunchConfiguration("use_rviz")
 
     urdf_file = PathJoinSubstitution(
-        [FindPackageShare("rebotarm_description"), "RS", "urdf", "ReBot_Arm_RS.urdf"]
+        [FindPackageShare("rebotarm_description"), "RS", "urdf", "reBot_Arm_RS.urdf"]
     )
     rviz_urdf_compat = PathJoinSubstitution(
         [bringup_share, "launch", "rviz_urdf_compat.py"]

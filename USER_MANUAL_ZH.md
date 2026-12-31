@@ -32,14 +32,14 @@
 控制 SDK、MuJoCo 模型 XML 和 STL 网格都随主仓库提交。执行以下命令即可下载完整工程。
 
 ```bash
-git clone https://github.com/Yang-Ci/ReBot_Arm_DigitalTwin_RS.git
-cd ReBot_Arm_DigitalTwin_RS
+git clone https://github.com/Yang-Ci/reBot_Arm_DigitalTwin_RS.git
+cd reBot_Arm_DigitalTwin_RS
 ```
 
 在当前机器上的默认目录为：
 
 ```bash
-cd /home/robot/ReBot_Arm_DigitalTwin_RS
+cd /home/robot/reBot_Arm_DigitalTwin_RS
 ```
 
 先只读检查环境：
@@ -67,7 +67,7 @@ cd /home/robot/ReBot_Arm_DigitalTwin_RS
 终端 1：
 
 ```bash
-cd /home/robot/ReBot_Arm_DigitalTwin_RS
+cd /home/robot/reBot_Arm_DigitalTwin_RS
 ./rebotarm start rs_sim
 ```
 
@@ -111,7 +111,7 @@ ROS 相机画面保持隐藏该标记。也可以通过
 终端 2：
 
 ```bash
-cd /home/robot/ReBot_Arm_DigitalTwin_RS
+cd /home/robot/reBot_Arm_DigitalTwin_RS
 ./rebotarm start web
 ```
 
@@ -280,7 +280,7 @@ Pose 输入单位是米：X 向前、Y 向左、Z 向上。输入目标和时长
 
 打开「显示相机窗口」和「显示腕部画面」，可同时查看俯视图和夹爪近景。腕部画面默认 320 × 240，目标帧率为 12 帧/秒。取消勾选「显示腕部画面」只关闭这一路预览。没有图像订阅者时，腕部相机暂停渲染。
 
-默认安装 D405。在 MuJoCo 窗口按 `C` 可切换相机，网页会更新画面和型号。「图层 → 腕部相机模型」默认选择「跟随 MuJoCo」。在图层里手动换装只改变网页的三维外观，切回「跟随 MuJoCo」即可恢复同步。
+默认不装腕部相机，俯视画面保持可用。在 MuJoCo 窗口按 `C` 或使用相机选择器切换型号，网页会更新画面和型号。选「无相机」可卸下机身与支架，同时关闭腕部碰撞和图像输出。「图层 → 腕部相机模型」默认选择「跟随 MuJoCo」。在图层里手动换装只改变网页的三维外观，切回「跟随 MuJoCo」即可恢复同步。
 
 ![完整桌面上的 YOLOE 检测结果](docs/images/mujoco-yolo.jpg)
 
@@ -423,7 +423,7 @@ ip -details link show can0
 终端 1：
 
 ```bash
-cd /home/robot/ReBot_Arm_DigitalTwin_RS
+cd /home/robot/reBot_Arm_DigitalTwin_RS
 REBOTARM_RS_HARDWARE_CONFIRM=I_UNDERSTAND_RS_WILL_MOVE \
   ./rebotarm start rs
 ```
@@ -653,7 +653,7 @@ rebotarm_ros2_RS/.venv/bin/python -m pip install 'pyrealsense2>=2.55,<3'
 **腕部 D435i 免标定预览与单件抓取**
 
 1. 让无遮挡的平坦桌面占据大部分画面，点「扫描桌面」。无同步关节反馈时，拖动局部点云可旋转查看，支持斜视、俯视和侧视。若暂时找不到稳定桌面，只显示相机坐标下的点云。标有「仅供查看」的快照没有可执行目标，可手动清除或重新扫描。
-2. 在有同步关节反馈的真机模式下，程序根据实时关节角、[D435i 支架模型](Rebot_Arm_description/RS/cameras/urdf/d435i.urdf)中从 `gripper_end` 到 `camera_color_optical_frame` 的固定变换和相机出厂内参估算基座坐标。桌面应与基座安装面同高。倾角超过 2° 或可见桌面边缘与基座零平面的高度差超过 5 mm 时，不提供抓取目标。
+2. 在有同步关节反馈的真机模式下，程序根据实时关节角、[D435i 支架模型](reBot_Arm_description/Camera/urdf/d435i.urdf)中从 `gripper_end` 到 `camera_color_optical_frame` 的固定变换和相机出厂内参估算基座坐标。桌面应与基座安装面同高。倾角超过 2° 或可见桌面边缘与基座零平面的高度差超过 5 mm 时，不提供抓取目标。
 3. 选择物块，点「预览抓取」。独立测量物块中心相对基座的 X、Y，按毫米填写。切勿照抄预览值。程序在确认时和运动前分别用新画面检查，将桌面上物块中心的投影与实测点 (X, Y, 0) 比较，三维偏差须在 4 mm 内。仍需核对实物尺寸、姿态和路径，并按上节的真机检查步骤操作。无法可靠测量时只看预览。
 4. 免标定模式不保存安装参数，也不用于「一句话收纳」。使用正式标定时，同一设备只保留一套生效参数。更换安装位置、相机、焦距、底座或桌面后重新标定，通过复核后重新示教点位。
 
@@ -795,10 +795,10 @@ candump can0
 
 ```text
 rebotarm_ros2_RS/third_party/reBotArm_control_py
-Rebot_Arm_description/RS
+reBot_Arm_description/RS
 ```
 
-SDK 与[共享模型](Rebot_Arm_description/RS/README.md)由主仓库统一管理。来源基线分别记录在 `rebotarm_ros2_RS/third_party/README.md`
+SDK 与[共享模型](https://github.com/Yang-Ci/reBot_Arm_description/blob/5fab472592feef003388ba0cb098b778276b48e4/RS/README.md)由主仓库统一管理。来源基线分别记录在 `rebotarm_ros2_RS/third_party/README.md`
 和 `rebotarm_ros2_RS/src/rebotarm_mujoco_rs/README.md`。
 
 SDK 没有修改设备协议、CAN 通信、MIT 发包或电机参数读写。SDK 的 RS 配置指向共享 URDF。RS 笛卡尔轨迹保留速度保护，根据关节空间总行程自动延长过短轨迹，使真机速度不超过约

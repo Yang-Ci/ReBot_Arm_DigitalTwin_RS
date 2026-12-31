@@ -150,5 +150,5 @@
     } catch { return null; }
   }
 
-  window.ReBotArmCommands = { read, spokenCommand, interpret, presets };
+  window.reBotArmCommands = { read, spokenCommand, interpret, presets };
 })();

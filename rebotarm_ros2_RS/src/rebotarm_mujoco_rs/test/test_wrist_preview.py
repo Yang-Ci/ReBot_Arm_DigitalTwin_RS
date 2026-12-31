@@ -3,6 +3,7 @@
 from contextlib import nullcontext
 import os
 from pathlib import Path
+from types import SimpleNamespace
 import time
 from unittest.mock import Mock
 
@@ -14,15 +15,16 @@ import pytest
 from sensor_msgs.msg import JointState
 
 from rebotarm_mujoco_rs.scene_camera import RsSceneCamera
-from rebotarm_mujoco_rs.wrist_cameras import CAMERA_MODELS, WristCameraAssemblies
+from rebotarm_mujoco_rs.wrist_cameras import CAMERA_MODELS, WristCameraAssemblies, load_with_wrist_camera
 
 
-SCENE = Path(__file__).resolve().parents[4] / "Rebot_Arm_description/RS/mjcf/rs_grasp_scene.xml"
+SCENE = Path(__file__).resolve().parents[4] / "reBot_Arm_description/RS/mjcf/rs_grasp_scene.xml"
 
 
 def preview(model):
     node = object.__new__(RsSceneCamera)
     node.camera_name = "wrist_rgb"
+    node.wrist_cameras = SimpleNamespace(active="d405")
     node.frame_id = "wrist_rgb_frame"
     node.model, node.data = model, mujoco.MjData(model)
     node.camera_id = model.camera(node.camera_name).id
@@ -98,7 +100,7 @@ def test_raw_output_survives_jpeg_error_and_recovers(camera, monkeypatch):
 def test_wrist_visible_pixels_unchanged_by_mesh_culling():
     if not os.environ.get("DISPLAY") and not os.environ.get("MUJOCO_GL"):
         pytest.skip("Use MUJOCO_GL=egl for offscreen rendering without X11")
-    model = mujoco.MjModel.from_xml_path(str(SCENE))
+    model = load_with_wrist_camera(SCENE)
     node = preview(model)
     node.image_pub.get_subscription_count.return_value = 1
     cameras = WristCameraAssemblies(model, SCENE)

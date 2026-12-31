@@ -10,7 +10,7 @@ from rebotarm_mujoco_rs.arm_tracking import ARM_KD, ARM_KP, ArmTracker
 from rebotarm_mujoco_rs.contacts import SceneContacts
 from rebotarm_mujoco_rs.gripper import Pinion
 
-MODELS = Path(__file__).resolve().parents[4] / "Rebot_Arm_description/RS/mjcf"
+MODELS = Path(__file__).resolve().parents[4] / "reBot_Arm_description/RS/mjcf"
 STEP = json.loads((MODELS.parent / "config/rs_step.json").read_text(encoding="utf8"))
 PADS = {f"gripper_{side}_{pad}_pad_collision"
         for side in ("left", "right") for pad in ("front", "rear")}

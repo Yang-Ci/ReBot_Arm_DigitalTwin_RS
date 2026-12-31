@@ -147,7 +147,7 @@
    teachHomeGripperMode: document.getElementById('teach-home-gripper-mode')
   };
 
- if (!window.ReBotRosClient || !els.connect) return;
+ if (!window.reBotRosClient || !els.connect) return;
 
   if (els.target) {
     function showActiveTarget() {
@@ -206,7 +206,7 @@
     }
     els.url.placeholder = sameHost;
   }
-  const client = new window.ReBotRosClient({ namespace: NS, url: els.url ? els.url.value : '' });
+  const client = new window.reBotRosClient({ namespace: NS, url: els.url ? els.url.value : '' });
  window.reBotRos = client;
 
   const lastSent = new Map();
@@ -384,7 +384,7 @@
   const wristSourceRow = document.getElementById('wrist-source-row');
   const wristSource = document.getElementById('wrist-source');
   const wristKey = 'rebotarm.rs.camera.showWrist';
-  const wristModels = { d405: 'D405', d435i: 'D435i', gemini2: 'Gemini 2', uvc32: 'UVC 32' };
+  const wristModels = { none: '', d405: 'D405', d435i: 'D435i', gemini2: 'Gemini 2', uvc32: 'UVC 32' };
   let wristModel = '';
   let wristCompressed = false;
   const devicePrefix = `/${NS}/cameras/usb_`;
@@ -450,6 +450,10 @@
   function updateWristLabel() {
     const name = document.getElementById('ros-camera2-name');
     delete name.dataset.i18n;
+    if (wristModel === 'none') {
+      name.textContent = name.title = t('wrist.none');
+      return;
+    }
     const model = wristModels[wristModel] || 'RGB';
     name.textContent = name.title = `${t('camera.wrist')} · ${model}`;
   }
@@ -495,6 +499,7 @@
     cameraDevices = null;
     wristSourceRow.hidden = true;
     wristModel = '';
+    showWrist.disabled = false;
     wristCompressed = false;
     rosImages.clear();
     previewTopics.clear();
@@ -547,7 +552,7 @@
     let throttleMs = normalThrottleMs;
     let hasFrame = false;
     let decodedAt = 0;
-    if (optionalFeed) optionalFeed.hidden = !wrist || !showWrist.checked;
+    if (optionalFeed) optionalFeed.hidden = !wrist || !showWrist.checked || !wristModel || wristModel === 'none';
     if (enabled) {
       enabled.checked = true;
       enabled.addEventListener('change', sync);
@@ -748,7 +753,7 @@
 
     function sync() {
       if (wrist) {
-        optionalFeed.hidden = !showWrist.checked;
+        optionalFeed.hidden = !showWrist.checked || !wristModel || wristModel === 'none';
         topic = wristCompressed ? defaultTopic + '/compressed' : defaultTopic;
         type = wristCompressed ? compressedType : rawType;
         if (topicLabel) topicLabel.textContent = topicLabel.title = topic;
@@ -783,7 +788,7 @@
         return;
       }
       if (stream) return;
-      const connection = new window.ReBotRosClient({ namespace: NS, url: client.url });
+      const connection = new window.reBotRosClient({ namespace: NS, url: client.url });
       stream = connection;
       let minOffset = Infinity;
       let stableSince = null;
@@ -3423,7 +3428,7 @@
   async function executeAssistant(plan, authorized, progress) {
     const state = assistantState();
     if (state.blocked || assistantMotion || !authorized()) throw new Error(state.blocked || 'busy');
-    if (window.ReBotArmPlan.maxDelta(state.feedback, plan.start) > .008 ||
+    if (window.reBotArmPlan.maxDelta(state.feedback, plan.start) > .008 ||
         Math.abs(state.feedback.gripper - plan.start.gripper) > .0015 ||
         (plan.arm && state.vlim < plan.speed)) throw new Error('changed');
     const names = plan.arm ? [...JOINT_NAMES] : [];
@@ -3461,7 +3466,7 @@
         if (!allowed()) throw new Error('stopped');
         const { feedback } = assistantState();
         if (wristJointTime > after && latestGripperAt > after &&
-            (!plan.arm || window.ReBotArmPlan.maxDelta(feedback, plan.goal) <= .012) &&
+            (!plan.arm || window.reBotArmPlan.maxDelta(feedback, plan.goal) <= .012) &&
             (!plan.grip || Math.abs(feedback.gripper - plan.goal.gripper) <= .0015)) {
           writeLog(t('armChat.done'), 'ok');
           return feedback;
@@ -3881,7 +3886,9 @@
     if (!isHardware && Object.hasOwn(wristModels, payload.wrist_camera_model) &&
         wristModel !== payload.wrist_camera_model) {
       wristModel = payload.wrist_camera_model;
+      showWrist.disabled = wristModel === 'none';
       updateWristLabel();
+      syncCameraPreview();
     }
     latestMujocoSimulationMode = String(payload.simulation_mode || '').toLowerCase();
     latestMujocoObjects = payload.objects;

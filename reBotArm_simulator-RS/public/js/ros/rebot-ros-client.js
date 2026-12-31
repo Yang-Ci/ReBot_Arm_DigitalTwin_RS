@@ -1,5 +1,5 @@
 (function () {
-  class ReBotRosClient extends EventTarget {
+  class reBotRosClient extends EventTarget {
     constructor(options) {
       super();
       this.url = options && options.url ? options.url : '';
@@ -533,5 +533,5 @@
     }
   }
 
-  window.ReBotRosClient = ReBotRosClient;
+  window.reBotRosClient = reBotRosClient;
 })();

@@ -34,9 +34,9 @@ const PORT = Number(process.env.PORT || (USE_HTTPS ? 3444 : 3002));
 const ROOT = __dirname;
 const PUBLIC_DIR = path.join(ROOT, 'public');
 const ROBOT_VARIANT = 'b601_rs';
-const DESCRIPTION_DIR = path.resolve(ROOT, '../Rebot_Arm_description/RS');
-const CAMERA_DIR = path.join(DESCRIPTION_DIR, 'cameras');
-const URDF_FILE = path.join(DESCRIPTION_DIR, 'urdf', 'ReBot_Arm_RS.urdf');
+const DESCRIPTION_DIR = path.resolve(ROOT, '../reBot_Arm_description/RS');
+const CAMERA_DIR = path.join(DESCRIPTION_DIR, '..', 'Camera');
+const URDF_FILE = path.join(DESCRIPTION_DIR, 'urdf', 'reBot_Arm_RS.urdf');
 const MESHES_DIR = path.join(DESCRIPTION_DIR, 'meshes', 'visual');
 
 const DEFAULT_KEY_FILE = path.join(ROOT, '.certs', 'rebotarm-local-server.key');
@@ -492,7 +492,7 @@ server.on('error', (error) => {
   throw error;
 });
 
-server.listen(PORT, () => {
+server.listen(PORT, process.env.REBOTARM_WEB_HOST, () => {
   const protocol = USE_HTTPS ? 'https' : 'http';
   const lanAddresses = getLanAddresses();
   console.log('========================================');

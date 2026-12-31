@@ -27,6 +27,7 @@ from trajectory_msgs.msg import JointTrajectoryPoint
 
 from .kinematics import ARM_JOINTS as _ARM_JOINTS, ArmKinematics
 from .mujoco_sync import GRASP_TCP_OFFSET, find_default_model
+from .wrist_cameras import load_with_wrist_camera
 
 
 class RsTaskServer(Node):
@@ -86,7 +87,7 @@ class RsTaskServer(Node):
             if requested_model
             else find_default_model()
         )
-        self.model = mujoco.MjModel.from_xml_path(str(self.model_path))
+        self.model = load_with_wrist_camera(self.model_path)
         self.kinematics = ArmKinematics(
             self.model,
             str(self.get_parameter("tcp_body").value),

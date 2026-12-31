@@ -25,7 +25,7 @@ ap = argparse.ArgumentParser()
 ap.add_argument("files", nargs="+", help="pdsweep_*.json (globs ok)")
 ap.add_argument("--qmin", type=float, default=None,
                 help="drop samples with active-joint q below this (contact region)")
-ap.add_argument("--urdf", default=str(Path(__file__).resolve().parents[5] / "Rebot_Arm_description/RS/urdf/ReBot_Arm_RS.urdf"))
+ap.add_argument("--urdf", default=str(Path(__file__).resolve().parents[5] / "reBot_Arm_description/RS/urdf/reBot_Arm_RS.urdf"))
 ap.add_argument("--off-max", type=float, default=0.3, help="offset grid half-width [rad]")
 args = ap.parse_args()
 

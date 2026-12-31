@@ -362,7 +362,7 @@
     'teach.preview': { zh: '示教 JSON 预览', en: 'Teaching JSON preview' },
     'metrics.title': { zh: '机械臂信息', en: 'Arm Info' },
     'metrics.model': { zh: '模型', en: 'Model' },
-    'metrics.modelVal': { zh: 'Rebot_ARM-B601-RS', en: 'Rebot_ARM-B601-RS' },
+    'metrics.modelVal': { zh: 'reBot_ARM-B601-RS', en: 'reBot_ARM-B601-RS' },
     'metrics.dof': { zh: '自由度', en: 'DOF' },
     'metrics.dofVal': { zh: '6 DOF + 夹爪', en: '6 DOF + gripper' },
     'metrics.payload': { zh: '建议负载', en: 'Payload' },

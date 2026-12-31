@@ -65,7 +65,7 @@ REBOTARM_CHILD_PIDS+=("$!")
 setsid ros2 launch rebotarm_mujoco_rs mujoco_rs.launch.py \
   arm_namespace:=rebot_arm_rs_sim \
   simulation_mode:="${REBOTARM_MUJOCO_MODE:-physics}" \
-  wrist_camera_model:="${REBOTARM_WRIST_CAMERA_MODEL:-d405}" \
+  wrist_camera_model:="${REBOTARM_WRIST_CAMERA_MODEL:-none}" \
   enable_camera_selector:="${REBOTARM_CAMERA_SELECTOR:-${REBOTARM_MUJOCO_VIEWER:-true}}" \
   use_viewer:="${REBOTARM_MUJOCO_VIEWER:-true}" 9>&- &
 REBOTARM_CHILD_PIDS+=("$!")
@@ -95,7 +95,7 @@ echo "RS simulation: /rebot_arm_rs_sim"
 echo "Fake driver joint speed limit: ${REBOTARM_SIM_MAX_JOINT_SPEED:-0.0} rad/s (0 = disabled)"
 echo "MuJoCo mode: ${REBOTARM_MUJOCO_MODE:-physics}"
 echo "MuJoCo viewer: ${REBOTARM_MUJOCO_VIEWER:-true}"
-echo "Wrist camera: ${REBOTARM_WRIST_CAMERA_MODEL:-d405} (press C in MuJoCo to switch)"
+echo "Wrist camera: ${REBOTARM_WRIST_CAMERA_MODEL:-none} (press C in MuJoCo to switch)"
 echo "MuJoCo state: /rebot_arm_rs_sim/mujoco/joint_states"
 echo "Object states: /rebot_arm_rs_sim/mujoco/object_states"
 echo "YOLOE RGB-D detections: /rebot_arm_rs_sim/vision/color_blocks/detections"

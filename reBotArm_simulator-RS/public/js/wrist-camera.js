@@ -1,8 +1,6 @@
 (function () {
   const MODELS = Object.freeze({ none: '', d405: 'D405', d435i: 'D435i', gemini2: 'Gemini 2', uvc32: 'UVC 32×32 · ET-S231' });
   const ASSET_VERSION = '20261228-mount2';
-  const STORAGE_KEY = 'rebotarm.rs.wristCamera';
-  const SIM_STORAGE_KEY = STORAGE_KEY + '.simulation';
 
   // Geometry is shared by the solid assembly and its ghost. Dispose each
   // resource once, only after both have been detached.
@@ -206,13 +204,9 @@
       this.revision = 0;
       this.statusKey = 'wrist.none';
       this.statusModel = 'none';
-      let saved, simulation;
-      try {
-        saved = localStorage.getItem(STORAGE_KEY);
-        simulation = localStorage.getItem(SIM_STORAGE_KEY);
-      } catch (_) {}
-      this.localModel = Object.hasOwn(MODELS, saved) ? saved : 'none';
-      this.simulationChoice = Object.hasOwn(MODELS, simulation) ? simulation : 'simulation';
+      // A fresh session always starts bare. Live sessions follow MuJoCo.
+      this.localModel = 'none';
+      this.simulationChoice = 'simulation';
       this.simulationModel = '';
       this.followOption = this.select.querySelector('option[value="simulation"]');
       this.requested = this.localModel;
@@ -286,7 +280,6 @@
         if (remember) {
           if (this.simulationModel) this.simulationChoice = choice;
           else this.localModel = choice;
-          try { localStorage.setItem(this.simulationModel ? SIM_STORAGE_KEY : STORAGE_KEY, choice); } catch (_) {}
         }
         this.setStatus(model === 'none' ? 'wrist.none' : 'wrist.ready', model);
         return true;

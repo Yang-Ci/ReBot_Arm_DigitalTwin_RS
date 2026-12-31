@@ -6,16 +6,16 @@ import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
 
-from rebotarm_mujoco_rs.wrist_cameras import CAMERA_MODELS, WristCameraAssemblies
+from rebotarm_mujoco_rs.wrist_cameras import CAMERA_MODELS, WristCameraAssemblies, load_with_wrist_camera
 
-RS = Path(__file__).resolve().parents[4] / "Rebot_Arm_description/RS"
+RS = Path(__file__).resolve().parents[4] / "reBot_Arm_description/RS"
 MODEL = RS / "mjcf/rs_grasp_scene.xml"
-URDFS = RS / "cameras/urdf"
+URDFS = RS.parent / "Camera/urdf"
 
 
 @pytest.fixture
 def scene():
-    model = mujoco.MjModel.from_xml_path(str(MODEL))
+    model = load_with_wrist_camera(MODEL)
     data = mujoco.MjData(model)
     return model, data, WristCameraAssemblies(model, MODEL)
 
@@ -132,3 +132,16 @@ def test_camera_contacts_follow_selection_and_clear_fingers(scene):
                     for g in c.geom if g in all_hulls}
             assert i in hits and hits <= set(ids)
         cube.qpos[:] = home
+
+
+def test_camera_is_optional_and_detaches_cleanly(scene):
+    model, data, cameras = scene
+    assert cameras.active == "none"
+    for name in (*CAMERA_MODELS, "none"):
+        cameras.select(name)
+        mujoco.mj_forward(model, data)
+        for variant in CAMERA_MODELS:
+            enabled = int(variant == name)
+            assert np.all(model.geom_contype[cameras.contacts[variant]] == enabled)
+            assert np.all(model.geom_conaffinity[cameras.contacts[variant]] == enabled)
+            assert np.all(model.geom_rgba[cameras.geoms[variant], 3] == enabled)

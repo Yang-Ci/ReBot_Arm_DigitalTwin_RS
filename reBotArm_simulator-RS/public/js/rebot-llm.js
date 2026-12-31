@@ -57,7 +57,7 @@
     return result;
   }
 
-  class ReBotLLMUI {
+  class reBotLLMUI {
     constructor() {
       this.started = false;
       this.busy = false;
@@ -525,7 +525,7 @@
   }
 
   function init() {
-    window.llmUI = new ReBotLLMUI();
+    window.llmUI = new reBotLLMUI();
     window.llmUI.init();
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);

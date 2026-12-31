@@ -7,9 +7,9 @@ const vm = require('node:vm');
 const { gunzipSync } = require('node:zlib');
 const { createBundle } = require('../mesh-bundle');
 
-const root = path.resolve(__dirname, '../../Rebot_Arm_description/RS');
+const root = path.resolve(__dirname, '../../reBot_Arm_description/RS');
 const dir = path.join(root, 'meshes/visual');
-const urdf = path.join(root, 'urdf/ReBot_Arm_RS.urdf');
+const urdf = path.join(root, 'urdf/reBot_Arm_RS.urdf');
 const source = fs.readFileSync(path.resolve(__dirname, '../public/js/rebot-sim.js'), 'utf8');
 const unpack = vm.runInNewContext(
   '(' + source.slice(source.indexOf('function unpackVisuals('), source.indexOf('  async function loadRobot()')) + ')',

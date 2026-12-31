@@ -26,7 +26,7 @@ from std_srvs.srv import Trigger
 from .arm_tracking import ARM_KD, ARM_KP, ArmTracker
 from .contacts import SceneContacts
 from .gripper import Pinion
-from .wrist_cameras import CAMERA_MODELS, WristCameraAssemblies
+from .wrist_cameras import WRIST_OPTIONS, WristCameraAssemblies, load_with_wrist_camera
 
 
 _ARM_JOINTS = tuple(f"joint{index}" for index in range(1, 7))
@@ -54,7 +54,7 @@ def find_default_model() -> Path:
         pass
     here = Path(__file__).resolve()
     for parent in here.parents:
-        grasp_scene = parent / "Rebot_Arm_description/RS/mjcf" / _GRASP_SCENE_NAME
+        grasp_scene = parent / "reBot_Arm_description/RS/mjcf" / _GRASP_SCENE_NAME
         if grasp_scene.is_file():
             return grasp_scene
     raise FileNotFoundError(
@@ -75,7 +75,7 @@ class RsMujocoSync(Node):
         self.declare_parameter("target_pose_topic", "")
         self.declare_parameter("target_visible_timeout", 0.7)
         self.declare_parameter("model_path", "")
-        self.declare_parameter("wrist_camera_model", "d405")
+        self.declare_parameter("wrist_camera_model", "none")
         self.declare_parameter("simulation_mode", "kinematic")
         self.declare_parameter("update_rate", 250.0)
         self.declare_parameter("smoothing_alpha", 1.0)
@@ -136,7 +136,7 @@ class RsMujocoSync(Node):
             0.0,
         )
 
-        self.model = mujoco.MjModel.from_xml_path(str(self.model_path))
+        self.model = load_with_wrist_camera(self.model_path)
         self.data = mujoco.MjData(self.model)
         self.pinion = Pinion(self.model)
         self.tcp_site_id = mujoco.mj_name2id(
@@ -319,9 +319,9 @@ class RsMujocoSync(Node):
         tcp_selected = [p for p in parameters if p.name == "show_tcp_marker"]
         if not selected and not tcp_selected:
             return SetParametersResult(successful=True)
-        if selected and selected[-1] not in CAMERA_MODELS:
+        if selected and selected[-1] not in WRIST_OPTIONS:
             return SetParametersResult(successful=False,
-                                       reason="Choose d405, d435i, gemini2 or uvc32")
+                                       reason="Choose none, d405, d435i, gemini2 or uvc32")
         if tcp_selected and tcp_selected[-1].type_ != Parameter.Type.BOOL:
             return SetParametersResult(successful=False,
                                        reason="show_tcp_marker must be a boolean")
@@ -412,8 +412,8 @@ class RsMujocoSync(Node):
         if self._pending_camera_cycle:
             count = self._pending_camera_cycle
             self._pending_camera_cycle -= count
-            index = (CAMERA_MODELS.index(self.wrist_cameras.active) + count) % len(CAMERA_MODELS)
-            self.set_parameters([Parameter("wrist_camera_model", value=CAMERA_MODELS[index])])
+            index = (WRIST_OPTIONS.index(self.wrist_cameras.active) + count) % len(WRIST_OPTIONS)
+            self.set_parameters([Parameter("wrist_camera_model", value=WRIST_OPTIONS[index])])
         if self.last_input_time == 0.0:
             return
         if (

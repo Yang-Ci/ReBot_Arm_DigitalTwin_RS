@@ -151,5 +151,5 @@
       from: pose(model, start), to: pose(model, final) };
   }
 
-  window.ReBotArmPlan = { plan, pose, measured, maxDelta };
+  window.reBotArmPlan = { plan, pose, measured, maxDelta };
 })();

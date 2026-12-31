@@ -120,7 +120,7 @@ function consoleFixture(target, withPlacementHooks = false, search = '', withTea
     }
     vm.runInContext(source, context, { filename });
   }
-  return { client: window.reBotRos, Client: window.ReBotRosClient, displayed, presetFeedbackModes, gripperAnimations,
+  return { client: window.reBotRos, Client: window.reBotRosClient, displayed, presetFeedbackModes, gripperAnimations,
     sockets, window, showPreview(isIntersecting, id = 'ros-camera-canvas') {
       previewObservers.get(element(id))([{ isIntersecting }]);
     },
@@ -1103,6 +1103,16 @@ test('simulation streams overhead and wrist independently, preferring JPEG when 
   sockets[0].open();
   showPreview(true);
   showPreview(true, 'ros-camera2-canvas');
+  const mount = model => f.placement.handleMujocoObjectStates({
+    data: JSON.stringify({ objects: [], wrist_camera_model: model }),
+  });
+  mount('none');
+  assert.equal(sockets.length, 2);
+  assert.equal(element('camera-secondary').hidden, true);
+  assert.equal(element('ros-wrist-visible').disabled, true);
+  mount('d405');
+  assert.equal(element('ros-wrist-visible').disabled, false);
+  assert.equal(element('camera-secondary').hidden, false);
   const [, overhead, raw] = sockets;
   overhead.open();
   raw.open();
@@ -1116,7 +1126,7 @@ test('simulation streams overhead and wrist independently, preferring JPEG when 
   assert.equal(jpeg.sent[0].topic, compressed);
   assert.equal(jpeg.sent[0].type, 'sensor_msgs/msg/CompressedImage');
   assert.equal(jpeg.sent[0].queue_length, 1);
-  f.placement.handleMujocoObjectStates({ data: JSON.stringify({ objects: [], wrist_camera_model: 'd435i' }) });
+  mount('d435i');
   assert.match(element('ros-camera2-name').textContent, /D435i/);
   assert.equal(overhead.readyState, 1);
   element('ros-vision-overlay').disabled = false;
@@ -1132,6 +1142,10 @@ test('simulation streams overhead and wrist independently, preferring JPEG when 
   change('ros-wrist-visible', true);
   sockets.at(-1).open();
   assert.equal(sockets.at(-1).sent[0].topic, compressed);
+  mount('none');
+  assert.equal(sockets.at(-1).readyState, 3);
+  assert.equal(element('camera-secondary').hidden, true);
+  assert.equal(annotated.readyState, 1);
   change('camera-window-visible', false);
   assert(sockets.slice(1).every(socket => socket.readyState === 3));
   client.disconnect();

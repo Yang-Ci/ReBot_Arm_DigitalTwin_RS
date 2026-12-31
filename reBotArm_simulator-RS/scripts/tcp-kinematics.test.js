@@ -122,7 +122,7 @@ test('drag publishes one final value per arm joint and leaves the gripper alone'
 // Use the production RS chain, including the fixed tool rotation, without
 // requiring a browser, a mesh download or a ROS connection.
 function rsFixture() {
-  const file = path.join(__dirname, '../../Rebot_Arm_description/RS/urdf/ReBot_Arm_RS.urdf');
+  const file = path.join(__dirname, '../../reBot_Arm_description/RS/urdf/reBot_Arm_RS.urdf');
   const xml = fs.readFileSync(file, 'utf8');
   const base = new THREE.Group();
   base.rotation.x = -Math.PI / 2;
@@ -295,8 +295,8 @@ function assistantFixture() {
       [name, angles[index] * (index === 6 ? .001 : Math.PI / 180)]));
   }
   const start = Object.freeze({ ...model.presets.ready, gripper: .05 });
-  const planner = window.ReBotArmPlan;
-  const plan = (text, q=start, vlim=1.2) => planner.plan(model, q, window.ReBotArmCommands.read(text), vlim);
+  const planner = window.reBotArmPlan;
+  const plan = (text, q=start, vlim=1.2) => planner.plan(model, q, window.reBotArmCommands.read(text), vlim);
   return { model, planner, start, plan };
 }
 
@@ -311,7 +311,7 @@ test('assistant RS plans never move a second axis for a joint or gripper-only re
   assert.equal(grip.arm, false);
   assert.equal(grip.grip, true);
   for (const id of Object.keys(model.presets)) {
-    const p = plan(window.ReBotArmCommands.presets[id][0]);
+    const p = plan(window.reBotArmCommands.presets[id][0]);
     const target = { ...model.presets[id] };
     if (id === 'fold') target.gripper = start.gripper;
     assert.deepEqual({ ...p.goal }, target);
@@ -339,7 +339,7 @@ test('assistant Cartesian commands are preflighted along the path in the ROS bas
     assert.ok(p.path.length >= 3);
     p.path.forEach((q,i) => {
       assert.equal(q.gripper,start.gripper);
-      const pose = window.ReBotArmPlan.pose(model,q);
+      const pose = window.reBotArmPlan.pose(model,q);
       const xyz = p.from.xyz.slice();
       xyz[index] += amount*i/(p.path.length-1);
       assert.ok(Math.hypot(...pose.xyz.map((v,k) => v - xyz[k])) < .00051,text);

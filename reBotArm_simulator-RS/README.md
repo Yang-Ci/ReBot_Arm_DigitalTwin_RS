@@ -2,7 +2,7 @@
 
 该目录提供 B601-RS 的 Three.js 网页模型和 ROS 2 控制面板。
 它与仓库中的 `rebotarm_ros2_RS` 使用同一份 RS
-[URDF、分色网格与相机](../Rebot_Arm_description/RS/README.md)。单独分发网页时，请将 `Rebot_Arm_description/` 和 `reBotArm_simulator-RS/` 放在同一父目录下。
+[URDF、分色网格与相机](https://github.com/Yang-Ci/reBot_Arm_description/blob/5fab472592feef003388ba0cb098b778276b48e4/RS/README.md)。单独分发网页时，请将 `reBot_Arm_description/` 和 `reBotArm_simulator-RS/` 放在同一父目录下。
 
 ## 当前能力
 
@@ -60,7 +60,7 @@ J7 的单位是毫米，表示夹爪总开口。选中滑块后用方向键微�
 
 网页可在模型下载期间连接 ROS 和查看相机。运动控件等模型就绪后再开放。
 网页从 `/api/urdf` 直接读取关节、材质、网格和小齿轮的 `mimic` 关系。当前姿态和目标预览各自驱动小齿轮，见[传动说明](../DEVELOPER_GUIDE_ZH.md#rs-夹爪传动与碰撞)。
-网页、RViz 与 MuJoCo 共用[官方 STEP 装配树生成的 42 个显示网格](../Rebot_Arm_description/RS/meshes/visual/)。
+网页、RViz 与 MuJoCo 共用[官方 STEP 装配树生成的 42 个显示网格](../reBot_Arm_description/RS/meshes/visual/)。
 服务端从 URDF 的 `visual` 节点生成 `/api/visuals-v1` 压缩包，后续通过 ETag 复用。压缩包不可用时按文件加载同一套 STL。
 
 视图上方「图层」里的「腕部相机模型」可以切换四种相机及其支架，默认无相机。刷新后恢复上次
@@ -73,7 +73,7 @@ D405、D435i、Gemini 2 的安装位置来自 `xiehuangbao888/rebot_visual_grasp
 资源已随项目保存，无需在浏览器运行 ROS 或 Xacro。
 这个选择器更改网页模型；ROS 相机图像话题仍由已有连接配置决定。
 来源、安装参数和 URDF 重新生成方法见
-[腕部相机资源说明](../Rebot_Arm_description/RS/cameras/README.md)。
+[腕部相机资源说明](https://github.com/Yang-Ci/reBot_Arm_description/blob/5fab472592feef003388ba0cb098b778276b48e4/Camera/README.md)。
 
 ## 独立浏览器仿真
 

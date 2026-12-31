@@ -7,6 +7,8 @@ import struct
 import mujoco
 import numpy as np
 
+from .wrist_cameras import load_with_wrist_camera
+
 
 def overhead_model(path: Path) -> mujoco.MjModel:
     """Reduce subpixel STEP detail only in the overhead camera's private model."""
@@ -32,7 +34,7 @@ def overhead_model(path: Path) -> mujoco.MjModel:
             continue
         mesh["normal"] = normals[keep] / sizes[keep, None]
         assets[file.name] = raw[:80] + struct.pack("<I", len(mesh)) + mesh.tobytes()
-    return mujoco.MjModel.from_xml_path(str(path), assets=assets)
+    return load_with_wrist_camera(path, assets=assets)
 
 
 class OverheadRenderer:

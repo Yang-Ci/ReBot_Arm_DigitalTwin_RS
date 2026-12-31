@@ -18,7 +18,7 @@ from rebotarm_mujoco_rs.yolo_rgbd import (
     HEIGHT, SHAPES, TABLE_Z, WIDTH, OverheadCamera, YoloDetector,
 )
 
-SCENE = Path(__file__).resolve().parents[4] / "Rebot_Arm_description/RS/mjcf/rs_grasp_scene.xml"
+SCENE = Path(__file__).resolve().parents[4] / "reBot_Arm_description/RS/mjcf/rs_grasp_scene.xml"
 
 
 @pytest.fixture(scope="module")

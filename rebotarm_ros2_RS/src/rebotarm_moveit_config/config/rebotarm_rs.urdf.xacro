@@ -1,8 +1,8 @@
 <?xml version="1.0"?>
-<robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="ReBot_Arm_RS">
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="reBot_Arm_RS">
   <xacro:arg name="initial_positions_file" default="$(find rebotarm_moveit_config)/config/initial_positions.yaml"/>
 
-  <xacro:include filename="$(find rebotarm_description)/RS/urdf/ReBot_Arm_RS.urdf"/>
+  <xacro:include filename="$(find rebotarm_description)/RS/urdf/reBot_Arm_RS.urdf"/>
   <xacro:include filename="$(find rebotarm_moveit_config)/config/rebotarm_rs.ros2_control.xacro"/>
 
   <link name="gripper_tcp"/>

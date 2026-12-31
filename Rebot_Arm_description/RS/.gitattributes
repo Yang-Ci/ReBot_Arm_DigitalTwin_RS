@@ -1,2 +1,0 @@
-meshes/visual/*.stl binary
-meshes/collision/*.xml text eol=lf -diff

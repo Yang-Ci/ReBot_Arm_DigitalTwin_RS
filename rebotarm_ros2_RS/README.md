@@ -35,7 +35,7 @@ wraps the current `reBotArm_control_py` Python control library into ROS2 topics,
 services and actions, providing a unified entry point for development, planning,
 RViz visualization, gravity compensation and per-motor debugging.
 
-The current RS URDF uses measured masses and centers of mass. The model totals 6.5503 kg. Each gripper finger weighs 55.9 g and has 0–50 mm of travel. [URDF source](../Rebot_Arm_description/RS/urdf/ReBot_Arm_RS.urdf)
+The current RS URDF uses measured masses and centers of mass. The model totals 6.5503 kg. Each gripper finger weighs 55.9 g and has 0–50 mm of travel. [URDF source](../reBot_Arm_description/RS/urdf/reBot_Arm_RS.urdf)
 
 The workspace contains five ROS2 packages:
 
@@ -102,7 +102,7 @@ Choose and install the appropriate ROS2 distribution from the
 
 ### Step 2. Use the integrated ROS2 workspace
 
-This directory is part of `ReBot_Arm_DigitalTwin_RS`. Clone the parent repository once,
+This directory is part of `reBot_Arm_DigitalTwin_RS`. Clone the parent repository once,
 then enter `rebotarm_ros2_RS`; no separate ROS repository is required.
 
 ### Step 3. Install pinned hardware dependencies

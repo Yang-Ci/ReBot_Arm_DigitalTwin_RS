@@ -138,7 +138,7 @@ def test_invalid_follower_settings_are_rejected(kp, kd, limits):
 def test_mujoco_j3_ramp_and_return(travel, delayed_feedback):
     """Offline free-space comparison at 100 Hz UART and 125 Hz MIT."""
     mj = pytest.importorskip('mujoco')
-    xml = Path(__file__).resolve().parents[4] / 'Rebot_Arm_description/RS/mjcf/rs_arm.xml'
+    xml = Path(__file__).resolve().parents[4] / 'reBot_Arm_description/RS/mjcf/rs_arm.xml'
     if not xml.is_file():
         pytest.skip('requires the RS description checkout')
     m = mj.MjModel.from_xml_path(str(xml))

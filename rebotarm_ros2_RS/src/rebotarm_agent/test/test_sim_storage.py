@@ -122,7 +122,7 @@ def test_no_false_success_for_invalid_mcp_result(change):
 
 @pytest.fixture
 def arm(monkeypatch):
-    node = object.__new__(server.ReBotArmToolBridge)
+    node = object.__new__(server.reBotArmToolBridge)
     node.namespace = "rebot_arm_rs_sim"
     node.motion_allowed = True
     node._lock, node._pick_lock = threading.RLock(), threading.Lock()

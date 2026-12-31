@@ -32,7 +32,7 @@ class Arm:
         from ament_index_python.packages import get_package_share_directory
 
         self.share = Path(get_package_share_directory('rebotarm_description'))
-        self.path = self.share / 'RS/urdf/ReBot_Arm_RS.urdf'
+        self.path = self.share / 'RS/urdf/reBot_Arm_RS.urdf'
         self.version = hashlib.sha256(self.path.read_bytes()).hexdigest()
         self.model = pin.buildModelFromUrdf(str(self.path))
         self.frame = self.model.getFrameId('gripper_end')
@@ -62,7 +62,7 @@ class Arm:
         """Use the same fixed model for the optical transform and the housing."""
         import pinocchio as pin
 
-        path = self.share / 'RS/cameras/urdf/d435i.urdf'
+        path = self.share / 'Camera/urdf/d435i.urdf'
         require(path.is_file(), 'urdf_camera')
         model = pin.buildModelFromUrdf(str(path))
         root = model.getFrameId('gripper_end')

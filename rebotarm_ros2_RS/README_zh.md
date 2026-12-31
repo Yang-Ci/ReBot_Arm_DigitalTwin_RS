@@ -34,7 +34,7 @@
 `reBotArm_control_py` Python 控制库封装为 ROS2 topic、service 和 action，
 作为二次开发、上层规划、可视化、重力补偿和单电机调试的统一入口。
 
-当前 RS URDF 使用实测质量和质心。模型总质量为 6.5503 kg，每侧夹爪手指为 55.9 g，滑动行程各为 0–50 mm。 [URDF 源文件](../Rebot_Arm_description/RS/urdf/ReBot_Arm_RS.urdf)
+当前 RS URDF 使用实测质量和质心。模型总质量为 6.5503 kg，每侧夹爪手指为 55.9 g，滑动行程各为 0–50 mm。 [URDF 源文件](../reBot_Arm_description/RS/urdf/reBot_Arm_RS.urdf)
 
 当前工作空间包含五个 ROS2 包：
 
@@ -100,7 +100,7 @@ ip -details link show can0
 
 ### Step 2. 使用集成的 ROS2 工作区
 
-本目录已经包含在 `ReBot_Arm_DigitalTwin_RS` 父仓库中。只需 clone 一次父仓库，再进入
+本目录已经包含在 `reBot_Arm_DigitalTwin_RS` 父仓库中。只需 clone 一次父仓库，再进入
 `rebotarm_ros2_RS`，无需另外获取 ROS 仓库。
 
 ### Step 3. 安装锁定版本的硬件依赖
