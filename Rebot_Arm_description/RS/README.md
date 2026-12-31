@@ -6,7 +6,9 @@
 
 在 MuJoCo 中直接打开 `mjcf/rs_grasp_scene.xml` 即可查看完整场景。单独嵌入机械臂时使用 `mjcf/rs_arm.xml`，保留相邻的网格和相机目录。日常运行直接读取生成好的资源，无需安装 CAD 工具。
 
-**一套机械臂网格，两个模型入口。** URDF、MuJoCo、网页和 RViz 共用 [42 个分色 STL](meshes/visual/)，覆盖整臂、双指、小齿轮和 M7 转子。四种腕部相机另用 32 个 STL。整套 RS 共 74 个 STL。
+整臂模型和腕部相机资源同步自 [Seeed 官方 B601-RS 模型（a5dc7d8）](https://github.com/Seeed-Projects/reBot-DevArm/tree/a5dc7d8b2c822d90ede0bb0dd4796822a998216d/Rebot_Arm_description/RS)。[抓取场景](mjcf/rs_grasp_scene.xml) 保留本项目的 70° 俯视视场角、摩擦和物块接触参数。
+
+**一套机械臂网格，两个模型入口。** URDF、MuJoCo、网页和 RViz 共用 [42 个分色 STL](meshes/visual/)，覆盖整臂、双指、小齿轮和 M7 转子。四种腕部相机另用 67 个 STL。整套 RS 共 109 个 STL。
 
 ## 目录与使用方
 
@@ -71,11 +73,11 @@ flowchart TD
 
 | 统计范围 | 25a20fc | 统一后 |
 | --- | ---: | ---: |
-| RS 主模型及相机 | 191 | 74 |
+| RS 主模型及相机 | 191 | 109 |
 | 网页旧版独立夹爪 | 4 | 0 |
 | DM 和示教臂 | 17 | 17 |
-| **全仓 STL** | **212** | **91** |
-| 全仓 STL 文件体积 | 312.9 MiB | 108.6 MiB |
+| **全仓 STL** | **212** | **126** |
+| 全仓 STL 文件体积 | 312.9 MiB | 111.6 MiB |
 
 旧版主模型目录中，网页、ROS 和 SDK 各有 33 个 STL，MuJoCo 有 76 个，独立相机目录有 16 个。现在三端直接使用同一份 URDF 和分色网格。早期本地开发版曾把 428 个碰撞分片单独导出，加上 77 个显示网格和 23 个旧网格，单个 MuJoCo 目录就有 528 个 STL。
 
@@ -90,6 +92,8 @@ flowchart TD
 | 四款相机与支架 | 120 | 83 | [cameras.xml](meshes/collision/cameras.xml) |
 
 底板与 J3 卡箍接近时，耳片和根部圆角分别参与碰撞检测。[临界姿态测试](tests/test_arm_contacts.py)同时检查保留间隙和转入接触两种情况，详见[卡箍复核记录](../../docs/RS_GRIPPER_MAPPING_ZH.md#底板与-j3-卡箍的临界接触)。
+
+单指行程为 0–50 mm，URDF 的单指力和速度上限为 32 N 和 24 mm/s。MuJoCo 的 `joint7_motor` 同时驱动两根齿条，控制范围为 ±64 N。`finger_speed_limit` 记录单指速度上限，MuJoCo 不会据此自动限速。
 
 小齿轮通过 URDF `mimic` 跟随左指，MuJoCo 使用同一传动比。网页和 MeshCat 均可看到转动。SDK 动力学保留六轴和两指共 8 个独立坐标。控制端仍按总开口 100 mm 对应电机 5 rad 处理，[几何转角与电机角的区别](../../docs/RS_GRIPPER_MAPPING_ZH.md#j7-夹爪开口与电机角度)待真机确认。
 
@@ -113,7 +117,7 @@ python3 "$RS/tools/build_rs_finishes.py" --check
 
 官方 v1.0 STEP 中，`link2` 在 STEP 负 Z 侧的金属板 `2-LINK-2_3` 装反，四个安装孔比螺钉轴线低 11 mm。[生成脚本](tools/rs_geometry.py) 在分色和碰撞分片前识别这个偏差，绕经过 J2、J3 孔心连线中点的 STEP Z 向轴旋转该板 180°。打印件和对侧板保持原位。已修正的 STEP 会跳过这一步。[回归测试](tests/test_joint_frames.py) 核对两侧孔位以及折边、打印件和碰撞体的高度。
 
-仅更新 STEP 时可省略 `--urdf`，沿用 [rs_model.json](config/rs_model.json) 中的参数。导入上游 URDF 时，脚本用[原始 CSV](urdf/ReBot_Arm_RS.csv) 识别旧版关节原点和姿态，对仍为旧值的字段沿用本仓库的轴线校正，并将 `link1` 的质心及在旧坐标系中测得的 J2 原点换算到新坐标系。其他更新过的字段、质量和限位按输入导入。CSV 只在导入时使用。
+仅更新 STEP 时可省略 `--urdf`，沿用 [rs_model.json](config/rs_model.json) 中的参数。导入上游 URDF 时，脚本用[原始 CSV](urdf/ReBot_Arm_RS.csv) 识别旧版关节原点和姿态，对仍为旧值的字段沿用本仓库的轴线校正，并将 `link1` 的质心及在旧坐标系中测得的 J2 原点换算到新坐标系。若单指力和速度仍为 CSV 中的占位值，脚本保留当前配置中的两项限值。其他更新过的字段、质量和限位按输入导入。CSV 只在导入时使用。
 
 完整重建示例使用[开发指南中的 CAD 依赖](../../DEVELOPER_GUIDE_ZH.md#零件分色与装饰片)。
 

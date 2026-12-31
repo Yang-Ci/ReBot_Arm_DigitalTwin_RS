@@ -28,6 +28,19 @@ def set_pose(model, data, travel):
     mj.mj_forward(model, data)
 
 
+def test_coupled_drive_limits(model):
+    assert model.numeric("finger_force_limit").data[0] == 32
+    assert model.numeric("finger_speed_limit").data[0] == .024
+    motor = model.actuator("joint7_motor")
+    assert motor.ctrllimited[0] and motor.gear[0] == 1
+    np.testing.assert_array_equal(motor.ctrlrange, [-64, 64])
+    data = mj.MjData(model)
+    for sign in (-1, 1):
+        data.actuator("joint7_motor").ctrl[0] = sign * 100
+        mj.mj_forward(model, data)
+        assert data.actuator("joint7_motor").force[0] == sign * 64
+
+
 def test_step_contacts_and_rotating_solids(model):
     assert model.nu == 7
     rotating = {s.split("/")[-1] for v in STEP["visuals"]
@@ -77,7 +90,7 @@ def advance(model, data, tracker, target):
     drive = data.joint("joint7")
     data.ctrl[:6] = tracker.torque(data, np.zeros(6))
     force = 1800 * (target - drive.qpos[0]) - 18 * drive.qvel[0]
-    data.actuator("joint7_motor").ctrl[0] = np.clip(force, -64, 64)
+    data.actuator("joint7_motor").ctrl[0] = force  # MuJoCo clamps at the coupled limit.
     mj.mj_step(model, data)
 
 
@@ -99,7 +112,9 @@ def test_dynamic_transmission(filename, model):
             predicted = data.joint("pinion_joint").qpos[0] / ratio
             for rack in slides:
                 travel = data.joint(rack).qpos[0]
-                assert abs(predicted - travel) < .00015
+                # The two visible racks must stay within the tooth clearance.
+                tolerance = .00015 if rack == "joint7" else .00002
+                assert abs(predicted - travel) < tolerance
                 assert -.00015 <= travel <= .05015
         assert data.joint("joint_left").qpos[0] == pytest.approx(target, abs=.00005)
 
